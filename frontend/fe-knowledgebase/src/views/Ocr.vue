@@ -45,7 +45,7 @@
     </div></div>
   </div>
 
-  <div class="modal-mask" v-if="promptOpen" @click.self="promptOpen = false">
+  <div class="modal-mask show" v-if="promptOpen" @click.self="promptOpen = false">
     <div class="modal">
       <div class="modal-header"><div class="modal-title">识别提示词（OCR Prompt）</div><button class="modal-close" @click="promptOpen = false">×</button></div>
       <div class="modal-body">
@@ -56,7 +56,7 @@
     </div>
   </div>
 
-  <div class="modal-mask" v-if="detail" @click.self="detail = null">
+  <div class="modal-mask show" v-if="detail" @click.self="detail = null">
     <div class="modal modal-lg">
       <div class="modal-header"><div class="modal-title">{{ detail.name }} — 任务详情</div><button class="modal-close" @click="detail = null">×</button></div>
       <div class="modal-body">

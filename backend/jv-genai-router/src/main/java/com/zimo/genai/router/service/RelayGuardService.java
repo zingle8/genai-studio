@@ -1,5 +1,6 @@
 package com.zimo.genai.router.service;
 
+import com.zimo.genai.router.common.ErrorCode;
 import com.zimo.genai.router.mapper.RelayGuardMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,7 +62,7 @@ public class RelayGuardService {
     /** 解析并校验 API Key（Bearer 头）；失败抛 GuardException(401/403) */
     public AuthKey authenticate(String authorization, String model) {
         if (authorization == null || !authorization.startsWith("Bearer ")) {
-            throw new GuardException(401, "缺少 API Key（请求头 Authorization: Bearer sk-...）");
+            throw new GuardException(401, "缺少 API Key（请求头 Authorization: Bearer sk-...）", ErrorCode.INVALID_API_KEY);
         }
         String rawKey = authorization.substring(7).trim();
         if (rawKey.isEmpty()) {
@@ -69,13 +70,13 @@ public class RelayGuardService {
         }
         Map<String, Object> row = mapper.selectApiKey(rawKey);
         if (row == null) {
-            throw new GuardException(401, "无效的 API Key");
+            throw new GuardException(401, "无效的 API Key", ErrorCode.INVALID_API_KEY);
         }
         Object expiry = row.get("expiryDate");
         if (expiry != null && !String.valueOf(expiry).isBlank()) {
             try {
                 if (LocalDate.parse(String.valueOf(expiry)).isBefore(LocalDate.now())) {
-                    throw new GuardException(403, "API Key 已过期: " + row.get("keyId"));
+                    throw new GuardException(403, "API Key 已过期: " + row.get("keyId"), ErrorCode.API_KEY_EXPIRED);
                 }
             } catch (DateTimeParseException ignore) { /* 非法日期视为永久有效 */ }
         }
@@ -83,7 +84,7 @@ public class RelayGuardService {
         if (models != null && !String.valueOf(models).isBlank()) {
             List<String> allowed = Arrays.asList(String.valueOf(models).split("\\s*,\\s*"));
             if (!allowed.contains(model)) {
-                throw new GuardException(403, "API Key 未授权访问模型: " + model);
+                throw new GuardException(403, "API Key 未授权访问模型: " + model, ErrorCode.PERMISSION_DENIED);
             }
         }
         AuthKey key = new AuthKey();
@@ -101,7 +102,7 @@ public class RelayGuardService {
     public void checkBalance() {
         BigDecimal balance = mapper.getBalance();
         if (balance == null || balance.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new GuardException(402, "账户余额不足，请充值后再调用模型");
+            throw new GuardException(402, "账户余额不足，请充值后再调用模型", ErrorCode.INSUFFICIENT_BALANCE);
         }
     }
 
@@ -139,13 +140,13 @@ public class RelayGuardService {
             if (cur == RedisRateLimitStore.FAIL) {
                 Semaphore sem = concurrency.computeIfAbsent(key.keyId, k -> new Semaphore(key.cc));
                 if (!sem.tryAcquire()) {
-                    throw new GuardException(429, "并发数已达上限(" + key.cc + ")，请稍后重试");
+                    throw new GuardException(429, "并发数已达上限(" + key.cc + ")，请稍后重试", ErrorCode.CONCURRENCY_LIMIT_EXCEEDED);
                 }
                 t.ccViaLocal = true;
             } else if (cur > key.cc) {
                 redisStore.decrConcurrency(key.keyId);
                 mysqlIncr(key.keyId, t.minute, 0, 0, -1);
-                throw new GuardException(429, "并发数已达上限(" + key.cc + ")，请稍后重试");
+                throw new GuardException(429, "并发数已达上限(" + key.cc + ")，请稍后重试", ErrorCode.CONCURRENCY_LIMIT_EXCEEDED);
             } else {
                 mysqlIncr(key.keyId, t.minute, 0, 0, 1); // 双记录
             }
@@ -160,7 +161,7 @@ public class RelayGuardService {
         }
         if (key.rpm != null && reqCnt > key.rpm) {
             releaseQuietly(key, t);
-            throw new GuardException(429, "请求频率超限(RPM=" + key.rpm + ")，请稍后重试");
+            throw new GuardException(429, "请求频率超限(RPM=" + key.rpm + ")，请稍后重试", ErrorCode.RATE_LIMIT_EXCEEDED);
         }
 
         // TPM：预扣估算值（双写）
@@ -173,7 +174,7 @@ public class RelayGuardService {
             }
             if (tokCnt > key.tpm) {
                 releaseQuietly(key, t);
-                throw new GuardException(429, "Token 用量超限(TPM=" + key.tpm + ")，请稍后重试");
+                throw new GuardException(429, "Token 用量超限(TPM=" + key.tpm + ")，请稍后重试", ErrorCode.TOKEN_LIMIT_EXCEEDED);
             }
         }
         return t;

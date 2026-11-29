@@ -66,19 +66,71 @@ print(resp.choices[0].message.content)`
         id: 'model-errors',
         title: '使用教程：错误码与限流',
         kind: 'tutorial',
-        lead: '转发前网关会依次执行鉴权 → 余额 → 限流 → 模型配置校验。失败时返回 OpenAI error 格式：{"error":{"message":"...","type":"invalid_request_error","code":<HTTP状态码>}}。',
+        lead: '转发前网关会依次执行鉴权 → 余额 → 限流 → 模型配置校验。失败时返回统一错误信封：{"type":"error","error":{"message":"...","type":"...","code":"<字符串错误码>","param":null}}。完整错误码枚举见本篇「统一错误码规范（全模块）」。',
         table: {
-          heads: ['状态码', '含义', '常见原因', '处理建议'],
+          heads: ['状态码', '错误码 code', '含义', '常见原因', '处理建议'],
           rows: [
-            ['400', '请求参数错误', '缺少 model、模型未配置 Base URL、路径未开放', '检查请求体 model 字段与模型上架配置'],
-            ['401', '未鉴权', '缺少 Authorization 头或 Key 无效', '补充 Authorization: Bearer sk-...'],
-            ['402', '余额不足', '账户余额 ≤ 0', '前往「充值」页面充值'],
-            ['403', '模型无权访问', 'Key 白名单不包含所请求的模型', '在 API Key 配置中放开对应模型'],
-            ['404', '模型不存在或已下架', 'model 名称写错或已下架', '通过 GET /v1/models 重新获取可用名称'],
-            ['429', '触发限流', '超过 rpm / tpm / cc 配额', '降低调用频率或提升 Key 配额'],
-            ['502', '上游调用失败', '上游服务不可达或超时', '稍后重试；若持续失败查看调用日志 error_msg']
+            ['400', 'missing_parameter / invalid_request', '请求参数错误', '缺少 model、模型未配置 Base URL、路径未开放', '检查请求体 model 字段与模型上架配置'],
+            ['401', 'invalid_api_key', '未鉴权', '缺少 Authorization 头或 Key 无效', '补充 Authorization: Bearer sk-...'],
+            ['402', 'insufficient_balance', '余额不足', '账户余额 ≤ 0', '前往「充值」页面充值'],
+            ['403', 'permission_denied / api_key_expired', '模型无权访问 / Key 过期', 'Key 白名单不含该模型或 Key 已过期', '放开对应模型或续期 Key'],
+            ['404', 'model_not_found', '模型不存在或已下架', 'model 名称写错或已下架', '通过 GET /v1/models 重新获取可用名称'],
+            ['422', 'validation_error', '请求体验证失败', '请求体字段类型/结构错误', '按接口参考检查请求体格式'],
+            ['429', 'rate_limit_exceeded / concurrency_limit_exceeded / token_limit_exceeded', '触发限流', '超过 rpm / cc / tpm 配额', '降低调用频率或提升 Key 配额'],
+            ['500', 'api_error', '服务内部错误', '网关内部异常', '稍后重试；持续失败联系平台组'],
+            ['502', 'upstream_error', '上游调用失败', '上游服务不可达或超时', '稍后重试；若持续失败查看调用日志 error_msg'],
+            ['503', 'model_unavailable', '模型暂不可用', '本地模型未加载或依赖缺失', '等待模型加载完成或联系平台组']
           ]
         }
+      },
+      {
+        id: 'error-code-spec',
+        title: '统一错误码规范（全模块）',
+        kind: 'tutorial',
+        lead: '平台所有数据面模块（jv-genai-router、py-genai-infer、py-genai-rag-reranker、py-genai-rag-embedding、py-genai-rag-systemone）统一使用错误信封：{"type":"error","error":{"message","type","code","param"}}。外层 type=error 标识响应类型；HTTP 状态码由响应行返回；code 为机器可读字符串错误码（非状态码）。完整规范见项目 docs/统一错误码规范.md。',
+        steps: [
+          {
+            title: '1. 错误响应格式',
+            body: '所有错误（含 HTTP 与 SSE 流式）统一为如下信封。message 是人类可读描述；type 为错误类别；code 为错误码枚举；param 为出错参数名或 null。',
+            code: '{\n  "type": "error",\n  "error": {\n    "message": "缺少或无效的 API Key",\n    "type": "authentication_error",\n    "code": "invalid_api_key",\n    "param": null\n  }\n}'
+          },
+          {
+            title: '2. 同步与流式错误',
+            body: '非流式错误直接以 HTTP 状态码 + JSON 信封返回（如 HTTP 401）。流式（SSE）错误以 data 帧返回同一信封，随后以 data: [DONE] 结束。前端可统一按 error.code 做分支处理，不再依赖整数状态码。',
+            code: 'data: {"type":"error","error":{"message":"模型暂不可用","type":"api_unavailable_error","code":"model_unavailable","param":null}}\n\ndata: [DONE]'
+          },
+          {
+            title: '3. 客户端处理建议',
+            body: '优先按 error.code 做精确分支（如 invalid_api_key 提示检查密钥、rate_limit_exceeded 提示降频）；type 可做粗分类；message 直接展示给用户。HTTP 状态码用于日志与监控告警维度。',
+          }
+        ],
+        table: {
+          heads: ['错误码 code', 'HTTP', 'type', '默认消息'],
+          rows: [
+            ['invalid_request', '400', 'invalid_request_error', '请求参数无效'],
+            ['missing_parameter', '400', 'invalid_request_error', '缺少必填参数'],
+            ['validation_error', '422', 'invalid_request_error', '请求体验证失败'],
+            ['invalid_api_key', '401', 'authentication_error', '缺少或无效的 API Key'],
+            ['api_key_expired', '403', 'permission_error', 'API Key 已过期'],
+            ['permission_denied', '403', 'permission_error', '无权访问该资源'],
+            ['insufficient_balance', '402', 'billing_error', '账户余额不足'],
+            ['rate_limit_exceeded', '429', 'rate_limit_error', '请求频率超限'],
+            ['concurrency_limit_exceeded', '429', 'rate_limit_error', '并发数已达上限'],
+            ['token_limit_exceeded', '429', 'rate_limit_error', 'Token 用量超限'],
+            ['model_not_found', '404', 'invalid_request_error', '模型不存在或已下架'],
+            ['model_not_registered', '404', 'invalid_request_error', '未注册的本地模型'],
+            ['resource_not_found', '404', 'invalid_request_error', '资源不存在'],
+            ['api_error', '500', 'api_error', '服务内部错误'],
+            ['upstream_error', '502', 'api_error', '上游服务调用失败'],
+            ['model_unavailable', '503', 'api_unavailable_error', '模型暂不可用（未加载或依赖缺失）']
+          ]
+        },
+        notes: [
+          { type: 'warn', text: 'code 由旧版 HTTP 状态码整数改为字符串枚举（如 401 → invalid_api_key）。前端读取 error.message 的路径不变；若有按整数 code 判断的逻辑需同步改用字符串枚举。' },
+          { type: 'info', text: 'type 共 7 类：invalid_request_error / authentication_error / permission_error / billing_error / rate_limit_error / api_error / api_unavailable_error，与 OpenAI/Anthropic 对齐。' },
+          { type: 'tip', text: '各模块实现：Java router 用 ErrorCode 枚举 + GuardException；4 个 Python 模块用 app/common/errors.py 的 ErrorCode + ApiError + 全局异常处理器。' }
+        ],
+        source: 'docs/统一错误码规范.md'
       },
       {
         id: 'model-api',
@@ -122,9 +174,25 @@ print(resp.choices[0].message.content)`
       "jv-base-url": "https://api.openai.com/v1",
       "jv-real-model": "gpt-4o-mini",
       "jv-url-paths": [{ "path": "/chat/completions", "format": "openai" }]
+    },
+    {
+      "id": "mlx-glm-4.7-flash",
+      "object": "model",
+      "created": 1763880000,
+      "owned_by": "MLX",
+      "jv-category": "文本",
+      "jv-tier": "免费",
+      "jv-api-format": "openai",
+      "jv-base-url": "http://127.0.0.1:38101,http://127.0.0.1:38102",
+      "jv-real-model": "mlx-glm-4.7-flash",
+      "jv-url-paths": [{ "path": "/v1/chat/completions", "format": "openai" }]
     }
   ]
-}`
+}`,
+            notes: [
+              'mlx-* 前缀为本地 MLX 推理模型（Metal GPU 推理，免费档），支持 thinking（reasoning_content）与流式；base-url 含多个地址时网关按请求轮询分发以提升吞吐。',
+              '可用模型以本接口返回为准；模型能力（tool/thinking/vision）可查推理服务 GET /v1/models。'
+            ]
           },
           {
             id: 'v1-me',
@@ -162,7 +230,7 @@ print(resp.choices[0].message.content)`
             method: 'POST',
             path: '/v1/chat/completions',
             title: '对话补全（OpenAI 兼容）',
-            desc: '最常用的模型调用入口。请求体为原始 JSON 透传，网关强制要求 model 字段，其余字段按上游 OpenAI 格式填写并原样转发。响应格式与上游一致，支持 stream:true 的 SSE 流式返回。',
+            desc: '最常用的模型调用入口。请求体为原始 JSON 透传，网关强制要求 model 字段，其余字段按上游 OpenAI 格式填写并原样转发。stream=false 返回完整 HTTP JSON；stream=true 返回 SSE 流式。两种模式的内容字段完全一致（role / content / reasoning_content），推理模型的思考过程通过 reasoning_content 独立返回，可在体验中心折叠展示。',
             auth: 'Header: Authorization: Bearer <API Key>（必填）',
             params: [
               req('Authorization', 'header', 'string', '平台 API Key'),
@@ -189,28 +257,47 @@ print(resp.choices[0].message.content)`
   }'`,
             responseFields: [
               field('id', 'string', '本次补全 ID'),
-              field('object', 'string', '"chat.completion"'),
+              field('object', 'string', '"chat.completion"（SSE 流式帧为 "chat.completion.chunk"）'),
               field('model', 'string', '实际使用的模型'),
-              field('choices[].message.role', 'string', '固定 "assistant"'),
-              field('choices[].message.content', 'string', '模型回复文本'),
-              field('choices[].finish_reason', 'string', '停止原因：stop / length / tool_calls'),
-              field('usage.prompt_tokens', 'number', '输入 token 数'),
+              field('choices[].message.role / delta.role', 'string', '固定 "assistant"；HTTP 用 message，SSE 用 delta'),
+              field('choices[].message.content / delta.content', 'string', '最终答案；SSE 逐帧追加'),
+              field('choices[].message.reasoning_content / delta.reasoning_content', 'string', '思考过程（推理模型返回，非思考模型为空串）；始终存在，与 content 独立'),
+              field('choices[].finish_reason', 'string', '停止原因：stop / length / tool_calls；SSE 在末帧携带'),
+              field('usage.prompt_tokens', 'number', '输入 token 数（mlx 本地模型取真实 token 数）'),
               field('usage.completion_tokens', 'number', '输出 token 数'),
-              field('usage.total_tokens', 'number', '总 token 数（计费依据）')
+              field('usage.total_tokens', 'number', '总 token 数（计费依据）；SSE 在末帧携带')
             ],
-            responseExample: `{
+            responseExample: `// stream=false：HTTP JSON
+{
   "id": "chatcmpl-abc123",
   "object": "chat.completion",
-  "model": "gpt-4o-mini",
+  "model": "mlx-glm-4.7-flash",
   "choices": [{
     "index": 0,
-    "message": {"role": "assistant", "content": "向量数据库是专门存储和检索高维向量的数据库。"},
+    "message": {
+      "role": "assistant",
+      "reasoning_content": "用户询问向量数据库，需给出简洁定义……",
+      "content": "向量数据库是专门存储和检索高维向量的数据库。"
+    },
     "finish_reason": "stop"
   }],
   "usage": {"prompt_tokens": 28, "completion_tokens": 21, "total_tokens": 49}
-}`,
+}
+
+// ---- stream=true：SSE 流式（逐帧，delta 字段与上方 message 一致）----
+data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","model":"mlx-glm-4.7-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":"用户询问"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","model":"mlx-glm-4.7-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"向量数据库","reasoning_content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","model":"mlx-glm-4.7-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":28,"completion_tokens":21,"total_tokens":49}}
+
+data: [DONE]`,
+
             notes: [
+              'HTTP 与 SSE 内容字段一致：message / delta 均固定含 role、content、reasoning_content 三字段（思考为空时给空串），客户端一套解析逻辑通用；usage 两种模式均取真实 token 数。',
+              'reasoning_content 是推理模型的思考过程（如 mlx-glm-4.7-flash），在体验中心以「思考过程」折叠按钮展示；非思考模型该字段为空串。',
               '网关会把 model 替换为 jv-real-model 后转发，响应中的 model 由上游返回。',
+              '错误统一信封 {"type":"error","error":{"message","type","code","param"}}（外层 type 固定 error，内层 code 为字符串枚举），见本篇「统一错误码规范（全模块）」。流式错误以 SSE 帧返回同一信封并以 [DONE] 结束。',
               '同一转发入口还开放：/v1/messages（Claude 格式）、/v1/responses、/v1/responses/compact、/v1/completions、/v1/embeddings，以及 /chat/completions。具体可用路径以 /v1/models 返回的 jv-url-paths 为准。',
               'Claude 格式请求可附带 anthropic-version（默认 2023-06-01）；openai 格式可透传 OpenAI-Beta、Accept 头。'
             ]

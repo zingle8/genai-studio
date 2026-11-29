@@ -13,7 +13,7 @@ export default defineConfig({
     proxy: {
       // 本体知识服务（py-genai-ontology 38105）
       '/api/onto': 'http://localhost:38105',
-      '/api/graph': 'http://localhost:38117'
+      '/api/graph': 'http://localhost:38137'
     }
   }
 })

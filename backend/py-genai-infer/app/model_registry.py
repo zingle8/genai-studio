@@ -16,7 +16,7 @@ class ModelSpec:
     alias: str                      # real_name，如 mlx-glm-4.7-flash
     dir_name: str                   # local_models/mlx-community/ 下的目录名
     engine: str                     # mlx_lm / mlx_vlm
-    capabilities: List[str] = field(default_factory=list)  # tool / thinking / vision
+    capabilities: List[str] = field(default_factory=list)  # tool / thinking / vision / channel
     description: str = ""
 
 
@@ -27,7 +27,7 @@ _REGISTRY: Dict[str, ModelSpec] = {
         ModelSpec("mlx-gemma4-26b-a4b", "gemma-4-26b-a4b-it-4bit", "mlx_vlm",
                   ["vision"], "多模态唯一眼睛"),
         ModelSpec("mlx-gemma4-e4b", "gemma-4-e4b-it-4bit", "mlx_lm",
-                  [], "轻量打杂"),
+                  ["channel"], "轻量打杂；<|channel>thought 后为思考，<channel|> 后为正文"),
         ModelSpec("mlx-qwen3.8-27b", "Qwen3.8-27B-4bit", "mlx_lm",
                   [], "重武器 27B"),
     ]

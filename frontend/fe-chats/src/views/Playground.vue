@@ -22,10 +22,30 @@
           </button>
           <div class="session-list">
             <div v-for="ses in sessions" :key="ses.id" class="session-item2" :class="{ active: currentId === ses.id }" @click="pick(ses)">
-              <span class="session-title">{{ ses.title }}</span>
-              <span class="session-del" title="删除会话" @click.stop="removeSession(ses)">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+              <span v-if="ses.pinned" class="session-pin" title="已置顶">
+                <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 4 3v2H6v-2l4-3z"/><path d="M12 14v7"/></svg>
               </span>
+              <input v-if="renameId === ses.id" v-model="renameText" class="session-rename-input"
+                     @click.stop @keyup.enter="confirmRename" @keyup.esc="renameId = null" @blur="confirmRename" />
+              <span v-else class="session-title">{{ ses.title }}</span>
+              <button class="session-more" data-tip="更多" @click.stop="openSessionMenu(ses, $event)">
+                <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+              </button>
+              <div v-if="sessionMenu && sessionMenu.id === ses.id" class="session-menu"
+                   :style="{ left: sessionMenu.x + 'px', top: sessionMenu.y + 'px' }" @click.stop>
+                <button class="session-menu-item" @click="startRename(ses)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2 2 0 0 1 3 3L8 18l-4 1 1-4z"/></svg>
+                  编辑名称
+                </button>
+                <button class="session-menu-item" @click="togglePin(ses)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 4 3v2H6v-2l4-3z"/><path d="M12 14v7"/></svg>
+                  {{ ses.pinned ? '取消置顶' : '置顶' }}
+                </button>
+                <button class="session-menu-item danger" @click="removeSession(ses)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                  删除
+                </button>
+              </div>
             </div>
             <div v-if="!sessions.length" class="side-empty">暂无历史 · 发送后自动保存</div>
           </div>
@@ -100,24 +120,87 @@
                   {{ m.model }}
                   <span v-if="m.completionTokens" class="msg-stat">{{ m.promptTokens }}+{{ m.completionTokens }} tok<template v-if="m.durationMs"> · {{ (m.durationMs / 1000).toFixed(1) }}s</template></span>
                 </div>
+                <!-- 思考过程：推理模型 reasoning_content，默认折叠，点击展开 -->
+                <div v-if="m.role === 'assistant' && m.reasoningContent" class="reasoning-block">
+                  <button class="reasoning-toggle" @click="m.reasoningOpen = !m.reasoningOpen">
+                    <svg class="reasoning-icon" :class="{ open: m.reasoningOpen }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                    <span>思考过程</span>
+                    <span v-if="m.reasoningStreaming" class="reasoning-live">生成中…</span>
+                  </button>
+                  <div v-show="m.reasoningOpen" class="reasoning-body">{{ m.reasoningContent }}</div>
+                </div>
                 <div class="chat-bubble">
                   <template v-if="m.role === 'user' && m.images && m.images.length">
                     <img v-for="(img, j) in m.images" :key="j" :src="img" class="msg-img" />
                   </template>
                   <span class="msg-text">{{ m.content }}</span>
                 </div>
+                <div class="msg-actions">
+                  <button class="msg-action" :class="{ active: copiedKey === i }" :data-tip="copiedKey === i ? '已复制' : '复制'" @click="copyMessage(m, i)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                  <button class="msg-action" data-tip="引用" @click="quoteMessage(m)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11H5a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2v-5"/><path d="M19 11h-4a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2v-5"/></svg>
+                  </button>
+                  <button class="msg-action" :class="{ active: actionOf(i).favored }" :data-tip="actionOf(i).favored ? '取消收藏' : '收藏'" @click="toggleFavorite(m, i)">
+                    <svg viewBox="0 0 24 24" :fill="actionOf(i).favored ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>
+                  </button>
+                  <template v-if="m.role === 'assistant'">
+                    <button class="msg-action" :class="{ active: actionOf(i).rating === 1 }" data-tip="点赞" @click="voteMessage(m, i, 1)">
+                      <svg viewBox="0 0 24 24" :fill="actionOf(i).rating === 1 ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v10H4a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h3z"/><path d="M7 10l4-7a2 2 0 0 1 3 2l-1 5h6a2 2 0 0 1 2 2l-1 6a2 2 0 0 1-2 2H7"/></svg>
+                    </button>
+                    <button class="msg-action" :class="{ active: actionOf(i).rating === -1 }" data-tip="点踩" @click="voteMessage(m, i, -1)">
+                      <svg viewBox="0 0 24 24" :fill="actionOf(i).rating === -1 ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 14V4H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3z"/><path d="M7 14l4 7a2 2 0 0 0 3-2l-1-5h6a2 2 0 0 0 2-2l-1-6a2 2 0 0 0-2-2H7"/></svg>
+                    </button>
+                  </template>
+                  <button class="msg-action" :class="{ active: actionOf(i).feedbackCode }" data-tip="反馈" @click="openFeedback(m, i)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+                  </button>
+                  <button v-if="m.role === 'user'" class="msg-action" data-tip="编辑" @click="editMessage(m, i)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2 2 0 0 1 3 3L8 18l-4 1 1-4z"/></svg>
+                  </button>
+                  <div v-if="feedbackTarget === i" class="feedback-pop">
+                    <div class="feedback-head">选择反馈内容</div>
+                    <div class="feedback-options">
+                      <button v-for="d in feedbackDims" :key="d.code" class="feedback-opt"
+                              :class="{ active: feedbackForm.code === d.code }" @click="feedbackForm.code = d.code">{{ d.label }}</button>
+                    </div>
+                    <input v-model="feedbackForm.text" class="feedback-input" placeholder="补充说明（可选）" />
+                    <div class="feedback-foot">
+                      <button class="btn-ghost" @click="feedbackTarget = null">取消</button>
+                      <button class="btn-primary" @click="submitFeedback">提交</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
           <div class="chat-input">
+            <div v-if="quoteText" class="quote-bar">
+              <span class="quote-label">引用</span>
+              <span class="quote-text">{{ quoteText }}</span>
+              <button class="quote-clear" title="清除引用" @click="quoteText = ''">×</button>
+            </div>
+            <div v-if="editingKey !== null" class="edit-bar">
+              编辑中：确认后作为新问题重新请求模型
+              <button class="quote-clear" title="取消编辑" @click="editingKey = null">×</button>
+            </div>
             <!-- 输入框上方工具条：模型选择 + 流式开关 + 配置面板触发（向上弹出） -->
             <div class="input-toolbar">
               <GwSelect v-model="selModel" class="model-select" :options="chatModelOptions" searchable fixed drop-up placeholder="选择模型" />
               <label class="stream-toggle" title="开启后模型逐字返回（SSE 流式）">
                 <input type="checkbox" v-model="streamOn"/> 流式返回
               </label>
-              <span class="text-xs muted toolbar-hint">{{ mode === 'debug' ? '调试模式 · 支持系统提示词' : '单模型对话' }}</span>
+              <label class="thinking-toggle" title="自动：由模型按能力决定是否思考；开启/关闭：请求体注入 enable_thinking">
+                <span>思考</span>
+                <select v-model="thinkingMode" class="thinking-select">
+                  <option value="auto">自动</option>
+                  <option value="on">开启</option>
+                  <option value="off">关闭</option>
+                </select>
+              </label>
+              <span class="text-xs muted toolbar-hint">免费优先 · {{ mode === 'debug' ? '调试模式 · 支持系统提示词' : '单模型对话' }}</span>
               <button class="key-fab" :class="{ open: keyPanelOpen, ok: !!currentKey }" :title="keyPanelOpen ? '收起配置面板' : '打开配置面板'" @click.stop="togglePanel($event.currentTarget)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3m-3.6-6.4-2.1 2.1m-8.6 8.6-2.1 2.1m0-12.8 2.1 2.1m8.6 8.6 2.1 2.1"/></svg>
                 <span v-if="!keyPanelOpen && currentKeyName" class="key-fab-name">{{ currentKeyName }}</span>
@@ -130,19 +213,22 @@
                 <button class="img-chip-del" @click="pendingImages.splice(j, 1)">×</button>
               </div>
             </div>
-            <div class="input-row">
-              <label v-if="hasMultimodal" class="upload-btn" title="上传图片（多模态模型）">
+            <div class="input-row" :class="{ 'drag-over': dragging && hasMultimodal }"
+                 @dragenter.prevent="onDragEnter" @dragover.prevent @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
+              <label v-if="hasMultimodal" class="upload-btn" title="添加图片：点击选择，或拖拽图片到输入框">
                 <input type="file" accept="image/*" multiple style="display:none;" @change="onFiles" />
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.65 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48"/></svg>
+                <span>附件</span>
               </label>
               <textarea ref="inputEl" class="chat-textarea" rows="1" v-model="draft" :placeholder="inputHint"
                         :disabled="sending" @input="autoGrow" @keydown.enter.exact.prevent="onEnter" @keydown.shift.enter="autoGrow"></textarea>
-              <button class="send-btn" :disabled="sending || !draft.trim() || !selModel" @click="send" :title="sendTitle">
+              <button class="send-btn" :disabled="sending || (!draft.trim() && !pendingImages.length) || !selModel" @click="send" :title="sendTitle">
                 <svg v-if="!sending" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
                 <span v-else class="spinner"></span>
               </button>
+              <div v-if="dragging && hasMultimodal" class="drop-overlay">松开添加图片</div>
             </div>
-            <div class="input-foot">Enter 发送 · Shift+Enter 换行 · 内容自动保存</div>
+            <div class="input-foot">Enter 发送 · Shift+Enter 换行<template v-if="hasMultimodal"> · 可拖拽图片到输入框</template><template v-else> · 内容自动保存</template></div>
           </div>
         </template>
 
@@ -219,6 +305,7 @@ const selSpecialModel = ref('')
 const messages = ref([])
 const draft = ref('')
 const streamOn = ref(false)
+const thinkingMode = ref('auto')  // auto | on | off；auto 时由模型/服务端决定
 const sending = ref(false)
 const msgsEl = ref(null)
 const inputEl = ref(null)
@@ -231,6 +318,19 @@ const specialBody = ref('')
 const specialResp = ref('')
 const specialStatus = ref('')
 const pendingImages = ref([])
+const dragging = ref(false)
+let dragDepth = 0
+
+const msgActions = ref({})
+const feedbackDims = ref([])
+const feedbackTarget = ref(null)
+const feedbackForm = ref({ code: '', text: '' })
+const quoteText = ref('')
+const editingKey = ref(null)
+const copiedKey = ref(null)
+const sessionMenu = ref(null)
+const renameId = ref(null)
+const renameText = ref('')
 
 /* ===== 计算属性 ===== */
 const currentKey = computed(() => keyValue.value)
@@ -250,14 +350,24 @@ const keyOptions = computed(() => {
   return out
 })
 const keyModels = computed(() => meInfo.value?.models || [])
-/** 聊天/调试：非特殊类别；特殊模式：仅特殊类别；再按 Key 白名单过滤 */
+/** 模型排序：免费 → 标准 → 旗舰 → 未知，同档保持网关返回顺序 */
+function tierRank(m) {
+  const t = String(m['jv-tier'] || '').trim()
+  if (t === '免费') return 0
+  if (t === '标准') return 1
+  if (t === '旗舰') return 2
+  return 3
+}
+/** 聊天/调试：非特殊类别；特殊模式：仅特殊类别；再按 Key 白名单过滤；免费模型置顶 */
 const availModels = computed(() => {
   const base = mode.value === 'special'
     ? allModels.value.filter(m => SPECIAL_RE.test(m['jv-category'] || ''))
     : allModels.value.filter(m => !SPECIAL_RE.test(m['jv-category'] || ''))
-  if (mode.value === 'special') return base
-  if (!keyModels.value.length) return base
-  return base.filter(m => keyModels.value.includes(m.id))
+  let list = base
+  if (mode.value !== 'special' && keyModels.value.length) {
+    list = list.filter(m => keyModels.value.includes(m.id))
+  }
+  return [...list].sort((a, b) => tierRank(a) - tierRank(b))
 })
 const chatModelOptions = computed(() => availModels.value.map(m => ({
   value: m.id, label: m.id, desc: m['jv-real-model'] || '', tag: m['jv-tier'] || '标准',
@@ -274,6 +384,10 @@ const specialPaths = computed(() => specialModel.value?.['jv-url-paths']?.map(p 
 const hasMultimodal = computed(() => {
   const m = allModels.value.find(x => x.id === selModel.value)
   return m && MULTIMODAL_RE.test(m['jv-category'] || '')
+})
+// 切到非多模态模型时清掉待发图片，避免把附件发给文本模型
+watch(hasMultimodal, ok => {
+  if (!ok && pendingImages.value.length) pendingImages.value = []
 })
 const inputHint = computed(() => {
   if (!selModel.value) return '先在输入框上方选择模型…'
@@ -299,6 +413,7 @@ function togglePanel(anchorEl) {
 }
 
 function onDocClickPanel(e) {
+  if (!e.target.closest?.('.session-menu') && !e.target.closest?.('.session-more')) sessionMenu.value = null
   if (!keyPanelOpen.value) return
   if (e.target.closest?.('.config-pop') || e.target.closest?.('.key-fab')) return
   keyPanelOpen.value = false
@@ -315,6 +430,7 @@ onMounted(async () => {
   }
   await loadModels()
   await loadPrompts()
+  await loadFeedbackDims()
   await loadSessions()
   // 切走页面再回来时自动恢复最近会话（含进行中轮次已落库的内容），避免"对话丢失"的观感
   if (sessions.value.length && !messages.value.length) pick(sessions.value[0])
@@ -359,7 +475,94 @@ async function loadSessions() {
   } catch (e) { /* chats 服务未启动时忽略 */ }
 }
 
-function newChat() { currentId.value = null; messages.value = []; pendingImages.value = [] }
+/* ===== 消息操作：复制 / 引用 / 收藏 / 反馈 / 编辑 ===== */
+async function loadFeedbackDims() {
+  try {
+    const res = await api('/api/chats/feedback-dims')
+    if (res.code === 0) feedbackDims.value = res.data || []
+  } catch (e) { /* chats 服务未启动时忽略 */ }
+}
+
+async function loadActions(sid) {
+  try {
+    const res = await api('/api/chats/' + sid + '/actions')
+    if (res.code === 0) {
+      const map = {}
+      for (const a of (res.data || [])) map[a.messageKey] = a
+      msgActions.value = map
+    }
+  } catch (e) { /* chats 服务未启动时忽略 */ }
+}
+
+function actionOf(i) { return msgActions.value[String(i)] || {} }
+function messageText(m) { return m.content || '' }
+
+async function copyMessage(m, i) {
+  try {
+    await navigator.clipboard.writeText(messageText(m))
+    copiedKey.value = i
+    setTimeout(() => { if (copiedKey.value === i) copiedKey.value = null }, 1500)
+  } catch (e) { /* 浏览器未授权剪贴板时忽略 */ }
+}
+
+function quoteMessage(m) {
+  quoteText.value = messageText(m).slice(0, 4000)
+  editingKey.value = null
+  nextTick(() => inputEl.value?.focus())
+}
+
+async function saveMessageAction(m, i, patch) {
+  const key = String(i)
+  const next = { favored: 0, rating: 0, feedbackCode: '', feedbackText: '', ...actionOf(i), ...patch }
+  msgActions.value = { ...msgActions.value, [key]: next }
+  if (!currentId.value) return
+  try {
+    await api('/api/chats/' + currentId.value + '/actions', {
+      method: 'POST',
+      body: JSON.stringify({
+        traceId: m.traceId || '', messageKey: key, role: m.role,
+        favored: next.favored ? 1 : 0,
+        rating: next.rating || 0,
+        feedbackCode: next.feedbackCode || '', feedbackText: next.feedbackText || ''
+      })
+    })
+  } catch (e) { /* 保存失败不影响对话 */ }
+}
+
+function toggleFavorite(m, i) { saveMessageAction(m, i, { favored: actionOf(i).favored ? 0 : 1 }) }
+
+function voteMessage(m, i, value) {
+  const current = actionOf(i).rating || 0
+  saveMessageAction(m, i, { rating: current === value ? 0 : value })
+}
+
+function openFeedback(m, i) {
+  const a = actionOf(i)
+  feedbackTarget.value = i
+  feedbackForm.value = { code: a.feedbackCode || '', text: a.feedbackText || '' }
+}
+
+async function submitFeedback() {
+  const i = feedbackTarget.value
+  if (i === null || i === undefined) return
+  await saveMessageAction(messages.value[i], i, {
+    feedbackCode: feedbackForm.value.code,
+    feedbackText: feedbackForm.value.text
+  })
+  feedbackTarget.value = null
+}
+
+function editMessage(m, i) {
+  draft.value = messageText(m)
+  editingKey.value = i
+  quoteText.value = ''
+  nextTick(() => { inputEl.value?.focus(); autoGrow() })
+}
+
+function newChat() {
+  currentId.value = null; messages.value = []; pendingImages.value = []
+  msgActions.value = {}; quoteText.value = ''; editingKey.value = null; feedbackTarget.value = null
+}
 
 async function ensureSession(firstText) {
   if (currentId.value) return currentId.value
@@ -375,15 +578,63 @@ async function pick(ses) {
     const res = await api('/api/chats/' + ses.id + '/messages')
     if (res.code === 0) {
       messages.value = (res.data || []).map(m => ({
-        role: m.role, content: m.content, model: m.model || '', traceId: m.traceId || '',
+        role: m.role, content: m.content,
+        reasoningContent: m.reasoningContent || '', reasoningOpen: false, reasoningStreaming: false,
+        model: m.model || '', traceId: m.traceId || '',
         images: [], promptTokens: m.promptTokens, completionTokens: m.completionTokens, durationMs: m.durationMs || 0, cost: m.cost
       }))
     }
   } catch (e) { /* 服务未启动 */ }
+  await loadActions(ses.id)
   scrollBottom()
 }
 
+/* ===== 会话更多菜单：重命名 / 置顶 / 删除 ===== */
+function openSessionMenu(ses, ev) {
+  const r = ev.currentTarget.getBoundingClientRect()
+  if (sessionMenu.value?.id === ses.id) { sessionMenu.value = null; return }
+  sessionMenu.value = {
+    id: ses.id,
+    x: Math.max(8, Math.min(r.right - 180, window.innerWidth - 196)),
+    y: Math.min(r.bottom + 6, window.innerHeight - 160)
+  }
+}
+
+function startRename(ses) {
+  sessionMenu.value = null
+  renameId.value = ses.id
+  renameText.value = ses.title || ''
+  setTimeout(() => document.querySelector('.session-rename-input')?.focus(), 0)
+}
+
+async function confirmRename() {
+  if (renameId.value === null) return
+  const id = renameId.value
+  const title = renameText.value.trim()
+  renameId.value = null
+  if (!title) return
+  try {
+    await api('/api/chats/' + id, { method: 'PUT', body: JSON.stringify({ title }) })
+    const s = sessions.value.find(x => x.id === id)
+    if (s) s.title = title
+  } catch (e) { /* 重命名失败忽略 */ }
+}
+
+async function togglePin(ses) {
+  sessionMenu.value = null
+  const pinned = ses.pinned ? 0 : 1
+  try {
+    await api('/api/chats/' + ses.id + '/pin', {
+      method: 'PUT', body: JSON.stringify({ pinned: pinned === 1 })
+    })
+    ses.pinned = pinned
+    sessions.value = [...sessions.value].sort((a, b) =>
+      (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.id - a.id)
+  } catch (e) { /* 置顶失败忽略 */ }
+}
+
 async function removeSession(ses) {
+  sessionMenu.value = null
   if (!confirm('删除会话「' + ses.title + '」及其全部消息？')) return
   await api('/api/chats/' + ses.id, { method: 'DELETE' })
   if (currentId.value === ses.id) newChat()
@@ -407,7 +658,8 @@ async function saveRound(traceId, round, sid0) {
     await api('/api/chats/' + sid + '/messages/batch', {
       method: 'POST',
       body: JSON.stringify({ messages: round.map(m => ({
-        role: m.role, content: m.content, model: m.model || '', traceId,
+        role: m.role, content: m.content, reasoningContent: m.reasoningContent || '',
+        model: m.model || '', traceId,
         promptTokens: m.promptTokens || 0, completionTokens: m.completionTokens || 0,
         durationMs: m.durationMs || 0, cost: m.cost || 0
       })) })
@@ -496,6 +748,7 @@ function switchMode(m) {
   specialResp.value = ''
   specialStatus.value = ''
   specialPath.value = ''
+  msgActions.value = {}; quoteText.value = ''; editingKey.value = null; feedbackTarget.value = null
   if (m !== 'debug') { selPrompt.value = '' }
 }
 
@@ -534,12 +787,16 @@ async function send() {
   sending.value = true
   const sid0 = currentId.value          // 锁定本轮会话（期间切换会话不影响落库归属）
   const t0 = Date.now()                 // 请求→回复总耗时起点
-  const text = draft.value.trim()
+  const rawText = draft.value.trim()
+  const quoted = quoteText.value.trim()
+  const text = quoted ? `引用：\n${quoted}\n\n${rawText}` : rawText
   const images = pendingImages.value.map(x => x.data)
   const traceId = 'tr-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8)
   const round = [{ role: 'user', content: text, images }]
-  messages.value.push({ role: 'user', content: text, images })
+  messages.value.push({ role: 'user', content: text, images, traceId })
   draft.value = ''
+  quoteText.value = ''
+  editingKey.value = null
   pendingImages.value = []
   resetInput()
   // 防御：nextTick 强制清空 DOM value，防止输入法/浏览器在 keydown 后把 pending 文本以 input 事件写回（残留已发送内容）
@@ -559,20 +816,29 @@ async function send() {
     const model = selModel.value
     const body = { model, messages: [...sys, ...history.slice(0, -1), { role: 'user', content: userContent }] }
     if (streamOn.value) { body.stream = true; body.stream_options = { include_usage: true } }
-    const reply = { role: 'assistant', model, content: '', traceId, promptTokens: 0, completionTokens: 0 }
+    if (thinkingMode.value !== 'auto') body.enable_thinking = thinkingMode.value === 'on'
+    const reply = { role: 'assistant', model, content: '', reasoningContent: '', reasoningOpen: false,
+                    reasoningStreaming: false, traceId, promptTokens: 0, completionTokens: 0 }
     messages.value.push(reply)
     round.push(reply)
     const live = messages.value[messages.value.length - 1]
     scrollBottom()
     const res = streamOn.value
-      ? await routerStream('/v1/chat/completions', body, (_d, all) => { live.content = all; scrollBottom() }).catch(() => null)
+      ? await routerStream('/v1/chat/completions', body,
+          (_d, all) => { live.content = all; scrollBottom() },
+          (_r, allR) => { live.reasoningContent = allR; live.reasoningOpen = true; live.reasoningStreaming = true; scrollBottom() }
+        ).catch(() => null)
       : await routerApi('/v1/chat/completions', { method: 'POST', body: JSON.stringify(body) }).catch(() => null)
     const usage = res?.usage || {}
     live.promptTokens = usage.prompt_tokens || 0
     live.completionTokens = usage.completion_tokens || 0
     live.durationMs = Date.now() - t0
+    live.reasoningStreaming = false
     if (res && res.choices && res.choices[0]) {
-      if (!streamOn.value) live.content = res.choices[0].message.content
+      if (!streamOn.value) {
+        live.content = res.choices[0].message.content || ''
+        live.reasoningContent = res.choices[0].message.reasoning_content || ''
+      }
     } else {
       live.content = '⚠ ' + (res && res.error ? res.error.message : (res?.message || '调用失败（router 未启动？）'))
     }
@@ -598,15 +864,35 @@ function userContentOf(m) {
   return [{ type: 'text', text: m.content }, ...(m.images || []).map(u => ({ type: 'image_url', image_url: { url: u } }))]
 }
 
-/* ===== 多模态上传 ===== */
-function onFiles(ev) {
-  for (const f of ev.target.files || []) {
+/* ===== 多模态上传：点击选择 + 拖拽到输入框 ===== */
+function addFiles(files) {
+  if (!hasMultimodal.value || !files || !files.length) return
+  for (const f of files) {
     if (!f.type.startsWith('image/')) continue
     const reader = new FileReader()
     reader.onload = () => pendingImages.value.push({ name: f.name, data: reader.result })
     reader.readAsDataURL(f)
   }
+}
+function onFiles(ev) {
+  addFiles(ev.target.files)
   ev.target.value = ''
+}
+function onDragEnter() {
+  if (!hasMultimodal.value) return
+  dragDepth += 1
+  dragging.value = true
+}
+function onDragLeave() {
+  if (!hasMultimodal.value) return
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (!dragDepth) dragging.value = false
+}
+function onDrop(ev) {
+  dragDepth = 0
+  dragging.value = false
+  if (!hasMultimodal.value) return
+  addFiles(ev.dataTransfer?.files)
 }
 
 /* ===== 特殊模式 ===== */
@@ -745,17 +1031,47 @@ function scrollBottom() { nextTick(() => { if (msgsEl.value) msgsEl.value.scroll
 .new-chat-btn svg { width: 14px; height: 14px; color: var(--accent); }
 .session-list { max-height: none; flex: 1; min-height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .session-item2 {
-  display: flex; align-items: center; padding: 6px 8px; cursor: pointer;
+  position: relative; display: flex; align-items: center; gap: 6px; padding: 6px 8px; cursor: pointer;
   font-size: 12.5px; color: var(--text-secondary); border-radius: var(--radius-sm);
   transition: background .12s;
 }
 .session-item2:hover { background: var(--bg-soft); }
-.session-item2:hover .session-del { opacity: 1; }
+.session-item2:hover .session-more { opacity: 1; }
 .session-item2.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
 .session-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-del { opacity: 0; color: var(--text-tertiary); padding: 2px; border-radius: 4px; transition: opacity .15s; flex-shrink: 0; display: flex; }
-.session-del:hover { color: var(--danger); background: var(--danger-soft); }
-.session-del svg { width: 12px; height: 12px; }
+.session-pin { flex-shrink: 0; display: flex; color: var(--accent); }
+.session-pin svg { width: 12px; height: 12px; }
+.session-rename-input {
+  flex: 1; min-width: 0; height: 24px; padding: 0 6px; border: 1px solid var(--accent);
+  border-radius: 5px; font-size: 12.5px; color: var(--text-primary); background: #fff;
+}
+.session-more {
+  position: relative; opacity: 0; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; border: none; border-radius: 5px;
+  background: transparent; color: var(--text-tertiary); cursor: pointer; transition: opacity .15s, background .15s;
+}
+.session-more:hover, .session-more:focus { opacity: 1; background: var(--bg-page); color: var(--text-primary); }
+.session-more svg { width: 15px; height: 15px; }
+.session-more[data-tip]:hover::after {
+  content: attr(data-tip); position: absolute; bottom: calc(100% + 5px); left: 50%;
+  transform: translateX(-50%); padding: 3px 7px; border-radius: 5px;
+  background: #1f2430; color: #fff; font-size: 11px; white-space: nowrap; pointer-events: none; z-index: 80;
+}
+.session-menu {
+  position: fixed; z-index: 100; width: 180px; padding: 6px;
+  border: 1px solid var(--border); border-radius: 10px; background: #fff; box-shadow: var(--shadow-lg);
+}
+.session-menu-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px;
+  border: none; border-radius: 7px; background: transparent; color: var(--text-primary);
+  font-size: 12.5px; text-align: left; cursor: pointer;
+}
+.session-menu-item:hover { background: var(--bg-soft); color: var(--accent); }
+.session-menu-item svg { width: 15px; height: 15px; color: var(--text-tertiary); }
+.session-menu-item:hover svg { color: var(--accent); }
+.session-menu-item.danger { color: var(--danger); }
+.session-menu-item.danger svg { color: var(--danger); }
+.session-menu-item.danger:hover { background: var(--danger-soft); color: var(--danger); }
 .side-empty { padding: 14px 0; font-size: 12px; color: var(--text-tertiary); text-align: center; }
 .side-note { font-size: 11.5px; color: var(--text-tertiary); margin-top: 6px; line-height: 1.5; }
 .side-title { font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; }
@@ -774,6 +1090,11 @@ function scrollBottom() { nextTick(() => { if (msgsEl.value) msgsEl.value.scroll
 /* 独立 class：避开全局 .model-picker 的 max-height / overflow 裁剪 */
 .model-select { width: 300px; overflow: visible; max-height: none; }
 .toolbar-hint { flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thinking-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.thinking-select {
+  height: 26px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-page); color: var(--text-secondary); font-size: 12px; cursor: pointer;
+}
 .chat-input .input-toolbar { margin-bottom: 10px; }
 
 /* ===== 消息区 ===== */
@@ -799,6 +1120,74 @@ function scrollBottom() { nextTick(() => { if (msgsEl.value) msgsEl.value.scroll
 .chat-msg.assistant .chat-bubble { background: #fff; border: 1px solid var(--border); color: var(--text-primary); border-top-left-radius: 4px; }
 .msg-text { white-space: pre-wrap; }
 .msg-img { max-width: 200px; border-radius: 8px; display: block; margin-bottom: 6px; border: 1px solid rgba(255,255,255,.3); }
+
+/* ===== 消息操作栏：复制 / 引用 / 收藏 / 反馈 / 编辑 ===== */
+.msg-actions { position: relative; display: flex; align-items: center; gap: 4px; padding: 2px; }
+.chat-msg.user .msg-actions { justify-content: flex-end; }
+.msg-action {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0; border: none; border-radius: 6px;
+  background: transparent; color: var(--text-tertiary); cursor: pointer; transition: all .15s;
+}
+.msg-action svg { width: 16px; height: 16px; }
+.msg-action:hover { color: var(--accent); background: var(--bg-soft); }
+.msg-action.active { color: var(--accent); }
+.msg-action[data-tip]:hover::after {
+  content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%;
+  transform: translateX(-50%); padding: 4px 8px; border-radius: 6px;
+  background: #1f2430; color: #fff; font-size: 11px; line-height: 1.2; white-space: nowrap;
+  pointer-events: none; z-index: 50; box-shadow: var(--shadow-sm);
+}
+.feedback-pop {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 30;
+  width: 280px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: #fff; box-shadow: var(--shadow-lg);
+}
+.chat-msg.user .feedback-pop { right: 0; }
+.feedback-head { font-size: 12px; font-weight: 600; color: var(--text-primary); margin-bottom: 8px; }
+.feedback-options { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.feedback-opt {
+  padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--bg-page); color: var(--text-secondary); font-size: 11px; cursor: pointer;
+}
+.feedback-opt:hover, .feedback-opt.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft-2); }
+.feedback-input {
+  width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px;
+  font-size: 12px; color: var(--text-primary); background: var(--bg-page);
+}
+.feedback-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.feedback-foot button { font-size: 11px; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+.feedback-foot .btn-ghost { border: 1px solid var(--border); background: #fff; color: var(--text-secondary); }
+.feedback-foot .btn-primary { border: 1px solid var(--accent); background: var(--accent); color: #fff; }
+
+.quote-bar, .edit-bar {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 6px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft);
+  font-size: 11.5px; color: var(--text-secondary);
+}
+.quote-label { flex-shrink: 0; font-weight: 600; color: var(--accent); }
+.quote-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-clear { flex-shrink: 0; border: none; background: none; color: var(--text-tertiary); font-size: 16px; cursor: pointer; line-height: 1; }
+.quote-clear:hover { color: var(--danger); }
+
+/* ===== 思考过程（reasoning_content）：可折叠 ===== */
+.reasoning-block { align-self: stretch; max-width: 100%; }
+.reasoning-toggle {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  background: none; border: none; padding: 3px 2px; font-size: 11.5px;
+  color: var(--text-tertiary); transition: color .15s;
+}
+.reasoning-toggle:hover { color: var(--accent); }
+.reasoning-icon { width: 13px; height: 13px; transition: transform .2s; }
+.reasoning-icon.open { transform: rotate(90deg); }
+.reasoning-live { font-size: 10.5px; color: var(--accent); animation: reasoning-pulse 1.2s ease-in-out infinite; }
+@keyframes reasoning-pulse { 0%,100% { opacity: 1; } 50% { opacity: .4; } }
+.reasoning-body {
+  margin: 2px 0 6px; padding: 10px 14px; border-radius: var(--radius-lg);
+  background: var(--bg-soft); border: 1px dashed var(--border);
+  color: var(--text-secondary); font-size: 12.5px; line-height: 1.65;
+  white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto;
+}
 
 /* ===== 空状态（欢迎 + 建议） ===== */
 .chat-welcome { margin: auto; text-align: center; max-width: 560px; }
@@ -826,17 +1215,27 @@ function scrollBottom() { nextTick(() => { if (msgsEl.value) msgsEl.value.scroll
   background: rgba(0,0,0,.55); color: #fff; border: none; font-size: 11px; line-height: 1; cursor: pointer;
 }
 .input-row {
+  position: relative;
   display: flex; align-items: flex-end; gap: 10px;
   border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--bg-page);
   padding: 8px 8px 8px 12px; transition: border-color .15s, box-shadow .15s;
 }
 .input-row:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: #fff; }
-.upload-btn {
-  display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex-shrink: 0;
-  border-radius: var(--radius); cursor: pointer; color: var(--text-tertiary); transition: all .15s;
+.input-row.drag-over { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: #fff; }
+.drop-overlay {
+  position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--accent-soft-2); border: 2px dashed var(--accent);
+  color: var(--accent); font-size: 13px; font-weight: 600;
 }
-.upload-btn:hover { background: var(--bg-soft); color: var(--accent); }
-.upload-btn svg { width: 17px; height: 17px; }
+.upload-btn {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  height: 32px; padding: 0 10px; flex-shrink: 0;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-page); color: var(--text-secondary); font-size: 12px; cursor: pointer; transition: all .15s;
+}
+.upload-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft-2); }
+.upload-btn svg { width: 15px; height: 15px; }
 .chat-textarea {
   flex: 1; border: none; outline: none; background: none; resize: none;
   font-size: 13.5px; line-height: 1.6; color: var(--text-primary);

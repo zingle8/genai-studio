@@ -18,7 +18,7 @@ class Settings:
     local_models_dir: str = os.environ.get("INFER_LOCAL_MODELS_DIR", "")  # mlx-community 根目录；空=默认 local_models/mlx-community
     backend: str = os.environ.get("INFER_BACKEND", "mlx")  # mlx / hf（hf 为旧 transformers 兜底）
     device: str = os.environ.get("INFER_DEVICE", "auto")
-    max_new_tokens: int = 512
+    max_new_tokens: int = int(os.environ.get("INFER_MAX_NEW_TOKENS", "2048"))
     temperature: float = 0.7
     # ===== 并发与性能 =====
     max_loaded_models: int = int(os.environ.get("INFER_MAX_LOADED_MODELS", "4"))  # LRU 最大驻留模型数（128GB 内存可全驻留 4 个模型约 55GB）

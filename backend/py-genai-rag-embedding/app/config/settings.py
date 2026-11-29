@@ -3,6 +3,10 @@ import os
 from dataclasses import dataclass
 
 
+_LOCAL_MODEL_ROOT = os.path.abspath(os.path.join(
+    os.path.dirname(__file__), '../../../py-genai-infer/local_models'))
+
+
 @dataclass
 class Settings:
     service_id: str = "py-genai-rag-embedding"
@@ -15,7 +19,7 @@ class Settings:
 
     # ===== 推理配置（env: EMBEDDING_*；来源 ai-infer/py_embedding/embedding_config.py）=====
     model_name: str = "bge-m3"
-    model_dir: str = os.environ.get("EMBEDDING_MODEL_DIR", "models/BAAI/bge-m3")
+    model_dir: str = os.environ.get("EMBEDDING_MODEL_DIR", os.path.join(_LOCAL_MODEL_ROOT, "BAAI", "bge-m3"))
     device: str = os.environ.get("EMBEDDING_DEVICE", "auto")  # auto / cpu / cuda / mps
     dim: int = 1024
     max_length: int = 8192

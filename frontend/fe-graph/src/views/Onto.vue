@@ -1113,7 +1113,8 @@ async function loadView() { const r = await api(`/api/onto/${cur.value.id}/view-
 </script>
 
 <style>
-.onto-page { padding: 20px 24px; }
+/* 间距统一由 App.vue 的 .content 提供，避免与基座其它子应用叠加 */
+.onto-page { padding: 0; }
 .onto-layout { display: flex; gap: 16px; height: calc(100vh - 170px); min-height: 480px; }
 .onto-side { width: 260px; flex-shrink: 0; display: flex; flex-direction: column; padding: 10px; overflow-y: auto; max-height: calc(100vh - 160px); position: sticky; top: 12px; }
 /* 手风琴（对齐知识库 Kb.vue / Graph.vue） */

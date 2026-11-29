@@ -16,6 +16,10 @@ public class ModelEntity {
     private String category;
     private String tier;         // 模型等级：旗舰/标准/免费（计费单价）
     private Integer contextLen;
+    private Integer maxTokens;
+    private Double topP;
+    private Integer topK;
+    private Double temperature;
     private Integer status;      // 1 上架 0 下架
 
     public Long getId() { return id; }
@@ -42,6 +46,14 @@ public class ModelEntity {
     public void setTier(String tier) { this.tier = tier; }
     public Integer getContextLen() { return contextLen; }
     public void setContextLen(Integer contextLen) { this.contextLen = contextLen; }
+    public Integer getMaxTokens() { return maxTokens; }
+    public void setMaxTokens(Integer maxTokens) { this.maxTokens = maxTokens; }
+    public Double getTopP() { return topP; }
+    public void setTopP(Double topP) { this.topP = topP; }
+    public Integer getTopK() { return topK; }
+    public void setTopK(Integer topK) { this.topK = topK; }
+    public Double getTemperature() { return temperature; }
+    public void setTemperature(Double temperature) { this.temperature = temperature; }
     public Integer getStatus() { return status; }
     public void setStatus(Integer status) { this.status = status; }
 }

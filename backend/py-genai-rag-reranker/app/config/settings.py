@@ -3,6 +3,10 @@ import os
 from dataclasses import dataclass
 
 
+_LOCAL_MODEL_ROOT = os.path.abspath(os.path.join(
+    os.path.dirname(__file__), '../../../py-genai-infer/local_models'))
+
+
 @dataclass
 class Settings:
     service_id: str = "py-genai-rag-reranker"
@@ -15,7 +19,7 @@ class Settings:
 
     # ===== 推理配置（env: RERANK_*；来源 ai-infer/py_reranker/rerank_config.py）=====
     model_name: str = "bge-reranker-v2-m3"
-    model_dir: str = os.environ.get("RERANK_MODEL_DIR", "models/BAAI/bge-reranker-v2-m3")
+    model_dir: str = os.environ.get("RERANK_MODEL_DIR", os.path.join(_LOCAL_MODEL_ROOT, "BAAI", "bge-reranker-v2-m3"))
     device: str = os.environ.get("RERANK_DEVICE", "auto")  # auto / cpu / cuda / mps
     max_documents: int = 500
     max_length: int = 512

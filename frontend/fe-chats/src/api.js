@@ -18,8 +18,12 @@ export function getUser() {
  */
 export const ROUTER_BASE = '' // 走 vite 代理 /v1 → http://localhost:38100（避免浏览器 CORS）
 
-/** 流式调用（SSE）：逐帧回调 onDelta(增量, 累计)，返回聚合后的 OpenAI 兼容结构 */
-export async function routerStream(path, body, onDelta) {
+/**
+ * 流式调用（SSE）：逐帧回调。
+ * onDelta(正文增量, 累计正文)、onReasoning(思考增量, 累计思考)
+ * 推理模型 reasoning_content 与正文 content 分字段推送，分别回调。
+ */
+export async function routerStream(path, body, onDelta, onReasoning) {
   const key = getModelApiKey()
   const headers = { 'Content-Type': 'application/json' }
   if (key) headers['Authorization'] = key.startsWith('Bearer ') ? key : 'Bearer ' + key
@@ -30,7 +34,7 @@ export async function routerStream(path, body, onDelta) {
   }
   const reader = res.body.getReader()
   const dec = new TextDecoder()
-  let buf = '', content = '', usage = null, finish = null, model = body.model || ''
+  let buf = '', content = '', reasoning = '', usage = null, finish = null, model = body.model || ''
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
@@ -49,13 +53,16 @@ export async function routerStream(path, body, onDelta) {
         const ch = j.choices && j.choices[0]
         if (ch) {
           if (ch.finish_reason) finish = ch.finish_reason
-          const delta = (ch.delta && ch.delta.content) || (ch.message && ch.message.content) || ''
+          const d = ch.delta || ch.message || {}
+          const rDelta = d.reasoning_content || ''
+          if (rDelta) { reasoning += rDelta; if (onReasoning) onReasoning(rDelta, reasoning) }
+          const delta = d.content || ''
           if (delta) { content += delta; if (onDelta) onDelta(delta, content) }
         }
       } catch (e) { /* 跳过不完整帧 */ }
     }
   }
-  return { model, choices: [{ message: { role: 'assistant', content }, finish_reason: finish || 'stop' }], usage: usage || {}, _stream: true }
+  return { model, choices: [{ message: { role: 'assistant', content, reasoning_content: reasoning }, finish_reason: finish || 'stop' }], usage: usage || {}, _stream: true }
 }
 
 export function getModelApiKey() {

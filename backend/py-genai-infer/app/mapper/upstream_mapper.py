@@ -5,14 +5,13 @@ from typing import Any, Dict
 
 
 def wrap_response(model: str, content: str, usage: Dict, reasoning_content: str = "") -> Dict[str, Any]:
-    """组装 OpenAI 兼容响应。
+    """组装 OpenAI 兼容响应（字段与 SSE 流式 delta 完全对齐）。
 
-    reasoning_content：推理模型的思考过程，作为 message 的独立字段返回（对齐 OpenAI o 系列）。
-    空思考不输出该字段，避免普通模型多出无意义字段。
+    message 固定含 role/content/reasoning_content 三字段，思考为空时给空串，
+    使客户端解析非流式与流式可用同一套逻辑（对齐 OpenAI o 系列）。
     """
-    message = {"role": "assistant", "content": content}
-    if reasoning_content:
-        message["reasoning_content"] = reasoning_content
+    message = {"role": "assistant", "content": content,
+               "reasoning_content": reasoning_content or ""}
     return {"id": "chatcmpl-" + uuid.uuid4().hex[:24], "object": "chat.completion",
             "created": int(time.time()), "model": model,
             "choices": [{"index": 0, "finish_reason": "stop", "message": message}],

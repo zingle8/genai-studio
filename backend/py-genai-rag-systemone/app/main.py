@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.common.gateway_report import gateway_report
+from app.common.errors import install as install_errors
 from app.config import settings
 from app.engine import LayaEngine, NanoJevEngine
 from app.service import SystemOneService
@@ -32,6 +33,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="GenAI Studio - SystemOne 判断模型服务",
                   version="0.1.0", lifespan=lifespan)
+    install_errors(app)
     gateway_report.init(settings)
     gateway_report.install(app)
     from fastapi.middleware.cors import CORSMiddleware

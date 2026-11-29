@@ -134,7 +134,7 @@
   </div>
 
   <!-- 管道编辑 -->
-  <div class="modal-mask" v-if="open" @click.self="open = false">
+  <div class="modal-mask show" v-if="open" @click.self="open = false">
     <div class="modal">
       <div class="modal-header"><div class="modal-title">{{ editId ? '编辑管道' : '新建管道' }}</div><button class="modal-close" @click="open = false">×</button></div>
       <div class="modal-body">
@@ -160,7 +160,7 @@
   </div>
 
   <!-- 检索测试 -->
-  <div class="modal-mask" v-if="testing" @click.self="testing = false">
+  <div class="modal-mask show" v-if="testing" @click.self="testing = false">
     <div class="modal modal-lg">
       <div class="modal-header"><div class="modal-title">检索测试 — {{ testPipe?.name }}</div><button class="modal-close" @click="testing = false">×</button></div>
       <div class="modal-body">

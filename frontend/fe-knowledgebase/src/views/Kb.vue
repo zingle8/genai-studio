@@ -194,7 +194,7 @@
   </div>
 
   <!-- 新建空间 -->
-  <div class="modal-mask" v-if="spaceOpen" @click.self="spaceOpen = false">
+  <div class="modal-mask show" v-if="spaceOpen" @click.self="spaceOpen = false">
     <div class="modal">
       <div class="modal-header"><div class="modal-title">新建知识空间</div><button class="modal-close" @click="spaceOpen = false">×</button></div>
       <div class="modal-body">
@@ -206,7 +206,7 @@
   </div>
 
   <!-- 新建/配置知识库 -->
-  <div class="modal-mask" v-if="kbOpen" @click.self="kbOpen = false">
+  <div class="modal-mask show" v-if="kbOpen" @click.self="kbOpen = false">
     <div class="modal modal-lg">
       <div class="modal-header"><div class="modal-title">{{ kbForm.id ? '知识库配置' : '新建知识库' }}</div><button class="modal-close" @click="kbOpen = false">×</button></div>
       <div class="modal-body">
@@ -275,7 +275,7 @@
   </div>
 
   <!-- 上传文档 -->
-  <div class="modal-mask" v-if="docOpen" @click.self="docOpen = false">
+  <div class="modal-mask show" v-if="docOpen" @click.self="docOpen = false">
     <div class="modal">
       <div class="modal-header"><div class="modal-title">上传文档 → {{ selKb.name }}</div><button class="modal-close" @click="docOpen = false">×</button></div>
       <div class="modal-body">
@@ -288,7 +288,7 @@
   </div>
 
   <!-- 分块预览 -->
-  <div class="modal-mask" v-if="chunkOpen" @click.self="chunkOpen = false">
+  <div class="modal-mask show" v-if="chunkOpen" @click.self="chunkOpen = false">
     <div class="modal modal-lg">
       <div class="modal-header"><div class="modal-title">分块预览 — {{ chunkDoc?.name }}</div><button class="modal-close" @click="chunkOpen = false">×</button></div>
       <div class="modal-body">

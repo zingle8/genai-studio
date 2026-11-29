@@ -11,7 +11,7 @@ export default defineConfig({
       // 知识库 py-genai-knowledgebase
       '/api/kb': 'http://localhost:38116',
       // 知识图谱 py-genai-graph
-      '/api/graph': 'http://localhost:38117',
+      '/api/graph': 'http://localhost:38137',
       // OCR py-genai-ocr
       '/api/ocr': 'http://localhost:38118',
       // RAG 管理 py-genai-rag-systemone

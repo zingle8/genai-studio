@@ -38,6 +38,19 @@ public class ModelController {
         return Result.ok(data);
     }
 
+    /** 注册默认值：文本/多模态 12000，Ollama 减半 6000；采样参数统一兜底 */
+    private void applyParamDefaults(ModelEntity e) {
+        if (e.getMaxTokens() == null) {
+            String src = String.valueOf(e.getProvider()) + ' ' + e.getVendor() + ' '
+                    + e.getApiFormat() + ' ' + e.getBaseUrl();
+            e.setMaxTokens(src.toLowerCase().contains("ollama") || src.contains("11434") ? 6000 : 12000);
+        }
+        if (e.getTopP() == null) e.setTopP(0.9);
+        if (e.getTopK() == null) e.setTopK(50);
+        if (e.getTemperature() == null) e.setTemperature(0.7);
+        if (e.getContextLen() == null) e.setContextLen(128000);
+    }
+
     /** apiKey 脱敏：保留前 3 后 4 位 */
     private String maskKey(String key) {
         if (key == null || key.isBlank()) return "";
@@ -51,6 +64,7 @@ public class ModelController {
     public Result<Object> create(@RequestBody ModelEntity e) {
         if (e.getName() == null || e.getName().isBlank()) return Result.fail(400, "模型名称不能为空");
         if (e.getStatus() == null) e.setStatus(1);
+        applyParamDefaults(e);
         mapper.insert(e);
         return Result.ok(e);
     }

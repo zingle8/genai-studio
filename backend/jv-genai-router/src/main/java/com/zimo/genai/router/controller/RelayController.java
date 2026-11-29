@@ -82,11 +82,12 @@ public class RelayController {
         String modelName = extractModel(body);
         String question = extractQuestion(body);
         if (modelName == null || modelName.isBlank()) {
-            writeError(response, 400, "请求体缺少 model 字段");
+            writeError(response, 400, "请求体缺少 model 字段",
+                    com.zimo.genai.router.common.ErrorCode.MISSING_PARAMETER, "model");
             return;
         }
 
-        // 2. 转发前校验链：鉴权 → 余额 → 限流（异常统一 OpenAI error 格式）
+        // 2. 转发前校验链：鉴权 → 余额 → 限流（异常统一错误信封）
         RelayGuardService.AuthKey key;
         RelayGuardService.Ticket ticket = null;
         try {
@@ -94,7 +95,7 @@ public class RelayController {
             guard.checkBalance();
             ticket = guard.acquire(key, body.length() / 4);
         } catch (GuardException e) {
-            writeError(response, e.getStatus(), e.getMessage());
+            writeError(response, e.getStatus(), e.getMessage(), e.getCode(), null);
             return;
         }
 
@@ -102,17 +103,20 @@ public class RelayController {
         ModelEntity m = modelMapper.selectByName(modelName);
         if (m == null || m.getStatus() == null || m.getStatus() != 1) {
             guard.release(key, ticket);
-            writeError(response, 404, "模型不存在或已下架: " + modelName);
+            writeError(response, 404, "模型不存在或已下架: " + modelName,
+                    com.zimo.genai.router.common.ErrorCode.MODEL_NOT_FOUND, "model");
             return;
         }
         if (m.getBaseUrl() == null || m.getBaseUrl().isBlank()) {
             guard.release(key, ticket);
-            writeError(response, 400, "模型未配置 Base URL，无法转发: " + modelName);
+            writeError(response, 400, "模型未配置 Base URL，无法转发: " + modelName,
+                    com.zimo.genai.router.common.ErrorCode.INVALID_REQUEST, "model");
             return;
         }
         if (!pathAllowed(m.getUrlPaths(), path)) {
             guard.release(key, ticket);
-            writeError(response, 400, "模型 " + modelName + " 未开放接口路径: " + path);
+            writeError(response, 400, "模型 " + modelName + " 未开放接口路径: " + path,
+                    com.zimo.genai.router.common.ErrorCode.INVALID_REQUEST, "path");
             return;
         }
 
@@ -121,6 +125,7 @@ public class RelayController {
         String baseUrl = pickBaseUrl(m.getBaseUrl());
         String upstreamUrl = joinUrl(baseUrl, path);
         String upstreamBody = replaceModel(body, m.getRealName());
+        if (isGenerationPath(path)) upstreamBody = applyModelDefaults(upstreamBody, m);
         HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(upstreamUrl))
                 .timeout(Duration.ofMinutes(10))
                 .header("Content-Type", "application/json")
@@ -152,7 +157,8 @@ public class RelayController {
             String traceId = guard.recordUsage(key, modelName, m.getTier(), 0, 0,
                     System.currentTimeMillis() - t0, "fail", request.getRemoteAddr());
             logRelay(traceId, modelName, request.getMethod(), path, question, isStreamReq(body), 0, upstreamBody, "", e.getMessage());
-            writeError(response, 502, "上游服务调用失败: " + e.getMessage());
+            writeError(response, 502, "上游服务调用失败: " + e.getMessage(),
+                    com.zimo.genai.router.common.ErrorCode.UPSTREAM_ERROR, null);
             return;
         }
 
@@ -252,6 +258,7 @@ public class RelayController {
     private String buildStreamRespJson(String sseText, String model, long prompt, long completion) {
         try {
             StringBuilder content = new StringBuilder();
+            StringBuilder reasoning = new StringBuilder();
             String id = "", finish = "";
             for (String line : sseText.split("\\r?\\n")) {
                 line = line.trim();
@@ -264,8 +271,13 @@ public class RelayController {
                     List<?> choices = (List<?>) frame.get("choices");
                     if (choices != null && !choices.isEmpty() && choices.get(0) instanceof Map<?, ?> c) {
                         Object delta = c.get("delta");
-                        if (delta instanceof Map<?, ?> d && d.get("content") instanceof String s) content.append(s);
-                        else if (delta == null && c.get("message") instanceof Map<?, ?> msg && msg.get("content") instanceof String s) content.append(s);
+                        if (delta instanceof Map<?, ?> d) {
+                            if (d.get("content") instanceof String s) content.append(s);
+                            if (d.get("reasoning_content") instanceof String s) reasoning.append(s);
+                        } else if (delta == null && c.get("message") instanceof Map<?, ?> msg) {
+                            if (msg.get("content") instanceof String s) content.append(s);
+                            if (msg.get("reasoning_content") instanceof String s) reasoning.append(s);
+                        }
                         if (c.get("finish_reason") != null) finish = String.valueOf(c.get("finish_reason"));
                     }
                 } catch (Exception ignore) { /* 单帧解析失败跳过 */ }
@@ -273,6 +285,7 @@ public class RelayController {
             Map<String, Object> msg = new java.util.LinkedHashMap<>();
             msg.put("role", "assistant");
             msg.put("content", content.toString());
+            if (reasoning.length() > 0) msg.put("reasoning_content", reasoning.toString());
             Map<String, Object> choice = new java.util.LinkedHashMap<>();
             choice.put("index", 0);
             choice.put("message", msg);
@@ -352,6 +365,28 @@ public class RelayController {
         }
     }
 
+    /** 仅生成类接口注入采样默认值；向量/重排等接口不应收到 max_tokens */
+    private boolean isGenerationPath(String path) {
+        String p = path == null ? "" : path.toLowerCase();
+        return p.contains("chat/completions") || p.contains("/completions")
+                || p.contains("/responses") || p.contains("/messages");
+    }
+
+    /** 调用方未显式传参数时，用模型注册页配置的默认值补齐（显式传值始终优先） */
+    private String applyModelDefaults(String body, com.zimo.genai.router.entity.ModelEntity m) {
+        if (m == null) return body;
+        try {
+            ObjectNode node = (ObjectNode) om.readTree(body);
+            if (m.getMaxTokens() != null && !node.hasNonNull("max_tokens")) node.put("max_tokens", m.getMaxTokens());
+            if (m.getTemperature() != null && !node.hasNonNull("temperature")) node.put("temperature", m.getTemperature());
+            if (m.getTopP() != null && !node.hasNonNull("top_p")) node.put("top_p", m.getTopP());
+            if (m.getTopK() != null && !node.hasNonNull("top_k")) node.put("top_k", m.getTopK());
+            return om.writeValueAsString(node);
+        } catch (Exception e) {
+            return body;
+        }
+    }
+
     /** 从逗号分隔的多实例地址中轮询选一个；单地址直接返回（向后兼容） */
     private String pickBaseUrl(String baseUrlRaw) {
         String[] parts = baseUrlRaw.split(",");
@@ -376,10 +411,24 @@ public class RelayController {
         return v == null || v.isBlank() ? def : v;
     }
 
+    /** 统一错误信封（GenAI Studio 全模块一致）：{"type":"error","error":{"message","type","code","param"}} */
     private void writeError(HttpServletResponse resp, int status, String message) throws Exception {
+        writeError(resp, status, message, null, null);
+    }
+
+    /** 带显式错误码/参数的统一错误信封 */
+    private void writeError(HttpServletResponse resp, int status, String message,
+                            com.zimo.genai.router.common.ErrorCode code, String param) throws Exception {
+        com.zimo.genai.router.common.ErrorCode ec = code != null ? code
+                : com.zimo.genai.router.common.ErrorCode.fromStatus(status);
+        java.util.Map<String, Object> err = new java.util.LinkedHashMap<>();
+        err.put("message", message != null ? message : ec.message());
+        err.put("type", ec.type());
+        err.put("code", ec.code());
+        err.put("param", param);
         resp.setStatus(status);
         resp.setContentType("application/json;charset=UTF-8");
-        resp.getWriter().write(om.writeValueAsString(Map.of(
-                "error", Map.of("message", message, "type", "invalid_request_error", "code", status))));
+        resp.getWriter().write(om.writeValueAsString(java.util.Map.of(
+                "type", "error", "error", err)));
     }
 }

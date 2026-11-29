@@ -10,4 +10,7 @@ frontend/fe-*/node_modules/
 uploads/
 /tmp/
 *.png
+!frontend/fe-models/src/assets/vendor-logos/*.png
 local_models/
+.codebuddy/
+.devflow/

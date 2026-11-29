@@ -21,3 +21,5 @@ INSERT IGNORE INTO tb_model_info
 
 -- 本地 py 服务模型统一为免费档（与 Ollama 本地一致：不计费）
 UPDATE tb_model_info SET tier = '免费' WHERE vendor = 'GenAI Studio' AND name LIKE 'studio-%';
+-- Ollama 输出上限减半：文本/多模态通用 12000，Ollama 统一 6000
+UPDATE tb_model_info SET max_tokens = 6000 WHERE provider = '本地 Ollama' OR vendor = 'Ollama';

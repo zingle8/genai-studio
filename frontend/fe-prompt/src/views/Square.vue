@@ -36,7 +36,7 @@
       <div v-if="!filteredList.length" class="empty" style="grid-column:1/-1; padding:48px 0;">该分类暂无提示词</div>
     </div>
 
-    <div class="modal-mask" :class="{ show: detailOpen }" @click.self="detailOpen = false">
+    <div v-if="detailOpen" class="modal-mask show" @click.self="detailOpen = false">
       <div class="modal" style="max-width:640px;">
         <div class="modal-header"><div class="modal-title">{{ cur?.name }}</div><button class="modal-close" @click="detailOpen = false">×</button></div>
         <div class="modal-body">

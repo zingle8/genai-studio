@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.common.gateway_report import gateway_report
+from app.common.errors import install as install_errors
 from app.config import settings
 from app.engine import RerankEngine
 from app.service import RerankService
@@ -25,6 +26,7 @@ def create_app() -> FastAPI:
 
     from app.controller.rerank_controller import create_routers
     app = FastAPI(title="GenAI Studio - 重排序服务", version="0.1.0", lifespan=lifespan)
+    install_errors(app)
     gateway_report.init(settings)
     gateway_report.install(app)
     app.include_router(create_routers(service))

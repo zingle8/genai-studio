@@ -1,6 +1,7 @@
 package com.zimo.genai.chats.controller;
 
 import com.zimo.genai.chats.entity.ChatMessage;
+import com.zimo.genai.chats.entity.ChatMessageAction;
 import com.zimo.genai.chats.entity.ChatSession;
 import com.zimo.genai.chats.mapper.ChatMapper;
 import com.zimo.genai.comm.api.Result;
@@ -50,6 +51,16 @@ public class ChatController {
         s.setTitle(body.get("title"));
         mapper.renameSession(s);
         return Result.ok(Map.of("id", id));
+    }
+
+    /** 置顶 / 取消置顶 */
+    @PutMapping("/{id}/pin")
+    public Result<Object> pin(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        Object raw = body.get("pinned");
+        int pinned = raw instanceof Boolean b ? (b ? 1 : 0)
+                : raw instanceof Number n && n.intValue() != 0 ? 1 : 0;
+        mapper.pinSession(id, pinned);
+        return Result.ok(Map.of("id", id, "pinned", pinned));
     }
 
     @DeleteMapping("/{id}")
@@ -120,5 +131,46 @@ public class ChatController {
     @GetMapping("/{id}/trace/{traceId}")
     public Result<Object> trace(@PathVariable Long id, @PathVariable String traceId) {
         return Result.ok(mapper.listMessagesByTrace(id, traceId));
+    }
+
+    /** 反馈维度：前端展示并供用户选择 */
+    @GetMapping("/feedback-dims")
+    public Result<Object> feedbackDims() {
+        return Result.ok(mapper.listFeedbackDims());
+    }
+
+    /** 当前会话的消息操作记录（收藏/反馈），用于恢复前端状态 */
+    @GetMapping("/{id}/actions")
+    public Result<Object> actions(@PathVariable Long id,
+                                  @RequestParam(defaultValue = "admin") String owner) {
+        return Result.ok(mapper.listActions(id, owner));
+    }
+
+    /** 保存单条消息的收藏/反馈；同一会话+轮次+消息+用户唯一 */
+    @PostMapping("/{id}/actions")
+    public Result<Object> saveAction(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        String traceId = str(body.get("traceId"));
+        String messageKey = str(body.get("messageKey"));
+        if (messageKey.isBlank()) return Result.fail(400, "messageKey 不能为空");
+        ChatMessageAction a = new ChatMessageAction();
+        a.setSessionId(id);
+        a.setTraceId(traceId);
+        a.setMessageKey(messageKey);
+        a.setRole(str(body.get("role")).isBlank() ? "user" : str(body.get("role")));
+        a.setOwner(str(body.get("owner")).isBlank() ? "admin" : str(body.get("owner")));
+        Object fav = body.get("favored");
+        a.setFavored(fav instanceof Boolean b ? (b ? 1 : 0)
+                : fav instanceof Number n ? (n.intValue() != 0 ? 1 : 0) : 0);
+        Object rating = body.get("rating");
+        int ratingValue = rating instanceof Number n ? n.intValue() : 0;
+        a.setRating(ratingValue == 1 || ratingValue == -1 ? ratingValue : 0);
+        a.setFeedbackCode(str(body.get("feedbackCode")));
+        a.setFeedbackText(str(body.get("feedbackText")));
+        mapper.upsertAction(a);
+        return Result.ok(Map.of("messageKey", messageKey, "favored", a.getFavored()));
+    }
+
+    private String str(Object o) {
+        return o == null ? "" : String.valueOf(o);
     }
 }

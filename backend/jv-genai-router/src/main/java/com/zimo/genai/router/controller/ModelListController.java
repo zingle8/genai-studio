@@ -85,6 +85,11 @@ public class ModelListController {
         item.put("jv-tier", m.getTier());
         item.put("jv-api-format", m.getApiFormat());
         item.put("jv-base-url", m.getBaseUrl());
+        item.put("jv-context-len", m.getContextLen());
+        item.put("jv-max-tokens", m.getMaxTokens());
+        item.put("jv-top-p", m.getTopP());
+        item.put("jv-top-k", m.getTopK());
+        item.put("jv-temperature", m.getTemperature());
         item.put("jv-real-model", m.getRealName() != null && !m.getRealName().isBlank() ? m.getRealName() : m.getName());
         item.put("jv-url-paths", parsePaths(m.getUrlPaths()));
         return item;

@@ -1,5 +1,7 @@
 # project_genai-studio — GenAI Studio 管理平台
 
+> **最新进展（2026-11-26）**：本 README 为项目基线规划（早期版本），最新实现进展见 [`docs/开发计划与进度.md`](./docs/开发计划与进度.md)。重点新增：MLX 本地推理接入（`mlx-*` 模型 + 双实例轮询）、思考过程 `reasoning_content` 分离与 HTTP/SSE 字段统一、**五模块统一错误码规范**（见 [`docs/统一错误码规范.md`](./docs/统一错误码规范.md)，前端「接口文档 → 模型广场 → 统一错误码规范」可查）。
+
 > 版本：v0.0（demo 页面开发）
 > 更新日期：2026-11-07 前
 > 开发完成内容：完成 ai-studio 平台的 demo 平台页面设计的前端页面开发（页面原型参考 `project_ai-platfor/ai-studio/demo`，作为后续正式前端开发的视觉与交互基准）

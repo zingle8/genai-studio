@@ -16,10 +16,15 @@ DEFAULT_DSN = "host=localhost port=5433 dbname=genai_graph user=genai password=g
 
 
 def pg_dsn(dbname=None):
-    """从环境变量取 DSN；未设置时用默认本地容器地址"""
+    """从环境变量取 DSN；显式传入 dbname 时覆盖环境变量里的库名"""
     dsn = os.environ.get("PG_DSN")
     if dsn:
-        return dsn
+        if not dbname:
+            return dsn
+        if re.search(r"(?:^|\s)dbname\s*=", dsn):
+            return re.sub(r"(?P<pre>^|\s)dbname\s*=\s*\S+",
+                          lambda m: f"{m.group('pre')}dbname={dbname}", dsn, count=1)
+        return dsn.rstrip() + f" dbname={dbname}"
     host = os.environ.get("PG_HOST", "localhost")
     port = os.environ.get("PG_PORT", "5433")
     user = os.environ.get("PG_USER", "genai")

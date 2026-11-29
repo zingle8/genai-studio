@@ -20,11 +20,19 @@
     </div>
     <div class="card"><div class="card-body no-pad"><div class="table-wrap">
       <table>
-        <thead><tr><th>模型</th><th>厂商</th><th>格式</th><th>Base URL</th><th>URL Paths</th><th>API Key</th><th>类型</th><th>等级</th><th>上下文</th><th>状态</th><th class="text-right">操作</th></tr></thead>
+        <thead><tr><th>模型</th><th>厂商</th><th>格式</th><th>Base URL</th><th>URL Paths</th><th>API Key</th><th>类型</th><th>等级</th><th>上下文</th><th>输出上限</th><th>Temperature</th><th>Top P</th><th>Top K</th><th>状态</th><th class="text-right">操作</th></tr></thead>
         <tbody>
           <tr v-for="m in list" :key="m.id">
             <td><b>{{ m.name }}</b><div class="text-xs muted">{{ m.provider }}<template v-if="m.realName && m.realName !== m.name"> · 真实: {{ m.realName }}</template></div></td>
-            <td class="muted">{{ m.vendor || '-' }}</td>
+            <td>
+              <span class="vendor-cell">
+                <span class="admin-logo vendor-logo" :class="{ 'vendor-logo-img': vendorLogoImage(vendorOf(m)) }" :style="vendorLogoStyle(vendorOf(m))">
+                  <img v-if="vendorLogoImage(vendorOf(m))" :src="vendorLogoImage(vendorOf(m))" />
+                  <span v-else v-html="vendorLogoHtml(vendorOf(m))"></span>
+                </span>
+                <span class="muted">{{ m.vendor || '-' }}</span>
+              </span>
+            </td>
             <td><span class="tag" :class="fmtCls(m.apiFormat)">{{ m.apiFormat || 'openai' }}</span></td>
             <td class="mono text-xs" :title="m.baseUrl">{{ shortUrl(m.baseUrl) }}</td>
             <td class="text-xs" :title="m.urlPaths">{{ pathsSummary(m.urlPaths) }}</td>
@@ -32,6 +40,10 @@
             <td><span class="tag" :class="tagCls(m.category)">{{ m.category }}</span></td>
             <td><span class="tag" :class="tierCls(m.tier)">{{ m.tier || '标准' }}</span></td>
             <td class="mono">{{ m.contextLen ? m.contextLen.toLocaleString() : '-' }}</td>
+            <td class="mono">{{ m.maxTokens ? m.maxTokens.toLocaleString() : '-' }}</td>
+            <td class="mono">{{ m.temperature ?? '-' }}</td>
+            <td class="mono">{{ m.topP ?? '-' }}</td>
+            <td class="mono">{{ m.topK ?? '-' }}</td>
             <td><span class="tag" :class="m.status === 1 ? 'tag-success' : ''">{{ m.status === 1 ? '已上架' : '已下架' }}</span></td>
             <td class="text-right" style="white-space:nowrap;">
               <span class="link" style="cursor:pointer;" @click="openEdit(m)">编辑</span> |
@@ -39,7 +51,7 @@
               <span class="link" style="color:var(--danger); cursor:pointer;" @click="remove(m)">删除</span>
             </td>
           </tr>
-          <tr v-if="!list.length"><td colspan="11"><div class="empty" style="padding:48px 0;">暂无数据</div></td></tr>
+          <tr v-if="!list.length"><td colspan="15"><div class="empty" style="padding:48px 0;">暂无数据</div></td></tr>
         </tbody>
       </table>
     </div></div></div>
@@ -143,6 +155,18 @@
             <div class="field-line"><label class="form-label">上下文长度</label><input class="form-input" type="number" v-model="form.contextLen" placeholder="如 128000" /></div>
           </div>
           <div class="form-field">
+            <div class="field-desc">调用方未显式传 max_tokens 时由网关按此值注入；文本/多模态默认 12000，Ollama 默认 6000。</div>
+            <div class="field-line"><label class="form-label">最大输出 Token</label><input class="form-input" type="number" min="1" step="1000" v-model="form.maxTokens" placeholder="12000" /></div>
+          </div>
+          <div class="form-field">
+            <div class="field-desc">核心采样参数：调用方未显式传时由网关按注册值注入。</div>
+            <div class="field-line param-line">
+              <label class="form-label">Temperature</label><input class="form-input" type="number" min="0" max="2" step="0.1" v-model="form.temperature" placeholder="0.7" />
+              <label class="form-label param-label">Top P</label><input class="form-input" type="number" min="0" max="1" step="0.01" v-model="form.topP" placeholder="0.9" />
+              <label class="form-label param-label">Top K</label><input class="form-input" type="number" min="0" step="1" v-model="form.topK" placeholder="50" />
+            </div>
+          </div>
+          <div class="form-field">
             <div class="field-desc">模型广场列表 / 卡片摘要，一句话介绍。</div>
             <div class="field-line">
               <label class="form-label" title="模型广场列表摘要">模型描述</label>
@@ -167,9 +191,10 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { api } from '../api'
 import ComboInput from '../components/ComboInput.vue'
+import { vendorLogoStyle, vendorLogoHtml, vendorLogoImage } from '../utils/vendorLogos'
 const list = ref([]); const total = ref(0); const keyword = ref(''); const open = ref(false); const editId = ref(null)
 /* 下拉筛选 */
 const fProvider = ref(''); const fVendor = ref(''); const fCategory = ref(''); const fTier = ref(''); const fStatus = ref('')
@@ -177,8 +202,8 @@ const fProvider = ref(''); const fVendor = ref(''); const fCategory = ref(''); c
 const page = ref(1); const pageSize = ref(10)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 const hasFilter = computed(() => !!(keyword.value || fProvider.value || fVendor.value || fCategory.value || fTier.value || fStatus.value !== ''))
-const providers = ['智谱 AI', 'DeepSeek', 'OpenAI', 'Anthropic', 'Google', '阿里云', '月之暗面', 'MiniMax', '本地']
-const vendors = ['智谱 AI', 'DeepSeek', 'OpenAI', 'Anthropic', 'Google', '阿里云', '月之暗面', 'MiniMax', 'xAI Grok', '本地', '其他']
+const providers = ['智谱 AI', 'DeepSeek', 'OpenAI', 'Anthropic', 'Google', '阿里云', '月之暗面', 'MiniMax', 'OpenRouter', '本地 Ollama', '本地 MLX', '本地']
+const vendors = ['智谱 AI', 'DeepSeek', 'OpenAI', 'Anthropic', 'Google', '阿里云', '月之暗面', 'MiniMax', 'xAI Grok', 'Qwen', 'Mistral AI', 'Ant Digital', 'inclusionAI', 'ByteDance Seed', 'Upstage', 'Xiaomi', 'Thinking Machines', 'RadixArk', 'Perplexity', 'Baseten', 'HeyGen', 'Ollama', 'MLX', 'GenAI Studio', '本地', '其他']
 const BASE_FORMATS = ['openai', 'claude', 'gemini', 'other']
 const CATEGORIES = ['文本生成', '多模态', '向量 Embedding', '排序 Reranker', '判断 Judge', '语音', '视频', '图片', 'OCR', '代码', '其他']
 const TIERS = ['旗舰', '标准', '免费']
@@ -195,9 +220,25 @@ const formatOptions = computed(() => {
   }
   return [...new Set([...BASE_FORMATS, ...used])]
 })
-const emptyForm = () => ({ name: '', realName: '', provider: '', vendor: '智谱 AI', apiFormat: 'openai', baseUrl: '', apiKey: '', category: '文本生成', tier: '标准', contextLen: '', description: '', detail: '' })
+const DEFAULT_MAX_TOKENS = 12000
+const OLLAMA_MAX_TOKENS = 6000
+const emptyForm = () => ({ name: '', realName: '', provider: '', vendor: '智谱 AI', apiFormat: 'openai', baseUrl: '', apiKey: '', category: '文本生成', tier: '标准', contextLen: 128000, maxTokens: DEFAULT_MAX_TOKENS, topP: 0.9, topK: 50, temperature: 0.7, description: '', detail: '' })
 const form = ref(emptyForm())
 const urlPaths = ref([{ path: '/chat/completions', format: 'openai' }])
+
+function looksLikeOllama() {
+  const src = [form.value.provider, form.value.vendor, form.value.apiFormat, form.value.baseUrl].join(' ')
+  return /ollama|11434/i.test(src)
+}
+// 只在用户尚未自定义输出上限时切换默认值，避免覆盖手工输入
+watch(
+  () => [form.value.provider, form.value.vendor, form.value.apiFormat, form.value.baseUrl],
+  () => {
+    const target = looksLikeOllama() ? OLLAMA_MAX_TOKENS : DEFAULT_MAX_TOKENS
+    const previous = target === OLLAMA_MAX_TOKENS ? DEFAULT_MAX_TOKENS : OLLAMA_MAX_TOKENS
+    if (!form.value.maxTokens || form.value.maxTokens === previous) form.value.maxTokens = target
+  }
+)
 
 function parseUrlPaths(json) {
   try {
@@ -238,7 +279,7 @@ function openCreate() {
 }
 function openEdit(m) {
   editId.value = m.id
-  form.value = { name: m.name || '', realName: m.realName || '', provider: m.provider || '', vendor: m.vendor || '其他', apiFormat: m.apiFormat || 'openai', baseUrl: m.baseUrl || '', apiKey: '', category: m.category || '文本生成', tier: m.tier || '标准', contextLen: m.contextLen || '', description: m.description || '', detail: m.detail || '' }
+  form.value = { name: m.name || '', realName: m.realName || '', provider: m.provider || '', vendor: m.vendor || '其他', apiFormat: m.apiFormat || 'openai', baseUrl: m.baseUrl || '', apiKey: '', category: m.category || '文本生成', tier: m.tier || '标准', contextLen: m.contextLen ?? '', maxTokens: m.maxTokens ?? DEFAULT_MAX_TOKENS, topP: m.topP ?? 0.9, topK: m.topK ?? 50, temperature: m.temperature ?? 0.7, description: m.description || '', detail: m.detail || '' }
   urlPaths.value = parseUrlPaths(m.urlPaths)
   open.value = true
 }
@@ -246,11 +287,16 @@ async function submit() {
   if (!form.value.name) { alert('模型名称不能为空'); return }
   // URL Paths 过滤空行后序列化；全空则传空数组（后端按默认路径兜底）
   const paths = urlPaths.value.filter(p => p.path && p.path.trim())
+  const num = v => (v === '' || v === null || v === undefined ? null : Number(v))
   const body = {
     ...form.value,
     realName: (form.value.realName || '').trim() || form.value.name, // 真实模型名留空时与模型名称一致
     urlPaths: JSON.stringify(paths.map(p => ({ path: p.path.trim(), format: p.format }))),
-    contextLen: form.value.contextLen || null
+    contextLen: num(form.value.contextLen),
+    maxTokens: num(form.value.maxTokens),
+    topP: num(form.value.topP),
+    topK: num(form.value.topK),
+    temperature: num(form.value.temperature)
   }
   const res = editId.value
     ? await api('/api/models/' + editId.value, { method: 'PUT', body: JSON.stringify(body) })
@@ -265,6 +311,7 @@ async function remove(m) {
   if (!confirm('确认删除模型「' + m.name + '」？')) return
   await api('/api/models/' + m.id, { method: 'DELETE' }); load()
 }
+function vendorOf(m) { return m?.vendor || m?.provider || m?.name || '' }
 function tagCls(c) {
   if (!c) return ''
   if (c.includes('向量') || c.toLowerCase().includes('embedding')) return 'tag-accent'
@@ -286,6 +333,14 @@ function pathsSummary(json) {
 </script>
 
 <style>
+/* 厂商列 Logo（与模型广场一致） */
+.vendor-cell { display: inline-flex; align-items: center; gap: 6px; }
+.admin-logo.vendor-logo { width: 22px; height: 22px; border-radius: 5px; flex-shrink: 0; }
+.admin-logo.vendor-logo-img { width: auto; min-width: 30px; max-width: 64px; padding: 1px 3px; }
+.admin-logo .vendor-logo-text { font-size: 9px; }
+.vendor-logo { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.vendor-logo svg, .vendor-logo img { width: 100%; height: 100%; display: block; }
+.vendor-logo img { object-fit: contain; }
 /* URL Paths 动态行 */
 .url-paths { flex: 1; display: flex; flex-direction: column; gap: 8px; }
 .url-path-row { display: flex; gap: 8px; align-items: center; }
@@ -323,6 +378,8 @@ function pathsSummary(json) {
   padding-left: 2px;
 }
 .reg-form .field-line { display: flex; align-items: center; gap: 14px; }
+.reg-form .param-line .form-input { width: 130px; flex: none; }
+.reg-form .param-line .param-label { width: 64px; margin-left: 8px; }
 .reg-form .field-line-top { align-items: flex-start; }
 .reg-form .field-line .form-label {
   width: 104px;

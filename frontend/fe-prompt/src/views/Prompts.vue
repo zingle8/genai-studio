@@ -47,7 +47,7 @@
       </div>
     </div></div></div>
 
-    <div class="modal-mask" :class="{ show: open }" @click.self="open = false">
+    <div v-if="open" class="modal-mask show" @click.self="open = false">
       <div class="modal modal-lg">
         <div class="modal-header"><div class="modal-title">{{ editId ? '编辑模板' : '新建模板' }}</div><button class="modal-close" @click="open = false">×</button></div>
         <div class="modal-body">

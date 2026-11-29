@@ -17,6 +17,7 @@ class ContentPart(BaseModel):
 class Message(BaseModel):
     role: str
     content: Union[str, List[ContentPart]]
+    reasoning_content: str = ""  # 思考过程；与 content 字段并存，非思考模型为空串
 
 
 class ChatRequest(BaseModel):
@@ -24,6 +25,7 @@ class ChatRequest(BaseModel):
     messages: List[Message]
     temperature: Optional[float] = None
     top_p: Optional[float] = None
+    enable_thinking: Optional[bool] = None
     max_tokens: Optional[int] = None
     stream: bool = False
     extra: Optional[Dict[str, Any]] = None

@@ -15,7 +15,11 @@ public class ModelEntity {
     private String urlPaths;     // 接口路径列表 JSON：[{"path":"/chat/completions","format":"openai"}]
     private String category;      // 文本生成 / 多模态 / 向量
     private String tier;          // 模型等级：旗舰/标准/免费（关联 tb_model_price 计费）
-    private Integer contextLen;
+    private Integer contextLen;   // 上下文长度
+    private Integer maxTokens;    // 最大输出 token 数（文本/多模态默认 12000，Ollama 默认 6000）
+    private Double topP;          // 核采样概率阈值
+    private Integer topK;         // Top-K 采样
+    private Double temperature;   // 采样温度
     private Integer status;       // 1 上架 0 下架
     private String description;   // 模型描述（广场摘要）
     private String detail;        // 模型详情（广场详情）
@@ -47,6 +51,14 @@ public class ModelEntity {
     public void setTier(String tier) { this.tier = tier; }
     public Integer getContextLen() { return contextLen; }
     public void setContextLen(Integer contextLen) { this.contextLen = contextLen; }
+    public Integer getMaxTokens() { return maxTokens; }
+    public void setMaxTokens(Integer maxTokens) { this.maxTokens = maxTokens; }
+    public Double getTopP() { return topP; }
+    public void setTopP(Double topP) { this.topP = topP; }
+    public Integer getTopK() { return topK; }
+    public void setTopK(Integer topK) { this.topK = topK; }
+    public Double getTemperature() { return temperature; }
+    public void setTemperature(Double temperature) { this.temperature = temperature; }
     public Integer getStatus() { return status; }
     public void setStatus(Integer status) { this.status = status; }
     public String getDescription() { return description; }

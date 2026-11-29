@@ -33,12 +33,12 @@ public interface ModelMapper {
                @Param("tier") String tier, @Param("status") Integer status);
 
 
-    @Select("SELECT id, name, real_name AS realName, provider, vendor, api_format AS apiFormat, base_url AS baseUrl, url_paths AS urlPaths, category, tier, context_len AS contextLen, status FROM tb_model_info WHERE id = #{id}")
+    @Select("SELECT id, name, real_name AS realName, provider, vendor, api_format AS apiFormat, base_url AS baseUrl, url_paths AS urlPaths, category, tier, context_len AS contextLen, max_tokens AS maxTokens, top_p AS topP, top_k AS topK, temperature, status FROM tb_model_info WHERE id = #{id}")
     ModelEntity selectById(@Param("id") Long id);
 
 
-    @Insert("INSERT INTO tb_model_info(name, real_name, provider, vendor, api_format, base_url, api_key, url_paths, category, tier, context_len, status, description, detail) "
-            + "VALUES(#{name}, #{realName}, #{provider}, #{vendor}, #{apiFormat}, #{baseUrl}, #{apiKey}, #{urlPaths}, #{category}, #{tier}, #{contextLen}, #{status}, #{description}, #{detail})")
+    @Insert("INSERT INTO tb_model_info(name, real_name, provider, vendor, api_format, base_url, api_key, url_paths, category, tier, context_len, max_tokens, top_p, top_k, temperature, status, description, detail) "
+            + "VALUES(#{name}, #{realName}, #{provider}, #{vendor}, #{apiFormat}, #{baseUrl}, #{apiKey}, #{urlPaths}, #{category}, #{tier}, #{contextLen}, #{maxTokens}, #{topP}, #{topK}, #{temperature}, #{status}, #{description}, #{detail})")
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(ModelEntity e);
 
@@ -54,6 +54,10 @@ public interface ModelMapper {
             + "<if test='category != null'>category=#{category},</if>"
             + "<if test='tier != null'>tier=#{tier},</if>"
             + "<if test='contextLen != null'>context_len=#{contextLen},</if>"
+            + "<if test='maxTokens != null'>max_tokens=#{maxTokens},</if>"
+            + "<if test='topP != null'>top_p=#{topP},</if>"
+            + "<if test='topK != null'>top_k=#{topK},</if>"
+            + "<if test='temperature != null'>temperature=#{temperature},</if>"
             + "<if test='status != null'>status=#{status},</if>"
             + "<if test='description != null'>description=#{description},</if>"
             + "<if test='detail != null'>detail=#{detail},</if>"

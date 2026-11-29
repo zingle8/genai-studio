@@ -837,12 +837,14 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 
 /* ========== 弹框 ========== */
-/* 本子应用弹窗均为 v-if 挂载（渲染即显示），默认 flex；.show 保留兼容 */
+/* 默认 display:none 必须与其它子应用一致：qiankun 样式不隔离，
+   若此处为 flex 会残留到全局，覆盖提示词等子应用弹框的默认样式导致自动弹出。
+   本子应用弹窗为 v-if 挂载，统一带 .show 类确保渲染即显示。 */
 .modal-mask {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.45);
-  display: flex;
+  display: none;
   align-items: center;
   justify-content: center;
   z-index: 1000;

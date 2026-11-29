@@ -133,16 +133,22 @@ def create_router():
     async def stats():
         """索引统计：知识库列表 + 依赖服务健康"""
         kbs, kb_ok, em_ok, rr_ok = [], False, False, False
-        try:
-            async with httpx.AsyncClient(timeout=3) as cli:
-                r = await cli.get(KB_BASE + "/api/kb/list")
-                if r.status_code == 200:
-                    kbs = r.json().get("data", [])
-                    kb_ok = True
-                em_ok = (await cli.get(EM_BASE + "/health")).status_code == 200
-                rr_ok = (await cli.get(RR_BASE + "/health")).status_code == 200
-        except Exception:
-            pass
+        async with httpx.AsyncClient(timeout=3) as cli:
+            async def healthy(url, is_kb=False):
+                # 每个服务独立判活：某个服务不可达不能连带把其他服务也判红
+                try:
+                    r = await cli.get(url)
+                    if r.status_code != 200:
+                        return False, None
+                    body = r.json()
+                    if is_kb:
+                        return body.get("code") == 0, body.get("data") or []
+                    return body.get("status") != "degraded", None
+                except Exception:
+                    return False, None
+            kb_ok, kbs = await healthy(KB_BASE + "/api/kb/list", True)
+            em_ok, _ = await healthy(EM_BASE + "/health")
+            rr_ok, _ = await healthy(RR_BASE + "/health")
         return {"code": 0, "data": {
             "kbs": [{"id": k["id"], "name": k["name"], "docCount": k.get("docCount", 0),
                      "chunkCount": k.get("chunkCount", 0)} for k in kbs],

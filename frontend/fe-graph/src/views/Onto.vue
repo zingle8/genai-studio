@@ -1116,7 +1116,7 @@ async function loadView() { const r = await api(`/api/onto/${cur.value.id}/view-
 /* 间距统一由 App.vue 的 .content 提供，避免与基座其它子应用叠加 */
 .onto-page { padding: 0; }
 .onto-layout { display: flex; gap: 16px; height: calc(100vh - 170px); min-height: 480px; }
-.onto-side { width: 260px; flex-shrink: 0; display: flex; flex-direction: column; padding: 10px; overflow-y: auto; max-height: calc(100vh - 160px); position: sticky; top: 12px; }
+.onto-side { width: 260px; flex-shrink: 0; display: flex; flex-direction: column; padding: 0; overflow-y: auto; max-height: calc(100vh - 160px); position: sticky; top: 12px; }
 /* 手风琴（对齐知识库 Kb.vue / Graph.vue） */
 .acc-group { border: 1px solid #e9ebf0; border-radius: 10px; margin-bottom: 8px; overflow: hidden; background: #fff; transition: border-color .18s, box-shadow .18s; }
 .acc-group:hover { border-color: #c9d3ee; }

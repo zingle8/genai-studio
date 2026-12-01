@@ -1033,10 +1033,16 @@ watch(kbId, async () => {
   await reloadContent()
 })
 onMounted(async () => {
-  await loadSpaces()
-  await loadOptions()
-  if (spaces.value.length) spaceId.value = spaces.value[0].id
-  else await loadKbs()
+  const boot = async () => {
+    await loadSpaces()
+    await loadOptions()
+    if (spaces.value.length) spaceId.value = spaces.value[0].id
+    await loadKbs()
+    if (!kbId.value && kbs.value.length) kbId.value = kbs.value[0].id
+    await reloadContent()
+  }
+  await boot()
+  setTimeout(async () => { if (!kbs.value.length) await boot() }, 600)
 })
 </script>
 

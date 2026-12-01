@@ -166,7 +166,7 @@
           </template>
         </div>
 
-        <div v-if="loading" class="ov2-stage ov2-state">
+        <div v-if="!cur && !errorMsg" class="ov2-stage ov2-state">
           <div class="ov2-spinner"></div><div>正在加载本体数据…</div>
         </div>
         <div v-else-if="errorMsg" class="ov2-stage ov2-state ov2-state-error">
@@ -600,7 +600,6 @@ const inferredOfSelected = computed(() => (reasonResult.value?.inferred || []).f
 
 /* ===== 通用请求包装 ===== */
 async function run(task, label) {
-  loading.value = true
   errorMsg.value = ''
   try { return await task() }
   catch (e) {
@@ -608,7 +607,7 @@ async function run(task, label) {
     pushLog(label + '失败：' + errorMsg.value, 'ERROR')
     toast(label + '失败：' + errorMsg.value)
     return null
-  } finally { loading.value = false }
+  }
 }
 
 /* ===== 数据加载 ===== */
@@ -931,10 +930,10 @@ function diffChip(d) { return d.startsWith('+') ? 'ov2-chip-green' : d.startsWit
 
 const degreeOf = name => full.value.rels.filter(r => r.subj_class === name || r.obj_class === name).length
 const visibleClasses = computed(() => full.value.classes.filter(c => degreeOf(c.name) >= degree.value))
-const visibleEdges = computed(() => filters.value.op
+const visibleEdges = computed(() => filters.op
   ? full.value.rels.filter(r => visibleClasses.value.some(c => c.name === r.subj_class) && visibleClasses.value.some(c => c.name === r.obj_class))
   : [])
-const viewerDatatypes = computed(() => filters.value.dp || filters.value.dt
+const viewerDatatypes = computed(() => filters.dp || filters.dt
   ? dataProps.value.slice(0, 3).map((d, i) => ({ name: 'xsd:' + (d.name === 'score' ? 'integer' : 'string'), x: 110 + i * 210, y: 340 }))
   : [])
 const viewerPos = computed(() => {

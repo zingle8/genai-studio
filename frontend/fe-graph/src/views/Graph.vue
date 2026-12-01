@@ -428,7 +428,12 @@ async function loadPub() {
     if (r.code === 0) { const m = {}; for (const it of (r.data.list || r.data || [])) m[it.configKey] = it.configValue; pub.value = m }
   } catch {}
 }
-onMounted(() => { loadPub(); loadGraphs(); loadSpaces(); document.addEventListener('mousedown', onDocClick) })
+onMounted(() => {
+  loadPub(); loadGraphs(); loadSpaces()
+  // qiankun 首次激活偶发首请求失败，延迟补一次（幂等）
+  setTimeout(() => { if (!spaces.value.length) { loadGraphs(); loadSpaces() } }, 600)
+  document.addEventListener('mousedown', onDocClick)
+})
 onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
 
 // 点击抽屉外部关闭详情；点击图中节点/边交给其自身处理，用于切换选中

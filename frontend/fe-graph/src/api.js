@@ -13,11 +13,19 @@ export async function api(path, options = {}) {
   const opts = options.body && typeof options.body === 'object' && !(options.body instanceof FormData)
     ? { ...options, body: JSON.stringify(options.body) }
     : options
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) },
-    ...opts
-  })
-  return res.json()
+  const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) }
+  // qiankun 首次激活子应用时偶发网络失败/5xx，自动重试 1 次（POST/PUT/DELETE 不重试避免重复写）
+  const canRetry = !options.method || options.method.toUpperCase() === 'GET'
+  for (let attempt = 0; attempt < (canRetry ? 2 : 1); attempt++) {
+    try {
+      const res = await fetch(path, { headers, ...opts })
+      if (res.status >= 500 && canRetry && attempt === 0) continue
+      return await res.json()
+    } catch (e) {
+      if (canRetry && attempt === 0) continue
+      throw e
+    }
+  }
 }
 export function getUser() {
   try { return JSON.parse(localStorage.getItem('genai_user') || 'null') } catch { return null }

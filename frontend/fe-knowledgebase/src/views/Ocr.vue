@@ -89,7 +89,12 @@ const preview = ref(''); const busy = ref(false); const ocrText = ref('')
 const lastEngine = ref(''); const lastCost = ref(0)
 const promptOpen = ref(false); const pendingFile = ref(null); const ocrPrompt = ref('识别图片中的全部文字，按原样输出，不要解释。')
 const tasks = ref([]); const detail = ref(null); const visionModels = ref([])
-onMounted(async () => { loadTasks(); const r = await api('/api/ocr/engines'); if (r.code === 0) visionModels.value = r.data['ollama-vision'] })
+onMounted(async () => {
+  loadTasks()
+  setTimeout(() => { if (!tasks.value.length) loadTasks() }, 600)
+  const r = await api('/api/ocr/engines').catch(() => null)
+  if (r && r.code === 0) visionModels.value = r.data['ollama-vision']
+})
 
 async function loadTasks() { const r = await api('/api/ocr/tasks'); if (r.code === 0) tasks.value = r.data }
 

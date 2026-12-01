@@ -955,10 +955,15 @@ const dsSourceLabel = computed(() => {
 })
 
 onMounted(async () => {
-  loadSpaces(); loadOntos(); loadKgGraphs(); loadDims()
+  const boot = async () => {
+    await loadSpaces(); await loadOntos(); await loadKgGraphs(); await loadDims()
+  }
+  await boot()
+  // qiankun 首次激活偶发首请求失败，延迟补一次（幂等）
+  setTimeout(async () => { if (!spaces.value.length) await boot() }, 600)
   document.addEventListener('mousedown', onDocClick)
-  const d = await api('/api/onto/datasources')
-  if (d.code === 0) { datasources.value = d.data; dsId.value = d.data[0]?.id }
+  const d = await api('/api/onto/datasources').catch(() => null)
+  if (d && d.code === 0) { datasources.value = d.data; dsId.value = d.data[0]?.id }
 })
 onBeforeUnmount(() => document.removeEventListener('mousedown', onDocClick))
 

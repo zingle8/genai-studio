@@ -327,8 +327,13 @@ async function loadPub() {
   } catch {}
 }
 onMounted(async () => {
-  loadPub(); loadSpaces(); loadKbs()
-  const r = await api('/api/kb/options'); if (r.code === 0) opts.value = r.data
+  const boot = async () => {
+    await loadPub(); await loadSpaces(); await loadKbs()
+    const r = await api('/api/kb/options').catch(() => null); if (r && r.code === 0) opts.value = r.data
+  }
+  await boot()
+  // qiankun 首次激活子应用时首个请求偶发失败，延迟补一次（幂等，仅当列表仍为空时）
+  setTimeout(async () => { if (!allKbs.value.length) await boot() }, 600)
 })
 
 async function loadSpaces() {

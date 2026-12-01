@@ -9,11 +9,11 @@ export default defineConfig({
         proxy: {
       '/api/onto': 'http://localhost:38105',
       // 知识库 py-genai-knowledgebase
-      '/api/kb': 'http://localhost:38116',
+      '/api/kb': 'http://localhost:38126',
       // 知识图谱 py-genai-graph
       '/api/graph': 'http://localhost:38137',
       // OCR py-genai-ocr
-      '/api/ocr': 'http://localhost:38118',
+      '/api/ocr': 'http://localhost:38128',
       // RAG 管理 py-genai-rag-systemone
       '/api/rag': 'http://localhost:38119',
 

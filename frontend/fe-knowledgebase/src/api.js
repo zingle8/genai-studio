@@ -11,11 +11,18 @@ export function withBase(path) {
 }
 export async function api(path, options = {}) {
   const token = localStorage.getItem('genai_token') || ''
-  const res = await fetch(withBase(path), {
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) },
-    ...options
-  })
-  return res.json()
+  const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) }
+  const canRetry = !options.method || options.method.toUpperCase() === 'GET'
+  for (let attempt = 0; attempt < (canRetry ? 2 : 1); attempt++) {
+    try {
+      const res = await fetch(withBase(path), { headers, ...options })
+      if (res.status >= 500 && canRetry && attempt === 0) continue
+      return await res.json()
+    } catch (e) {
+      if (canRetry && attempt === 0) continue
+      throw e
+    }
+  }
 }
 export function getUser() {
   try { return JSON.parse(localStorage.getItem('genai_user') || 'null') } catch { return null }

@@ -174,11 +174,15 @@ const menus = [
   { label: '体验中心', icon: 'chat', to: '/fe-chats/playground' },
   { label: '提示词广场', icon: 'pen', to: '/fe-prompt/square' },
   { label: '提示词管理', icon: 'pen', to: '/fe-prompt/prompts' },
-  { label: '知识库kb', icon: 'book', to: '/fe-knowledgebase/kb', },
-  { label: '知识图谱Graph', icon: 'graph', to: '/fe-graph/graph', },
-  { label: '本体图谱Onto', icon: 'onto', to: '/fe-graph/onto' },
+  { label: '知识库kb', icon: 'book-new', to: '/demo/kb' },
+  { label: '知识库kb（旧）', icon: 'book', to: '/fe-knowledgebase/kb' },
+  { label: '知识图谱Graph', icon: 'graph-new', to: '/demo/kg' },
+  { label: '知识图谱Graph（旧）', icon: 'graph', to: '/fe-graph/graph' },
+  { label: '本体图谱Onto', icon: 'onto-new', to: '/demo/onto' },
+  { label: '本体图谱Onto（旧）', icon: 'onto', to: '/fe-graph/onto' },
   { label: 'RAG 管理', icon: 'search', to: '/fe-knowledgebase/rag', },
-  { label: 'OCR 管理', icon: 'scan', to: '/fe-knowledgebase/ocr', },
+  { label: 'OCR 管理', icon: 'scan-new', to: '/demo/ocr' },
+  { label: 'OCR 管理（旧）', icon: 'scan', to: '/fe-knowledgebase/ocr' },
   { label: 'MCP 管理', icon: 'plug', to: '/fe-admin/mcp', building: true },
   { label: 'MCP 广场', icon: 'store', to: '/fe-market/mcp-market', building: true },
   { label: 'Agent 管理', icon: 'robot', to: '/fe-admin/agent', building: true },
@@ -221,7 +225,11 @@ const icons = {
   users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3.5-6 7-6s7 2 7 6"/><path d="M16 4a4 4 0 0 1 0 8m5 9c0-3-1.5-5-4-5.7"/></svg>',
   server: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>',
   bookdoc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/></svg>',
-  help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
+  help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+  'book-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/><path d="m17 3 .8 1.7 1.7.3-1.2 1.2.3 1.7L17 7l-1.6.9.3-1.7-1.2-1.2 1.7-.3z"/></svg>',
+  'graph-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 8 11 15.5m4.5-7.5L13 15.5M9 6h6"/><path d="m19 14 .7 1.5 1.6.2-1.2 1.1.3 1.6L19 17l-1.4.4.3-1.6-1.2-1.1 1.6-.2z"/></svg>',
+  'onto-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/><path d="M12 7v5m0 0-7 5m7-5 7 5"/><path d="m18 2 .7 1.5 1.6.2-1.2 1.1.3 1.6L18 5.6l-1.4.3.3-1.6-1.2-1.1 1.6-.2z"/></svg>',
+  'scan-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 22H5a2 2 0 0 1-2-2v-2"/><line x1="3" y1="12" x2="21" y2="12"/><path d="m17 2 .7 1.5 1.6.2-1.2 1.1.3 1.6L17 5.6l-1.4.3.3-1.6-1.2-1.1 1.6-.2z"/></svg>'
 }
 
 function isActive(item) {

@@ -42,31 +42,31 @@ function delReq(path) {
 }
 
 /* 空间 */
-export function kbOptions() { return reqKb('/api/kb/options') }
-export function kbSpaces() { return reqKb('/api/kb/spaces') }
-export function kbSpaceCreate(name, description = '') { return postJson('/api/kb/spaces', { name, description }) }
-export function kbSpaceUpdate(sid, name, description = '') { return putJson(`/api/kb/spaces/${sid}`, { name, description }) }
-export function kbSpaceDelete(sid) { return delReq(`/api/kb/spaces/${sid}`) }
+export function kbOptions() { return reqKb('/api/kb/v2/options') }
+export function kbSpaces() { return reqKb('/api/kb/v2/spaces') }
+export function kbSpaceCreate(name, description = '') { return postJson('/api/kb/v2/spaces', { name, description }) }
+export function kbSpaceUpdate(sid, name, description = '') { return putJson(`/api/kb/v2/spaces/${sid}`, { name, description }) }
+export function kbSpaceDelete(sid) { return delReq(`/api/kb/v2/spaces/${sid}`) }
 
 /* 知识库 */
-export function kbList(spaceId = 0) { return reqKb(`/api/kb/list?space_id=${spaceId}`) }
-export function kbCreate(data) { return postJson('/api/kb', data) }
-export function kbUpdate(kid, data) { return putJson(`/api/kb/${kid}`, data) }
-export function kbDelete(kid) { return delReq(`/api/kb/${kid}`) }
-export function kbDetail(kid) { return reqKb(`/api/kb/${kid}`) }
+export function kbList(spaceId = 0) { return reqKb(`/api/kb/v2/list?space_id=${spaceId}`) }
+export function kbCreate(data) { return postJson('/api/kb/v2', data) }
+export function kbUpdate(kid, data) { return putJson(`/api/kb/v2/${kid}`, data) }
+export function kbDelete(kid) { return delReq(`/api/kb/v2/${kid}`) }
+export function kbDetail(kid) { return reqKb(`/api/kb/v2/${kid}`) }
 
 /* 文档 */
-export function kbDocList(kid, page = 1, size = 10) { return reqKb(`/api/kb/${kid}/docs?page=${page}&size=${size}`) }
-export function kbDocDelete(kid, did) { return delReq(`/api/kb/${kid}/docs/${did}`) }
-export function kbDocStatus(kid, did, status) { return putJson(`/api/kb/${kid}/docs/${did}/status`, { status }) }
-export function kbDocMetadata(kid, did, metadata) { return putJson(`/api/kb/${kid}/docs/${did}/metadata`, { metadata }) }
+export function kbDocList(kid, page = 1, size = 10) { return reqKb(`/api/kb/v2/${kid}/docs?page=${page}&size=${size}`) }
+export function kbDocDelete(kid, did) { return delReq(`/api/kb/v2/${kid}/docs/${did}`) }
+export function kbDocStatus(kid, did, status) { return putJson(`/api/kb/v2/${kid}/docs/${did}/status`, { status }) }
+export function kbDocMetadata(kid, did, metadata) { return putJson(`/api/kb/v2/${kid}/docs/${did}/metadata`, { metadata }) }
 export function kbDocUpload(kid, name, text, file) {
   const token = localStorage.getItem('genai_token') || ''
   const fd = new FormData()
   fd.append('name', name)
   if (text) fd.append('text', text)
   if (file) fd.append('file', file)
-  return fetch(withBase(`/api/kb/${kid}/docs`), {
+  return fetch(withBase(`/api/kb/v2/${kid}/docs`), {
     method: 'POST',
     headers: token ? { Authorization: token } : {},
     body: fd
@@ -79,19 +79,19 @@ export function kbDocUpload(kid, name, text, file) {
 
 /* 分块明细 */
 export function kbChunkListExt(kid, did, q = '', filter = 'all') {
-  return reqKb(`/api/kb/${kid}/docs/${did}/chunks?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(filter)}`)
+  return reqKb(`/api/kb/v2/${kid}/docs/${did}/chunks?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(filter)}`)
 }
-export function kbChunkUpdate(kid, did, cid, data) { return putJson(`/api/kb/${kid}/docs/${did}/chunks/${cid}`, data) }
-export function kbChunkStatus(kid, did, cid, status) { return putJson(`/api/kb/${kid}/docs/${did}/chunks/${cid}/status`, { status }) }
-export function kbChunkRevectorize(kid, did, cid) { return postJson(`/api/kb/${kid}/docs/${did}/chunks/${cid}/revectorize`, {}) }
-export function kbChunkDelete(kid, did, cid) { return delReq(`/api/kb/${kid}/docs/${did}/chunks/${cid}`) }
+export function kbChunkUpdate(kid, did, cid, data) { return putJson(`/api/kb/v2/${kid}/docs/${did}/chunks/${cid}`, data) }
+export function kbChunkStatus(kid, did, cid, status) { return putJson(`/api/kb/v2/${kid}/docs/${did}/chunks/${cid}/status`, { status }) }
+export function kbChunkRevectorize(kid, did, cid) { return postJson(`/api/kb/v2/${kid}/docs/${did}/chunks/${cid}/revectorize`, {}) }
+export function kbChunkDelete(kid, did, cid) { return delReq(`/api/kb/v2/${kid}/docs/${did}/chunks/${cid}`) }
 
 /* 版本与命中 */
-export function kbVersions(kid) { return reqKb(`/api/kb/${kid}/versions`) }
-export function kbVersionCreate(kid, version, remark) { return postJson(`/api/kb/${kid}/versions`, { version, remark }) }
-export function kbVersionRollback(kid, vid) { return postJson(`/api/kb/${kid}/versions/${vid}/rollback`, {}) }
-export function kbHits(kid) { return reqKb(`/api/kb/${kid}/hits`) }
+export function kbVersions(kid) { return reqKb(`/api/kb/v2/${kid}/versions`) }
+export function kbVersionCreate(kid, version, remark) { return postJson(`/api/kb/v2/${kid}/versions`, { version, remark }) }
+export function kbVersionRollback(kid, vid) { return postJson(`/api/kb/v2/${kid}/versions/${vid}/rollback`, {}) }
+export function kbHits(kid) { return reqKb(`/api/kb/v2/${kid}/hits`) }
 
 /* 检索 */
-export function kbSearch(kid, q, topK = 5) { return reqKb(`/api/kb/${kid}/search?q=${encodeURIComponent(q)}&top_k=${topK}`) }
-export function kbSemanticSearch(kid, q, topK = 5) { return reqKb(`/api/kb/${kid}/semantic_search?q=${encodeURIComponent(q)}&top_k=${topK}`) }
+export function kbSearch(kid, q, topK = 5) { return reqKb(`/api/kb/v2/${kid}/search?q=${encodeURIComponent(q)}&top_k=${topK}`) }
+export function kbSemanticSearch(kid, q, topK = 5) { return reqKb(`/api/kb/v2/${kid}/semantic_search?q=${encodeURIComponent(q)}&top_k=${topK}`) }

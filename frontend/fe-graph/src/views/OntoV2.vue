@@ -614,7 +614,7 @@ async function run(task, label) {
 /* ===== 数据加载 ===== */
 async function loadBase() {
   await run(async () => {
-    const [rs, ro] = await Promise.all([api('/api/onto/spaces'), api('/api/onto/ontologies')])
+    const [rs, ro] = await Promise.all([api('/api/onto/v2/spaces'), api('/api/onto/v2/ontologies')])
     if (rs.code === 0) spaces.value = rs.data
     if (ro.code === 0) ontos.value = ro.data
     ctxSpace.value = spaces.value[0]?.id || 0
@@ -628,7 +628,7 @@ async function selectOnto(o) {
   ctxSpace.value = o.space_id || ctxSpace.value
   oid.value = o.id
   await run(async () => {
-    const r = await api('/api/onto/' + o.id + '/full')
+    const r = await api('/api/onto/v2/' + o.id + '/full')
     if (r.code !== 0) throw new Error(r.message || r.detail || '加载失败')
     cur.value = r.data.ontology
     full.value = r.data
@@ -654,27 +654,27 @@ async function loadModuleData(k) {
 }
 
 async function loadConstraints() {
-  const r = await api('/api/onto/' + oid.value + '/constraints')
+  const r = await api('/api/onto/v2/' + oid.value + '/constraints')
   if (r.code === 0) constraints.value = r.data
 }
 async function loadRules() {
-  const r = await api('/api/onto/' + oid.value + '/rules')
+  const r = await api('/api/onto/v2/' + oid.value + '/rules')
   if (r.code === 0) rules.value = r.data
 }
 async function loadEvents() {
-  const r = await api('/api/onto/' + oid.value + '/events')
+  const r = await api('/api/onto/v2/' + oid.value + '/events')
   if (r.code === 0) events.value = r.data
 }
 async function loadIndividuals() {
-  const r = await api('/api/onto/' + oid.value + '/individuals')
+  const r = await api('/api/onto/v2/' + oid.value + '/individuals')
   if (r.code === 0) individuals.value = r.data
 }
 async function loadTimeline() {
-  const r = await api('/api/onto/' + oid.value + '/timeline')
+  const r = await api('/api/onto/v2/' + oid.value + '/timeline')
   if (r.code === 0) timeline.value = r.data
 }
 async function loadVersions() {
-  const r = await api('/api/onto/' + oid.value + '/versions')
+  const r = await api('/api/onto/v2/' + oid.value + '/versions')
   if (r.code === 0) {
     versions.value = r.data
     if (versions.value.length) await pickVersion(versions.value[0])
@@ -710,7 +710,7 @@ async function runReason() {
   reasoning.value = true
   pushLog(reasoner.value + ' 开始推理…', 'INFO')
   try {
-    const r = await api('/api/onto/reason', { method: 'POST', body: { onto_id: oid.value, reasoner: reasoner.value } })
+    const r = await api('/api/onto/v2/reason', { method: 'POST', body: { onto_id: oid.value, reasoner: reasoner.value } })
     if (r.code !== 0) throw new Error(r.message || r.detail || '推理失败')
     reasonResult.value = r.data
     inferred.value = (r.data.inferred || []).length > 0
@@ -727,7 +727,7 @@ async function runReason() {
 async function runConsistency() {
   if (!oid.value) return
   await run(async () => {
-    const r = await api('/api/onto/' + oid.value + '/check')
+    const r = await api('/api/onto/v2/' + oid.value + '/check')
     if (r.code !== 0) throw new Error(r.message || '校验失败')
     r.data.forEach(i => pushLog(i.code + '：' + i.message, i.level === 'error' ? 'WARN' : i.level === 'ok' ? 'OK' : 'INFO'))
     toast('一致性校验完成：' + r.data.filter(x => x.level === 'error').length + ' 项冲突')
@@ -735,7 +735,7 @@ async function runConsistency() {
 }
 async function validateShacl() {
   await run(async () => {
-    const r = await api('/api/onto/' + oid.value + '/constraints/validate', { method: 'POST' })
+    const r = await api('/api/onto/v2/' + oid.value + '/constraints/validate', { method: 'POST' })
     if (r.code !== 0) throw new Error(r.message || '校验失败')
     shaclResult.value = r.data
     r.data.violations.forEach(v => pushLog('SHACL Violation：' + v.message, 'WARN'))
@@ -751,12 +751,12 @@ function ruleBody(r, patch = {}) {
     priority: r.priority || 'P1', enabled: !!r.enabled, hits: r.hits || 0, ...patch }
 }
 async function reloadRules() {
-  const r = await api('/api/onto/' + oid.value + '/rules')
+  const r = await api('/api/onto/v2/' + oid.value + '/rules')
   if (r.code === 0) rules.value = r.data
 }
 async function toggleRule(r) {
   await run(async () => {
-    const res = await api('/api/onto/' + oid.value + '/rules/' + r.id, { method: 'PUT', body: ruleBody(r, { enabled: !r.enabled }) })
+    const res = await api('/api/onto/v2/' + oid.value + '/rules/' + r.id, { method: 'PUT', body: ruleBody(r, { enabled: !r.enabled }) })
     if (res.code !== 0) throw new Error(res.message || '保存失败')
     await reloadRules()
     pushLog((r.enabled ? '停用' : '启用') + '规则 ' + r.rule_code, r.enabled ? 'WARN' : 'OK')
@@ -767,7 +767,7 @@ function editRule(r) { editRuleId.value = r.id; ruleDraft.value = r.swrl || '' }
 async function saveRule(r) {
   if (!ruleDraft.value.trim()) return toast('表达式不能为空')
   await run(async () => {
-    const res = await api('/api/onto/' + oid.value + '/rules/' + r.id, { method: 'PUT', body: ruleBody(r, { swrl: ruleDraft.value.trim() }) })
+    const res = await api('/api/onto/v2/' + oid.value + '/rules/' + r.id, { method: 'PUT', body: ruleBody(r, { swrl: ruleDraft.value.trim() }) })
     if (res.code !== 0) throw new Error(res.message || '保存失败')
     await reloadRules(); editRuleId.value = 0
     pushLog('规则 ' + r.rule_code + ' 表达式已更新', 'OK')
@@ -776,7 +776,7 @@ async function saveRule(r) {
 }
 async function testRule(r) {
   await run(async () => {
-    const res = await api('/api/onto/' + oid.value + '/rules/' + r.id + '/test', { method: 'POST' })
+    const res = await api('/api/onto/v2/' + oid.value + '/rules/' + r.id + '/test', { method: 'POST' })
     if (res.code !== 0) throw new Error(res.message || '测试失败')
     pushLog(r.rule_code + ' ' + res.data.message, res.data.passed ? 'OK' : 'WARN')
     toast(res.data.passed ? r.rule_code + ' 单条测试通过 · 命中 ' + res.data.hits : r.rule_code + ' 测试未通过')
@@ -785,7 +785,7 @@ async function testRule(r) {
 }
 async function checkRules() {
   await run(async () => {
-    const res = await api('/api/onto/' + oid.value + '/rules/check', { method: 'POST' })
+    const res = await api('/api/onto/v2/' + oid.value + '/rules/check', { method: 'POST' })
     if (res.code !== 0) throw new Error(res.message || '检测失败')
     ruleCheck.value = res.data
     pushLog('规则冲突检测：' + res.data.message, res.data.conflicts.length ? 'WARN' : 'OK')
@@ -794,7 +794,7 @@ async function checkRules() {
 }
 async function addRule() {
   await run(async () => {
-    const res = await api('/api/onto/' + oid.value + '/rules', { method: 'POST',
+    const res = await api('/api/onto/v2/' + oid.value + '/rules', { method: 'POST',
       body: { name: '新建规则（点击编辑填写）', swrl: 'Class(?x) → Inferred(?x)', priority: 'P2', enabled: false, hits: 0 } })
     if (res.code !== 0) throw new Error(res.message || '创建失败')
     rules.value = res.data
@@ -804,7 +804,7 @@ async function addRule() {
 async function deleteRule(r) {
   if (!confirm('确认删除规则 ' + r.rule_code + '？')) return
   await run(async () => {
-    const res = await api('/api/onto/' + oid.value + '/rules/' + r.id, { method: 'DELETE' })
+    const res = await api('/api/onto/v2/' + oid.value + '/rules/' + r.id, { method: 'DELETE' })
     if (res.code !== 0) throw new Error(res.message || '删除失败')
     await reloadRules(); toast('规则已删除')
   }, '删除规则')
@@ -813,7 +813,7 @@ async function deleteRule(r) {
 /* ===== 个体 / 版本 ===== */
 async function runIndividualCheck() {
   await run(async () => {
-    const r = await api('/api/onto/' + oid.value + '/individuals/check', { method: 'POST' })
+    const r = await api('/api/onto/v2/' + oid.value + '/individuals/check', { method: 'POST' })
     if (r.code !== 0) throw new Error(r.message || '检测失败')
     individualResult.value = r.data
     individuals.value = r.data.results
@@ -827,7 +827,7 @@ function gotoKg() {
 }
 async function commitVersion() {
   await run(async () => {
-    const r = await api('/api/onto/' + oid.value + '/versions/commit', { method: 'POST', body: { note: '本次会话的建模变更 · ' + new Date().toLocaleString('zh-CN') } })
+    const r = await api('/api/onto/v2/' + oid.value + '/versions/commit', { method: 'POST', body: { note: '本次会话的建模变更 · ' + new Date().toLocaleString('zh-CN') } })
     if (r.code !== 0) throw new Error(r.message || '提交失败')
     versions.value = r.data.versions
     selectedVersion.value = r.data.version
@@ -842,17 +842,17 @@ function versionLabel(v) { return v.label || ('v' + v.version_no) }
 const selectedVersionState = computed(() => versions.value.find(v => versionKey(v) === selectedVersion.value)?.state || '')
 async function pickVersion(v) {
   selectedVersion.value = versionKey(v)
-  const r = await api('/api/onto/' + oid.value + '/versions/' + encodeURIComponent(versionKey(v)) + '/diff')
+  const r = await api('/api/onto/v2/' + oid.value + '/versions/' + encodeURIComponent(versionKey(v)) + '/diff')
   if (r.code === 0) versionDiff.value = r.data.diff || []
 }
 async function releaseVersion() {
   if (!selectedVersion.value) {
-    const r = await api('/api/onto/' + oid.value + '/versions')
+    const r = await api('/api/onto/v2/' + oid.value + '/versions')
     if (r.code === 0 && r.data.length) selectedVersion.value = versionKey(r.data[0])
   }
   if (!selectedVersion.value) return toast('请先选择一个版本')
   await run(async () => {
-    const r = await api('/api/onto/' + oid.value + '/versions/' + encodeURIComponent(selectedVersion.value) + '/release', { method: 'POST' })
+    const r = await api('/api/onto/v2/' + oid.value + '/versions/' + encodeURIComponent(selectedVersion.value) + '/release', { method: 'POST' })
     if (r.code !== 0) throw new Error(r.message || '发布失败')
     env.value = 'prod'
     await loadVersions()
@@ -864,7 +864,7 @@ async function rollbackVersion() {
   if (!selectedVersion.value) return toast('请先选择一个版本')
   if (!confirm('确认回滚到 ' + selectedVersion.value + '？当前数据将先自动保存为新快照。')) return
   await run(async () => {
-    const r = await api('/api/onto/' + oid.value + '/versions/' + encodeURIComponent(selectedVersion.value) + '/rollback', { method: 'POST' })
+    const r = await api('/api/onto/v2/' + oid.value + '/versions/' + encodeURIComponent(selectedVersion.value) + '/rollback', { method: 'POST' })
     if (r.code !== 0) throw new Error(r.message || '回滚失败')
     await loadVersions()
     pushLog('已创建回滚任务：' + r.data.version + ' → 测试环境', 'WARN')

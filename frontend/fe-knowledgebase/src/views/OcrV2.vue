@@ -350,7 +350,7 @@ const jsonOutput = computed(() => JSON.stringify({
   }))
 }, null, 2))
 const imageUrl = computed(() => current.value?.id
-  ? withBase('/api/ocr/tasks/' + current.value.id + '/image') : '')
+  ? withBase('/api/ocr/v2/tasks/' + current.value.id + '/image') : '')
 const schemeText = computed(() => scheme.value === 'multi' ? '多栏 · 按自然段换行'
   : scheme.value === 'code' ? '单栏 · 保留缩进' : '引擎原始输出')
 
@@ -431,7 +431,7 @@ async function copyText(text, label = '内容') {
 /* ============ 数据加载 ============ */
 async function loadEngines() {
   try {
-    const data = await apiGet('/api/ocr/engines')
+    const data = await apiGet('/api/ocr/v2/engines')
     engines.value = data['ollama-vision'] || []
   } catch (e) { toast('引擎探测失败：' + e.message, 'error') }
 }
@@ -442,7 +442,7 @@ async function loadTasks() {
     const p = new URLSearchParams()
     if (q.value.trim()) p.set('q', q.value.trim())
     if (statusFilter.value) p.set('status', statusFilter.value)
-    const path = '/api/ocr/tasks' + (p.toString() ? '?' + p.toString() : '')
+    const path = '/api/ocr/v2/tasks' + (p.toString() ? '?' + p.toString() : '')
     tasks.value = await apiGet(path)
     const stillExists = tasks.value.some(t => t.id === current.value?.id)
     if (!current.value && tasks.value.length) await selectTask(tasks.value[0].id)
@@ -455,7 +455,7 @@ async function loadTasks() {
 }
 async function selectTask(id) {
   try {
-    const t = await apiGet('/api/ocr/tasks/' + id)
+    const t = await apiGet('/api/ocr/v2/tasks/' + id)
     current.value = t
     fullText.value = t.text || ''
     selectedId.value = t.blocks?.[0]?.id ?? null
@@ -504,7 +504,7 @@ async function runRecognize(f) {
     fd.append('file', f)
     fd.append('engine', engine.value)
     fd.append('prompt', prompt.value || '识别图片中的全部文字，按原样输出，不要解释。')
-    const res = await fetch(withBase('/api/ocr/recognize'), {
+    const res = await fetch(withBase('/api/ocr/v2/recognize'), {
       method: 'POST', headers: reqHeaders(), body: fd
     })
     const r = await res.json()
@@ -529,7 +529,7 @@ async function saveBlock(b) {
   const conf = Number(d.conf)
   if (text === b.text && Math.abs(conf - Number(b.conf)) < 0.001) return
   try {
-    const updated = await apiPut('/api/ocr/tasks/' + current.value.id + '/blocks/' + b.id,
+    const updated = await apiPut('/api/ocr/v2/tasks/' + current.value.id + '/blocks/' + b.id,
       { text, conf: Number.isFinite(conf) ? conf : b.conf })
     b.text = updated.text
     b.conf = updated.conf
@@ -546,7 +546,7 @@ async function saveBlock(b) {
 async function saveFullText() {
   if (!current.value) return
   try {
-    await apiPut('/api/ocr/tasks/' + current.value.id + '/text', { text: fullText.value })
+    await apiPut('/api/ocr/v2/tasks/' + current.value.id + '/text', { text: fullText.value })
     current.value.text = fullText.value
     toast('全文已保存')
   } catch (e) { toast('保存失败：' + e.message, 'error') }
@@ -554,7 +554,7 @@ async function saveFullText() {
 async function markReviewed() {
   if (!current.value) return
   try {
-    await apiPut('/api/ocr/tasks/' + current.value.id + '/status', { status: 'reviewed' })
+    await apiPut('/api/ocr/v2/tasks/' + current.value.id + '/status', { status: 'reviewed' })
     current.value.status = 'reviewed'
     const t = tasks.value.find(x => x.id === current.value.id)
     if (t) t.status = 'reviewed'
@@ -564,7 +564,7 @@ async function markReviewed() {
 async function removeTask() {
   if (!current.value || !confirm('删除任务「' + current.value.name + '」？')) return
   try {
-    await fetch(withBase('/api/ocr/tasks/' + current.value.id), {
+    await fetch(withBase('/api/ocr/v2/tasks/' + current.value.id), {
       method: 'DELETE', headers: reqHeaders()
     })
     const id = current.value.id

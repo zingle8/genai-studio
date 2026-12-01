@@ -9,6 +9,24 @@ from app.dto.onto_dto import (ClassIn, ConstraintIn, ImportIn, MapIn, OntoIn, Re
                               RelIn, RuleIn, SpaceIn, VersionCommitIn)
 
 
+
+def _mount_v2_alias(router, base):
+    """把 router 内 base 前缀的全部路由挂一份 /v2 别名（v2 优先注册，避免 {id} 吞掉 v2 段）"""
+    v2 = APIRouter()
+    for r in router.routes:
+        p = getattr(r, "path", "")
+        if p.startswith(base + "/"):
+            vp = base + "/v2" + p[len(base):]
+        elif p == base:
+            vp = base + "/v2"
+        else:
+            continue
+        v2.add_api_route(vp, r.endpoint, methods=r.methods, name=(r.name or "route") + "_v2", include_in_schema=False)
+    out = APIRouter()
+    out.include_router(v2)
+    out.include_router(router)
+    return out
+
 def create_routers(service) -> APIRouter:
     router = APIRouter()
 
@@ -234,4 +252,4 @@ def create_routers(service) -> APIRouter:
     async def versions_diff(oid: int, vid: str):
         return {"code": 0, "data": service.version_diff(oid, vid)}
 
-    return router
+    return _mount_v2_alias(router, "/api/onto")

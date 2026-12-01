@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """图谱业务实现（service/impl）：图谱/实体/节点/关系/版本的编排与双后端（PostgreSQL/Neo4j）路由"""
 import json
+import re
 
 from fastapi import HTTPException
 
@@ -323,3 +324,207 @@ class GraphServiceImpl(GraphService):
         if gid:
             self._get_graph(gid)
         return storage.audit_list(gid, limit)
+
+    # ==================================================================
+    # V2 工作台：场景 / 图分析 / 查询 / 统计 / 导出
+    # ==================================================================
+    def _graph_data(self, g, gid):
+        """统一取节点与边（PostgreSQL / Neo4j 后端一致结构）"""
+        if g["db_type"] == "neo4j":
+            return self._neo_nodes(g, gid), self._neo_edges(g, gid)
+        return (storage.rows("SELECT * FROM tb_graph_node WHERE graph_id=?", (gid,)),
+                storage.rows("SELECT * FROM tb_graph_edge WHERE graph_id=?", (gid,)))
+
+    @staticmethod
+    def _csv(value):
+        return '"' + str(value if value is not None else "").replace('"', '""') + '"'
+
+    # ===== 场景 =====
+    def scene_list(self, gid):
+        self._get_graph(gid)
+        rows = storage.rows("SELECT * FROM tb_gw_kg_scene WHERE graph_id=? ORDER BY id DESC", (gid,))
+        out = []
+        for s in rows:
+            ids = storage.json_load(s.get("node_ids"), [])
+            ids = [str(x) for x in ids] if isinstance(ids, list) else []
+            out.append({
+                "id": s["id"], "graph_id": s["graph_id"], "name": s["name"],
+                "node_ids": ids, "nodeCount": len(ids),
+                "config": storage.json_load(s.get("config"), {}),
+                "created_at": s.get("created_at", ""),
+            })
+        return out
+
+    def scene_create(self, gid, b):
+        self._get_graph(gid)
+        name = (b.name or "").strip()
+        if not name:
+            raise HTTPException(400, "场景名称不能为空")
+        ids = [str(x) for x in (b.node_ids or [])]
+        cfg = b.config or {}
+        sid = storage.run(
+            "INSERT INTO tb_gw_kg_scene(graph_id, name, node_ids, config) VALUES(?,?,?,?)",
+            (gid, name, storage.json_dump(ids), storage.json_dump(cfg)))
+        storage.audit("scene", sid, name, "create_scene", f"graph_id={gid}, nodes={len(ids)}")
+        return {"id": sid, "graph_id": gid, "name": name, "node_ids": ids, "config": cfg}
+
+    def scene_delete(self, gid, sid):
+        self._get_graph(gid)
+        storage.run("DELETE FROM tb_gw_kg_scene WHERE graph_id=? AND id=?", (gid, sid))
+        storage.audit("scene", sid, "", "delete_scene", f"graph_id={gid}")
+
+    # ===== 最短路径（无向 BFS，PG / Neo4j 统一） =====
+    def shortest_path(self, gid, source, target):
+        g = self._get_graph(gid)
+        nodes, edges = self._graph_data(g, gid)
+        s, t = str(source), str(target)
+        nm = {str(n["id"]): n for n in nodes}
+        if s not in nm or t not in nm:
+            raise HTTPException(404, "起点或终点节点不存在")
+        if s == t:
+            return {"found": True, "from": source, "to": target, "path": [s],
+                    "nodes": [nm[s]], "edges": [], "hops": 0, "backend": g["db_type"]}
+        adj = {}
+        for e in edges:
+            a, b = str(e["source_id"]), str(e["target_id"])
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+        queue, seen, found = [[s]], {s}, None
+        while queue:
+            path = queue.pop(0)
+            last = path[-1]
+            if last == t:
+                found = path
+                break
+            for nx in adj.get(last, []):
+                if nx not in seen:
+                    seen.add(nx)
+                    queue.append(path + [nx])
+        if not found:
+            return {"found": False, "from": source, "to": target, "path": [],
+                    "nodes": [], "edges": [], "hops": 0, "backend": g["db_type"]}
+        path_edges = []
+        for i in range(len(found) - 1):
+            a, b = found[i], found[i + 1]
+            hit = next((e for e in edges
+                        if {str(e["source_id"]), str(e["target_id"])} == {a, b}), None)
+            if hit:
+                path_edges.append(hit)
+        return {"found": True, "from": source, "to": target, "path": found,
+                "nodes": [nm[x] for x in found if x in nm], "edges": path_edges,
+                "hops": len(found) - 1, "backend": g["db_type"]}
+
+    # ===== 邻居展开（复用邻域 BFS，返回中心与层级） =====
+    def neighbors(self, gid, nid, depth=1):
+        data = self.neighborhood(gid, [nid], depth)
+        data["center"] = str(nid)
+        data["depth"] = max(1, min(7, depth))
+        return data
+
+    # ===== 图谱统计增强 =====
+    def graph_stats(self, gid):
+        g = self._get_graph(gid)
+        nodes, edges = self._graph_data(g, gid)
+        ents = storage.rows("SELECT id, name FROM tb_graph_entity WHERE graph_id=?", (gid,))
+        ename = {str(e["id"]): e["name"] for e in ents}
+        deg = {}
+        for e in edges:
+            s, t = str(e["source_id"]), str(e["target_id"])
+            deg[s] = deg.get(s, 0) + 1
+            deg[t] = deg.get(t, 0) + 1
+        etypes, rtypes = {}, {}
+        for n in nodes:
+            k = ename.get(str(n.get("entity_id", 0))) or "未分类"
+            etypes[k] = etypes.get(k, 0) + 1
+        for e in edges:
+            k = str(e.get("rel_type") or "未知")
+            rtypes[k] = rtypes.get(k, 0) + 1
+        top = sorted(
+            [{"id": str(n["id"]), "name": n.get("name", ""),
+              "degree": deg.get(str(n["id"]), 0)} for n in nodes],
+            key=lambda x: x["degree"], reverse=True)[:10]
+        return {
+            "nodeCount": len(nodes), "edgeCount": len(edges),
+            "entityTypes": [{"name": k, "count": v}
+                            for k, v in sorted(etypes.items(), key=lambda x: -x[1])],
+            "relationTypes": [{"name": k, "count": v}
+                              for k, v in sorted(rtypes.items(), key=lambda x: -x[1])],
+            "topDegree": top,
+            "avgDegree": round(sum(deg.values()) / len(nodes), 2) if nodes else 0,
+            "backend": g["db_type"],
+        }
+
+    # ===== Cypher 查询（Neo4j 直连 / PG 轻量 MATCH 解析） =====
+    def graph_query(self, gid, cypher):
+        g = self._get_graph(gid)
+        q = (cypher or "").strip()
+        if not q:
+            raise HTTPException(400, "查询语句不能为空")
+        if g["db_type"] == "neo4j":
+            try:
+                j = storage.neo4j_exec(self._gcfg(g), q)
+            except Exception as e:
+                raise HTTPException(400, f"Neo4j 执行失败：{e}")
+            result = j.get("results") or []
+            columns = result[0].get("columns", []) if result else []
+            rows = [d.get("row", []) for d in (result[0].get("data", []) if result else [])]
+            return {"backend": "neo4j", "cypher": q, "columns": columns,
+                    "rows": rows, "count": len(rows), "note": "Neo4j Cypher 已执行"}
+        nodes, edges = self._graph_data(g, gid)
+        ents = storage.rows("SELECT id, name FROM tb_graph_entity WHERE graph_id=?", (gid,))
+        ename = {str(e["id"]): e["name"] for e in ents}
+        lim = re.search(r"\bLIMIT\s+(\d+)", q, re.I)
+        limit = min(int(lim.group(1)), 200) if lim else 10
+        mrel = re.search(r"-\s*\[[^\]]*:\s*`?([^`\]\s]+)`?[^\]]*\]\s*->", q)
+        if mrel:
+            rt = mrel.group(1)
+            nm = {str(n["id"]): n.get("name", "?") for n in nodes}
+            es = [e for e in edges if str(e.get("rel_type", "")) == rt][:limit]
+            rows = [[nm.get(str(e["source_id"]), "?"), rt,
+                     nm.get(str(e["target_id"]), "?")] for e in es]
+            return {"backend": "postgresql", "cypher": q, "columns": ["a", "r", "b"],
+                    "rows": rows, "count": len(rows), "note": "已按关系类型匹配"}
+        mlabel = re.search(r"MATCH\s*\(\s*\w+\s*:\s*`?([^`\)\s]+)`?", q, re.I)
+        if mlabel:
+            label = mlabel.group(1)
+            cand = [n for n in nodes if ename.get(str(n.get("entity_id", 0))) == label]
+            if not cand:
+                cand = [n for n in nodes if label in str(n.get("name", ""))]
+            ns = cand[:limit]
+        elif re.match(r"\s*MATCH\b", q, re.I):
+            ns = nodes[:limit]
+        else:
+            kw = q.strip().strip('"\'')
+            ns = [n for n in nodes if kw in str(n.get("name", ""))][:limit]
+        rows = [[str(n["id"]), n.get("name", ""),
+                 ename.get(str(n.get("entity_id", 0)), "未分类")] for n in ns]
+        return {"backend": "postgresql", "cypher": q, "columns": ["id", "name", "label"],
+                "rows": rows, "count": len(rows),
+                "note": "PostgreSQL 模式仅支持轻量 MATCH/名称检索，完整 Cypher 请使用 Neo4j 图谱"}
+
+    # ===== 场景导出（JSON + CSV 结构） =====
+    def graph_export(self, gid, node_ids):
+        g = self._get_graph(gid)
+        nodes, edges = self._graph_data(g, gid)
+        wanted = {str(x).strip() for x in str(node_ids or "").split(",") if str(x).strip()}
+        if not wanted:
+            wanted = {str(n["id"]) for n in nodes}
+        ns = [n for n in nodes if str(n["id"]) in wanted]
+        es = [e for e in edges
+              if str(e["source_id"]) in wanted and str(e["target_id"]) in wanted]
+        ents = storage.rows("SELECT id, name FROM tb_graph_entity WHERE graph_id=?", (gid,))
+        ename = {str(e["id"]): e["name"] for e in ents}
+        nm = {str(n["id"]): n.get("name", "") for n in ns}
+        node_csv = "id,name,entity,props\n" + "".join(
+            f"{self._csv(n['id'])},{self._csv(n.get('name', ''))},"
+            f"{self._csv(ename.get(str(n.get('entity_id', 0)), '未分类'))},"
+            f"{self._csv(n.get('props') or '{}')}\n" for n in ns)
+        edge_csv = "id,source,target,rel_type\n" + "".join(
+            f"{self._csv(e['id'])},{self._csv(nm.get(str(e['source_id']), str(e['source_id'])))},"
+            f"{self._csv(nm.get(str(e['target_id']), str(e['target_id'])))},"
+            f"{self._csv(e.get('rel_type', ''))}\n" for e in es)
+        return {
+            "graph": {"id": gid, "name": g["name"], "db_type": g["db_type"]},
+            "nodes": ns, "edges": es, "nodeCount": len(ns), "edgeCount": len(es),
+            "nodeCsv": node_csv, "edgeCsv": edge_csv, "format": "json+csv",
+        }

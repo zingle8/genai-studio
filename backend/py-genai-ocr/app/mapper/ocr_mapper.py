@@ -23,9 +23,29 @@ def init_db():
           engine VARCHAR(64) DEFAULT 'auto', size INT DEFAULT 0,
           status VARCHAR(32) DEFAULT 'pending',
           text TEXT, error TEXT, cost_ms INT DEFAULT 0,
-          prompt TEXT, image_path VARCHAR(1024),
+          prompt TEXT, image_path VARCHAR(1024), blocks TEXT,
           created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
         """)
+    ensure_columns()
+
+
+def ensure_columns():
+    """启动时兼容存量库：缺列则 ALTER 补齐（information_schema 判断，MySQL/MariaDB 通用）。
+
+    新增列请在此登记；存量库升级无需人工执行 SQL。
+    """
+    wanted = [("blocks", "ALTER TABLE tb_ocr_task ADD COLUMN blocks TEXT")]
+    for col, ddl in wanted:
+        try:
+            r = my_one(DSN,
+                "SELECT COUNT(*) AS n FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tb_ocr_task' AND COLUMN_NAME=?",
+                (col,))
+            if not r or not r.get("n"):
+                my_run(DSN, ddl)
+        except Exception:
+            # 权限受限 / 并发启动时忽略，避免服务无法启动
+            pass
 
 
 def rows(sql, args=()):
@@ -38,6 +58,26 @@ def run(sql, args=()):
 
 def one(sql, args=()):
     return my_one(DSN, sql, args)
+
+
+def exists(tid: int) -> bool:
+    return bool(one("SELECT id FROM tb_ocr_task WHERE id=?", (tid,)))
+
+
+def filtered_rows(limit: int, q: str = "", status: str = "") -> list:
+    """任务列表：支持 q（名称/文本模糊）与 status（精确）筛选。"""
+    sql = ("SELECT id, name, engine, size, status, cost_ms, "
+           "substr(text,1,120) AS preview, error, created_at FROM tb_ocr_task WHERE 1=1")
+    args = []
+    if status:
+        sql += " AND status=?"
+        args.append(status)
+    if q:
+        sql += " AND (name LIKE ? OR text LIKE ?)"
+        args.extend([f"%{q}%", f"%{q}%"])
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    return rows(sql, tuple(args))
 
 
 def delete(tid: int):

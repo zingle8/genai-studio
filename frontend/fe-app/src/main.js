@@ -9,8 +9,7 @@ const router = createRouter({
   routes: [
     { path: '/login', component: () => import('./views/Login.vue') },
     { path: '/', redirect: '/home' },
-    { path: '/home', component: () => import('./views/Home.vue') },
-    { path: '/demo/:key', component: () => import('./views/DemoView.vue') }
+    { path: '/home', component: () => import('./views/Home.vue') }
   ]
 })
 
@@ -26,7 +25,7 @@ router.beforeEach((to) => {
 // 含「管理」的菜单仅 ADMIN 可访问：非管理员直接输入 URL 时重定向首页
 const adminOnlyPaths = ['/fe-models/model-admin', '/fe-prompt/prompts', '/fe-knowledgebase/rag',
   '/fe-knowledgebase/ocr', '/fe-admin/mcp', '/fe-admin/agent', '/fe-admin/perms', '/fe-admin/users',
-  '/demo/ocr']
+  '/fe-knowledgebase/ocr-v2']
 router.beforeEach((to) => {
   if (adminOnlyPaths.includes(to.path)) {
     const role = String((JSON.parse(localStorage.getItem('genai_user') || 'null') || {}).role || '').toUpperCase()

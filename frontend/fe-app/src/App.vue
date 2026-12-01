@@ -98,13 +98,22 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { getUser, logout } from './api'
 
 const user = ref(getUser())
 const router = useRouter()
 const route = useRoute()
+
+// 跨模块跳转：本体页「前往知识图谱」派发 uiwb:goto detail='kg'
+const GOTO_PATHS = { kg: '/fe-graph/graph-v2', onto: '/fe-graph/onto-v2', kb: '/fe-knowledgebase/kb-v2', ocr: '/fe-knowledgebase/ocr-v2' }
+function onCrossGoto(e) {
+  const p = GOTO_PATHS[e.detail]
+  if (p && route.path !== p) router.push(p)
+}
+onMounted(() => window.addEventListener('uiwb:goto', onCrossGoto))
+onBeforeUnmount(() => window.removeEventListener('uiwb:goto', onCrossGoto))
 // 子应用路由（/fe-xxx 前缀）由 qiankun 渲染，基座不再额外包 .content 内边距
 const isSubApp = computed(() => route.path.startsWith('/fe-'))
 
@@ -174,14 +183,14 @@ const menus = [
   { label: '体验中心', icon: 'chat', to: '/fe-chats/playground' },
   { label: '提示词广场', icon: 'pen', to: '/fe-prompt/square' },
   { label: '提示词管理', icon: 'pen', to: '/fe-prompt/prompts' },
-  { label: '知识库kb', icon: 'book-new', to: '/demo/kb' },
+  { label: '知识库kb', icon: 'book-new', to: '/fe-knowledgebase/kb-v2' },
   { label: '知识库kb（旧）', icon: 'book', to: '/fe-knowledgebase/kb' },
-  { label: '知识图谱Graph', icon: 'graph-new', to: '/demo/kg' },
+  { label: '知识图谱Graph', icon: 'graph-new', to: '/fe-graph/graph-v2' },
   { label: '知识图谱Graph（旧）', icon: 'graph', to: '/fe-graph/graph' },
-  { label: '本体图谱Onto', icon: 'onto-new', to: '/demo/onto' },
+  { label: '本体图谱Onto', icon: 'onto-new', to: '/fe-graph/onto-v2' },
   { label: '本体图谱Onto（旧）', icon: 'onto', to: '/fe-graph/onto' },
   { label: 'RAG 管理', icon: 'search', to: '/fe-knowledgebase/rag', },
-  { label: 'OCR 管理', icon: 'scan-new', to: '/demo/ocr' },
+  { label: 'OCR 管理', icon: 'scan-new', to: '/fe-knowledgebase/ocr-v2' },
   { label: 'OCR 管理（旧）', icon: 'scan', to: '/fe-knowledgebase/ocr' },
   { label: 'MCP 管理', icon: 'plug', to: '/fe-admin/mcp', building: true },
   { label: 'MCP 广场', icon: 'store', to: '/fe-market/mcp-market', building: true },

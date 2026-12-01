@@ -179,7 +179,7 @@ class KbServiceImpl(KbService):
         sp = storage.one("SELECT name FROM tb_kb_space WHERE id=?", (kb.get("space_id") or 0,))
         total = storage.one("SELECT COUNT(*) AS c FROM tb_kb_doc WHERE kb_id=?", (kid,))["c"]
         rows = storage.rows(
-            "SELECT id, name, source, size, chunks, status, created_at FROM tb_kb_doc "
+            "SELECT id, name, source, size, chunk_size, chunks, status, created_at, metadata FROM tb_kb_doc "
             "WHERE kb_id=? ORDER BY id DESC LIMIT ? OFFSET ?", (kid, size, (page - 1) * size))
         enrich = {
             "kbId": kid, "kbName": kb.get("name"),
@@ -318,3 +318,92 @@ class KbServiceImpl(KbService):
         import math
         n = math.sqrt(sum(x * x for x in vec)) or 1.0
         return [x / n for x in vec]
+
+    # ===== v2 增量能力：空间更新 / 库详情 / 文档状态 / 分块明细 / 元数据 / 版本 / 命中 =====
+    @staticmethod
+    def _require_kb(kid):
+        k = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if not k:
+            raise HTTPException(404, "知识库不存在")
+        return k
+
+    @staticmethod
+    def _require_doc(kid, did):
+        d = storage.one("SELECT * FROM tb_kb_doc WHERE id=? AND kb_id=?", (did, kid))
+        if not d:
+            raise HTTPException(404, "文档不存在")
+        return d
+
+    @staticmethod
+    def _require_chunk(kid, did, cid):
+        c = storage.chunk_by_id(cid)
+        if not c or c.get("docId") != did or c.get("kbId") != kid:
+            raise HTTPException(404, "分块不存在")
+        return c
+
+    def space_update(self, sid, b) -> dict:
+        if not storage.one("SELECT id FROM tb_kb_space WHERE id=?", (sid,)):
+            raise HTTPException(404, "空间不存在")
+        if not b.name.strip():
+            raise HTTPException(400, "空间名不能为空")
+        return storage.space_update(sid, b.name.strip(), b.description or "")
+
+    def kb_detail(self, kid: int) -> dict:
+        k = storage.kb_detail(kid)
+        if not k:
+            raise HTTPException(404, "知识库不存在")
+        return k
+
+    def doc_status(self, kid: int, did: int, status: str) -> dict:
+        self._require_doc(kid, did)
+        if status not in ("ready", "parsing", "error", "off"):
+            raise HTTPException(400, "status 仅支持 ready / parsing / error / off")
+        return storage.doc_status_set(kid, did, status)
+
+    def doc_metadata(self, kid: int, did: int, b) -> dict:
+        self._require_doc(kid, did)
+        return storage.doc_metadata_set(kid, did, b.metadata or {})
+
+    def chunk_list_ext(self, kid: int, did: int, q: str = "", filter_: str = "all") -> list:
+        self._require_doc(kid, did)
+        return storage.chunk_list_ext(kid, did, q, filter_)
+
+    def chunk_update(self, kid: int, did: int, cid: int, b) -> dict:
+        self._require_chunk(kid, did, cid)
+        qa = None
+        if b.q is not None or b.a is not None:
+            qa = {"q": b.q or "", "a": b.a or ""}
+        return storage.chunk_update(cid, name=b.name, qa=qa, tags=b.tags)
+
+    def chunk_status(self, kid: int, did: int, cid: int, status: str) -> dict:
+        self._require_chunk(kid, did, cid)
+        if status not in ("indexed", "pending", "error", "off"):
+            raise HTTPException(400, "status 仅支持 indexed / pending / error / off")
+        return storage.chunk_status(cid, status)
+
+    def chunk_revectorize(self, kid: int, did: int, cid: int) -> dict:
+        self._require_chunk(kid, did, cid)
+        return storage.chunk_revectorize(cid)
+
+    def chunk_delete(self, kid: int, did: int, cid: int) -> None:
+        self._require_chunk(kid, did, cid)
+        storage.chunk_delete(cid)
+
+    def version_list(self, kid: int) -> list:
+        self._require_kb(kid)
+        return storage.version_list(kid)
+
+    def version_create(self, kid: int, b) -> dict:
+        self._require_kb(kid)
+        return storage.version_create(kid, b.version, b.remark, {})
+
+    def version_rollback(self, kid: int, vid: int) -> dict:
+        self._require_kb(kid)
+        r = storage.version_rollback(kid, vid)
+        if not r:
+            raise HTTPException(404, "版本不存在")
+        return r
+
+    def hits(self, kid: int) -> dict:
+        self._require_kb(kid)
+        return storage.hits(kid)

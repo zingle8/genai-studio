@@ -4,7 +4,10 @@ from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
-from app.dto.kb_dto import KbIn, PingIn, SpaceIn
+from app.dto.kb_dto import (
+    KbIn, PingIn, SpaceIn, SpaceUpdateIn, DocStatusIn, DocMetadataIn,
+    ChunkUpdateIn, ChunkStatusIn, VersionIn,
+)
 
 
 def create_routers(service):
@@ -40,6 +43,11 @@ def create_routers(service):
     async def space_create(b: SpaceIn):
         return {"code": 0, "data": service.space_create(b)}
 
+    @router.put("/api/kb/spaces/{sid}")
+    async def space_update(sid: int, b: SpaceUpdateIn):
+        """v2: 空间更新（名称 / 描述）"""
+        return {"code": 0, "data": service.space_update(sid, b)}
+
     @router.delete("/api/kb/spaces/{sid}")
     async def space_delete(sid: int):
         service.space_delete(sid)
@@ -63,6 +71,11 @@ def create_routers(service):
         service.kb_delete(kid)
         return {"code": 0, "data": "deleted"}
 
+    @router.get("/api/kb/{kid}")
+    async def kb_detail(kid: int):
+        """v2: 知识库详情（含空间名 / 文档数 / 分块数）"""
+        return {"code": 0, "data": service.kb_detail(kid)}
+
     # ===== 文档 =====
     @router.post("/api/kb/{kid}/docs")
     async def doc_add(kid: int, name: str = Form(...), text: str = Form(""),
@@ -74,14 +87,66 @@ def create_routers(service):
     async def doc_list(kid: int, page: int = 1, size: int = 10):
         return {"code": 0, "data": service.doc_list(kid, page, size)}
 
+    @router.put("/api/kb/{kid}/docs/{did}/status")
+    async def doc_status(kid: int, did: int, b: DocStatusIn):
+        """v2: 文档状态管理（ready / parsing / error / off）"""
+        return {"code": 0, "data": service.doc_status(kid, did, b.status)}
+
+    @router.put("/api/kb/{kid}/docs/{did}/metadata")
+    async def doc_metadata(kid: int, did: int, b: DocMetadataIn):
+        """v2: 文档元数据（密级 / 负责人 / 标签 / 生效日期）"""
+        return {"code": 0, "data": service.doc_metadata(kid, did, b)}
+
     @router.get("/api/kb/{kid}/docs/{did}/chunks")
-    async def chunk_list(kid: int, did: int):
-        return {"code": 0, "data": service.chunk_list(kid, did)}
+    async def chunk_list(kid: int, did: int, q: str = "", filter: str = "all"):
+        """分块明细（v2 增强）：idx/type/name/qa/tags/status/useCount/hitCount/content"""
+        return {"code": 0, "data": service.chunk_list_ext(kid, did, q, filter)}
+
+    @router.put("/api/kb/{kid}/docs/{did}/chunks/{cid}")
+    async def chunk_update(kid: int, did: int, cid: int, b: ChunkUpdateIn):
+        """v2: 编辑分块名称 / 问答 / 标签"""
+        return {"code": 0, "data": service.chunk_update(kid, did, cid, b)}
+
+    @router.put("/api/kb/{kid}/docs/{did}/chunks/{cid}/status")
+    async def chunk_status(kid: int, did: int, cid: int, b: ChunkStatusIn):
+        """v2: 分块启停（indexed / pending / error / off）"""
+        return {"code": 0, "data": service.chunk_status(kid, did, cid, b.status)}
+
+    @router.post("/api/kb/{kid}/docs/{did}/chunks/{cid}/revectorize")
+    async def chunk_revectorize(kid: int, did: int, cid: int):
+        """v2: 分块重新向量化（模拟：状态回到已索引并刷新时间）"""
+        return {"code": 0, "data": service.chunk_revectorize(kid, did, cid)}
+
+    @router.delete("/api/kb/{kid}/docs/{did}/chunks/{cid}")
+    async def chunk_delete(kid: int, did: int, cid: int):
+        service.chunk_delete(kid, did, cid)
+        return {"code": 0, "data": "deleted"}
 
     @router.delete("/api/kb/{kid}/docs/{did}")
     async def doc_delete(kid: int, did: int):
         service.doc_delete(kid, did)
         return {"code": 0, "data": "deleted"}
+
+    # ===== 版本与命中 =====
+    @router.get("/api/kb/{kid}/versions")
+    async def version_list(kid: int):
+        """v2: 版本历史"""
+        return {"code": 0, "data": service.version_list(kid)}
+
+    @router.post("/api/kb/{kid}/versions")
+    async def version_create(kid: int, b: VersionIn):
+        """v2: 新建版本快照"""
+        return {"code": 0, "data": service.version_create(kid, b)}
+
+    @router.post("/api/kb/{kid}/versions/{vid}/rollback")
+    async def version_rollback(kid: int, vid: int):
+        """v2: 回滚到指定版本"""
+        return {"code": 0, "data": service.version_rollback(kid, vid)}
+
+    @router.get("/api/kb/{kid}/hits")
+    async def kb_hits(kid: int):
+        """v2: 命中分析（排行 / 近 7 日趋势 / 零命中文档）"""
+        return {"code": 0, "data": service.hits(kid)}
 
     # ===== 检索 =====
     @router.get("/api/kb/{kid}/search")

@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """图谱接口层（controller）：路由定义，业务委托 service（create_routers 工厂，风格同 infer）"""
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
-from app.dto.graph_dto import EdgeIn, EntityIn, GraphIn, NodeIn, SpaceIn, VersionIn
+from app.dto.graph_dto import (
+    EdgeIn, EntityIn, GraphIn, NodeIn, QueryIn, SceneIn, SpaceIn, VersionIn,
+)
 
 
 def create_routers(service):
@@ -123,5 +125,45 @@ def create_routers(service):
     async def version_restore(gid: int, no: int):
         service.version_restore(gid, no)
         return {"code": 0, "data": "restored"}
+
+    # ===== V2 工作台：场景（保存 / 加载 / 删除） =====
+    @router.get("/api/graphs/{gid}/scenes")
+    async def scene_list(gid: int):
+        return {"code": 0, "data": service.scene_list(gid)}
+
+    @router.post("/api/graphs/{gid}/scenes")
+    async def scene_create(gid: int, b: SceneIn):
+        return {"code": 0, "data": service.scene_create(gid, b)}
+
+    @router.delete("/api/graphs/{gid}/scenes/{sid}")
+    async def scene_delete(gid: int, sid: int):
+        service.scene_delete(gid, sid)
+        return {"code": 0, "data": "deleted"}
+
+    # ===== V2 工作台：图分析（最短路径 / 邻居展开 / 统计） =====
+    @router.get("/api/graphs/{gid}/shortest-path")
+    async def shortest_path(gid: int,
+                            source: int = Query(0, alias="from"),
+                            target: int = Query(0, alias="to")):
+        if not source or not target:
+            raise HTTPException(400, "请提供 from 与 to 节点 ID")
+        return {"code": 0, "data": service.shortest_path(gid, source, target)}
+
+    @router.get("/api/graphs/{gid}/nodes/{nid}/neighbors")
+    async def node_neighbors(gid: int, nid: int, depth: int = 1):
+        return {"code": 0, "data": service.neighbors(gid, nid, depth)}
+
+    @router.get("/api/graphs/{gid}/stats")
+    async def graph_stats(gid: int):
+        return {"code": 0, "data": service.graph_stats(gid)}
+
+    # ===== V2 工作台：查询 / 导出 =====
+    @router.post("/api/graphs/{gid}/query")
+    async def graph_query(gid: int, b: QueryIn):
+        return {"code": 0, "data": service.graph_query(gid, b.cypher)}
+
+    @router.get("/api/graphs/{gid}/export")
+    async def graph_export(gid: int, node_ids: str = ""):
+        return {"code": 0, "data": service.graph_export(gid, node_ids)}
 
     return router

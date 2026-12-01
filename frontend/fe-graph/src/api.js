@@ -22,3 +22,22 @@ export async function api(path, options = {}) {
 export function getUser() {
   try { return JSON.parse(localStorage.getItem('genai_user') || 'null') } catch { return null }
 }
+
+/** ===== 知识图谱 V2 工作台 API（追加，复用 api/withBase 机制） ===== */
+const gpath = (p) => withBase(p)
+export async function graphSpaces() { return api(gpath('/api/graphs/spaces')) }
+export async function graphList() { return api(gpath('/api/graphs')) }
+export async function graphCreate(body) { return api(gpath('/api/graphs'), { method: 'POST', body }) }
+export async function graphUpdate(gid, body) { return api(gpath(`/api/graphs/${gid}`), { method: 'PUT', body }) }
+export async function graphDelete(gid) { return api(gpath(`/api/graphs/${gid}`), { method: 'DELETE' }) }
+export async function graphNodes(gid) { return api(gpath(`/api/graphs/${gid}/nodes`)) }
+export async function graphEdges(gid) { return api(gpath(`/api/graphs/${gid}/edges`)) }
+export async function graphEntities(gid) { return api(gpath(`/api/graphs/${gid}/entities`)) }
+export async function graphScenes(gid) { return api(gpath(`/api/graphs/${gid}/scenes`)) }
+export async function graphSceneCreate(gid, body) { return api(gpath(`/api/graphs/${gid}/scenes`), { method: 'POST', body }) }
+export async function graphSceneDelete(gid, sid) { return api(gpath(`/api/graphs/${gid}/scenes/${sid}`), { method: 'DELETE' }) }
+export async function graphShortestPath(gid, from, to) { return api(gpath(`/api/graphs/${gid}/shortest-path?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)) }
+export async function graphNeighbors(gid, nid, depth = 1) { return api(gpath(`/api/graphs/${gid}/nodes/${nid}/neighbors?depth=${depth}`)) }
+export async function graphQuery(gid, cypher) { return api(gpath(`/api/graphs/${gid}/query`), { method: 'POST', body: { cypher } }) }
+export async function graphStats(gid) { return api(gpath(`/api/graphs/${gid}/stats`)) }
+export async function graphExport(gid, nodeIds = []) { return api(gpath(`/api/graphs/${gid}/export?node_ids=${encodeURIComponent((nodeIds || []).join(','))}`)) }

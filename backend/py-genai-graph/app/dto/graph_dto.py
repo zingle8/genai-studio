@@ -36,3 +36,15 @@ class EdgeIn(BaseModel):
 
 class VersionIn(BaseModel):
     note: str = ""
+
+
+class SceneIn(BaseModel):
+    """V2 场景：保存当前视图的节点集合与布局/过滤配置"""
+    name: str
+    node_ids: list = []          # 场景内节点 id 列表（字符串或数字）
+    config: dict = {}            # {layout, hidden, zoom, pan, perspective ...}
+
+
+class QueryIn(BaseModel):
+    """V2 Cypher 查询：neo4j 直连执行，postgresql 走轻量 MATCH 解析"""
+    cypher: str

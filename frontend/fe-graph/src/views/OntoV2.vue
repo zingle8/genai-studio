@@ -1,0 +1,1252 @@
+<template>
+  <div class="ov2">
+    <!-- ==================== 顶栏 ==================== -->
+    <header class="ov2-top">
+      <div class="ov2-brand">
+        <span class="ov2-logo">O</span>
+        <div>
+          <div class="ov2-title">OntoForge · 智能本体工作台 <span class="ov2-new">新版</span></div>
+          <div class="ov2-sub">实体类 / 属性 / 关系 / 约束 / 规则 / 事件 / 个体 / 时间 / 版本 · OWL 2 + SWRL</div>
+        </div>
+      </div>
+      <div class="ov2-top-tools">
+        <span class="ov2-chip ov2-chip-orange"><i class="ov2-dot" :style="{background: currentSpace.color || '#ea580c'}"></i>{{ currentSpace.name }}</span>
+        <span class="ov2-chip">OWL 2 DL</span>
+        <span class="ov2-label">推理机</span>
+        <select class="ov2-select" v-model="reasoner" @change="onReasonerChange" title="切换推理机">
+          <option v-for="r in reasoners" :key="r" :value="r">{{ r }}</option>
+        </select>
+        <button class="ov2-btn" :disabled="!oid || loading" @click="runConsistency">一致性校验</button>
+      </div>
+      <div class="ov2-top-actions">
+        <span class="ov2-chip" :class="env === 'staging' ? 'ov2-chip-orange' : 'ov2-chip-green'" @click="toggleEnv" title="点击切换环境">
+          {{ env === 'staging' ? '测试环境' : '生产环境' }}
+        </span>
+        <button class="ov2-btn" :disabled="!oid || loading" @click="commitVersion">提交版本</button>
+        <button class="ov2-btn ov2-btn-primary" :disabled="!oid || loading" @click="releaseVersion">发布</button>
+      </div>
+    </header>
+
+    <!-- ==================== 上下文栏 ==================== -->
+    <div class="ov2-context">
+      <span class="ov2-ctx-title">当前上下文</span>
+      <span class="ov2-ctx-item">空间
+        <select class="ov2-select ov2-select-sm" :value="ctxSpace" @change="onSpaceChange">
+          <option v-for="s in spaces" :key="s.id" :value="s.id">{{ s.name }}</option>
+        </select>
+      </span>
+      <span class="ov2-ctx-item">本体
+        <select class="ov2-select ov2-select-sm" :value="oid" @change="onOntoChange">
+          <option :value="0">— 请选择 —</option>
+          <option v-for="o in filteredOntos" :key="o.id" :value="o.id">{{ o.name }} · {{ o.version || 'v1' }}</option>
+        </select>
+      </span>
+      <span class="ov2-ctx-item">命名空间 <b class="ov2-mono">{{ cur?.namespace || '—' }}</b></span>
+      <span class="ov2-ctx-item">格式 <b>OWL 2 DL / TTL</b></span>
+      <span class="ov2-sp"></span>
+      <span class="ov2-hint">TBox 定义模式 · 不存实例数据 · 过滤器只改可见集合</span>
+    </div>
+
+    <!-- ==================== 三栏主体 ==================== -->
+    <div class="ov2-body">
+      <!-- ---------- 左栏 ---------- -->
+      <aside class="ov2-left">
+        <div class="ov2-sec">当前空间 · 本体名称</div>
+        <div class="ov2-assets">
+          <div v-if="!filteredOntos.length" class="ov2-empty-sm">该空间暂无本体</div>
+          <div v-for="o in filteredOntos" :key="o.id" class="ov2-asset" :class="{on: oid === o.id}" @click="selectOnto(o)">
+            <i class="ov2-dot" :style="{background: currentSpace.color || '#ea580c'}"></i>
+            <div class="ov2-asset-main">
+              <div class="ov2-asset-t">{{ o.name }}</div>
+              <div class="ov2-asset-s">{{ o.version || 'v1' }} · {{ o.class_count || 0 }} 类 / {{ o.rel_count || 0 }} 规则</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ov2-sec">本体组成要素 · 9 经典 + 2 扩展</div>
+        <div class="ov2-mods">
+          <div v-for="m in modules" :key="m.key" class="ov2-mod" :class="{on: module === m.key}" @click="switchModule(m.key)">
+            <span class="ov2-mod-i">{{ m.n }}</span><span>{{ m.name }}</span>
+            <span class="ov2-mod-x">{{ m.group === '扩展' ? 'EXT' : '' }}</span>
+          </div>
+        </div>
+
+        <div class="ov2-sec ov2-sec-row">元素列表 <span class="ov2-hint">{{ currentModuleName }}</span></div>
+        <div class="ov2-sub">
+          <!-- 类层次树 -->
+          <template v-if="module === 'classes'">
+            <div v-if="!classTree.length" class="ov2-empty-sm">暂无类定义</div>
+            <div v-for="n in classTree" :key="n.key" class="ov2-tree-node"
+                 :class="{on: selected === n.name, inferred: n.inferred}"
+                 :style="{paddingLeft: (6 + n.depth * 13) + 'px'}" @click="selected = n.name">
+              <span class="ov2-tree-arrow">{{ n.children?.length ? '▾' : '·' }}</span>{{ n.name }}
+              <span v-if="n.inferred" class="ov2-tag">inferred</span>
+            </div>
+            <div class="ov2-notice" style="margin:6px 4px">
+              <template v-if="inferred">推理机已推导出 <b>{{ reasonResult?.inferred?.length || 0 }}</b> 条隐含子类关系（紫色斜体）。过滤只改变可见节点，不改变公理数量。</template>
+              <template v-else>当前显示 <b>asserted（显式声明）</b> 层级。运行推理后可切换 inferred 视图。</template>
+            </div>
+          </template>
+
+          <!-- 属性 / 关系 -->
+          <template v-else-if="module === 'props' || module === 'relations'">
+            <div v-if="!leftProps.length" class="ov2-empty-sm">暂无属性 / 关系定义</div>
+            <div v-for="p in leftProps" :key="p.name" class="ov2-list-item" :class="{on: selected === p.name}" @click="selected = p.name">
+              <div><div class="ov2-mono ov2-li-t">{{ p.name }}</div><div class="ov2-li-s">{{ p.domain }} → {{ p.range }}</div></div>
+            </div>
+          </template>
+
+          <!-- 规则 -->
+          <template v-else-if="module === 'rules'">
+            <div v-if="!rules.length" class="ov2-empty-sm">暂无 SWRL 规则</div>
+            <div v-for="r in rules" :key="r.id" class="ov2-list-item" :class="{on: selected === r.rule_code}" @click="selected = r.rule_code">
+              <div><div class="ov2-mono ov2-li-t">{{ (r.rule_code || 'r' + r.id).toUpperCase() }} · {{ r.priority }}</div>
+                <div class="ov2-li-s">{{ r.enabled ? '已启用 · 命中 ' + (r.hits || 0) : '已停用' }}</div></div>
+              <i class="ov2-dot" :style="{background: r.enabled ? '#16a34a' : '#cbd5e3'}"></i>
+            </div>
+          </template>
+
+          <!-- 事件 -->
+          <template v-else-if="module === 'events'">
+            <div v-if="!events.length" class="ov2-empty-sm">暂无事件流</div>
+            <div v-for="e in events" :key="e.id" class="ov2-list-item" :class="{on: selectedEvent === e.event_code}" @click="selectedEvent = e.event_code">
+              <div><div class="ov2-mono ov2-li-t">{{ e.name }}</div><div class="ov2-li-s">{{ e.occurred_at }} · {{ e.kind }}</div></div>
+            </div>
+          </template>
+
+          <!-- 版本 -->
+          <template v-else-if="module === 'versions'">
+            <div v-if="!versions.length" class="ov2-empty-sm">暂无版本</div>
+            <div v-for="v in versions" :key="v.id" class="ov2-list-item" :class="{on: selectedVersion === versionKey(v)}" @click="pickVersion(v)">
+              <div><div class="ov2-mono ov2-li-t">{{ versionLabel(v) }}{{ v.state === '已发布' ? ' · 当前' : '' }}</div>
+                <div class="ov2-li-s">{{ v.env || '—' }} · {{ v.state || '—' }}</div></div>
+            </div>
+          </template>
+
+          <!-- 时间 -->
+          <template v-else-if="module === 'time'">
+            <div v-for="n in timeline" :key="n.id" class="ov2-list-item" @click="selected = n.owner">
+              <div><div class="ov2-li-t">{{ n.owner }}</div><div class="ov2-li-s ov2-mono">{{ n.ttype }} · {{ n.rel }}</div></div>
+            </div>
+          </template>
+
+          <!-- 个体 -->
+          <template v-else-if="module === 'individuals'">
+            <div v-for="n in individuals" :key="n.id" class="ov2-list-item" @click="selected = n.iri">
+              <div><div class="ov2-mono ov2-li-t">{{ n.iri }}</div><div class="ov2-li-s">owl:NamedIndividual · {{ n.type_name }}</div></div>
+            </div>
+          </template>
+
+          <!-- 公理 -->
+          <template v-else-if="module === 'axioms'">
+            <div v-for="(a, i) in axioms" :key="i" class="ov2-axiom">
+              <span class="ov2-axiom-tag">{{ a[0] }}</span><span class="ov2-mono">{{ a[1] }}</span>
+            </div>
+          </template>
+
+          <!-- 函数 / 约束 -->
+          <template v-else>
+            <div v-for="p in leftProps" :key="p.name" class="ov2-list-item" :class="{on: selected === p.name}" @click="selected = p.name">
+              <div><div class="ov2-li-t">{{ p.name }}</div><div class="ov2-li-s">{{ p.domain }} · {{ p.range }}</div></div>
+            </div>
+          </template>
+        </div>
+
+        <div class="ov2-notice ov2-left-note"><b>TBox / ABox</b>：本体定义模式，不存实例。真实实体在知识图谱层，「个体」页签仅用于实例检测。</div>
+      </aside>
+
+      <!-- ---------- 中栏 ---------- -->
+      <main class="ov2-main">
+        <div class="ov2-flow">
+          <template v-for="(p, i) in process" :key="i">
+            <button class="ov2-step" :class="{on: step === i, done: step > i}" :title="p.desc" @click="step = i">
+              <span class="ov2-step-n">{{ i + 1 }}</span>{{ p.name }}
+            </button>
+            <span v-if="i < process.length - 1" class="ov2-arrow">→</span>
+          </template>
+        </div>
+
+        <div v-if="loading" class="ov2-stage ov2-state">
+          <div class="ov2-spinner"></div><div>正在加载本体数据…</div>
+        </div>
+        <div v-else-if="errorMsg" class="ov2-stage ov2-state ov2-state-error">
+          <div>加载失败：{{ errorMsg }}</div>
+          <button class="ov2-btn" @click="loadBase">重新加载</button>
+        </div>
+        <div v-else-if="!cur" class="ov2-stage ov2-state">
+          <div class="ov2-state-mark">O</div>
+          <div>当前空间「{{ currentSpace.name }}」暂无可用本体，请在左侧选择或到旧版页面新建本体。</div>
+        </div>
+        <div v-else class="ov2-stage">
+          <!-- ===== 01 实体类 ===== -->
+          <section v-if="module === 'classes'" class="ov2-module">
+            <div class="ov2-toolbar">
+              <div class="ov2-float"><span class="ov2-hint">布局</span>
+                <button v-for="l in layouts" :key="l[0]" class="ov2-btn ov2-btn-sm" :class="{primary: layout === l[0]}" @click="layout = l[0]">{{ l[1] }}</button>
+              </div>
+              <div class="ov2-float"><button class="ov2-btn ov2-btn-sm" @click="inferred = !inferred">
+                {{ inferred ? '推断层级 inferred' : '声明层级 asserted' }}</button></div>
+              <span class="ov2-sp"></span>
+              <div class="ov2-float"><b>{{ visibleClasses.length }}</b><span class="ov2-hint"> 个可见类 · {{ visibleEdges.length }} 条关系</span></div>
+            </div>
+            <div class="ov2-viewer-wrap">
+              <svg class="ov2-viewer" viewBox="0 0 760 380" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <marker id="ov2-op-arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#2b65cc"/></marker>
+                  <marker id="ov2-dp-arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#6b7f3a"/></marker>
+                  <marker id="ov2-sc-arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#8b95a7"/></marker>
+                </defs>
+                <g v-for="(c, i) in classTree" :key="i">
+                  <line v-if="c.parent && viewerPos[c.name] && viewerPos[c.parent]" class="ov2-edge-sc"
+                        :x1="viewerPos[c.name].x" :y1="viewerPos[c.name].y"
+                        :x2="viewerPos[c.parent].x" :y2="viewerPos[c.parent].y" marker-end="url(#ov2-sc-arrow)"/>
+                </g>
+                <g v-for="(e, i) in visibleEdges" :key="'e' + i">
+                  <line v-if="viewerPos[e.subj_class] && viewerPos[e.obj_class]" class="ov2-edge-op"
+                        :x1="viewerPos[e.subj_class].x" :y1="viewerPos[e.subj_class].y"
+                        :x2="viewerPos[e.obj_class].x" :y2="viewerPos[e.obj_class].y" marker-end="url(#ov2-op-arrow)"/>
+                  <text v-if="filters.labels && viewerPos[e.subj_class] && viewerPos[e.obj_class]" class="ov2-edge-label"
+                        :x="(viewerPos[e.subj_class].x + viewerPos[e.obj_class].x) / 2"
+                        :y="(viewerPos[e.subj_class].y + viewerPos[e.obj_class].y) / 2 - 5">{{ e.name }}</text>
+                </g>
+                <g v-if="filters.dt" v-for="(d, i) in viewerDatatypes" :key="'d' + i">
+                  <rect class="ov2-dt" :x="d.x - 42" :y="d.y - 13" width="84" height="26" rx="3"/>
+                  <text class="ov2-dt-text" :x="d.x" :y="d.y + 4">{{ d.name }}</text>
+                </g>
+                <g v-for="c in visibleClasses" :key="'c' + c.name" class="ov2-vc" :class="{sel: selected === c.name}" @click="selected = c.name">
+                  <circle :cx="viewerPos[c.name]?.x" :cy="viewerPos[c.name]?.y" r="31"
+                          :fill="selected === c.name ? '#c2410c' : '#e2701f'"/>
+                  <text :x="viewerPos[c.name]?.x" :y="viewerPos[c.name]?.y - 1">{{ c.name }}</text>
+                  <text class="ov2-vc-sub" :x="viewerPos[c.name]?.x" :y="viewerPos[c.name]?.y + 12">{{ c.parent_name || 'owl:Thing' }}</text>
+                </g>
+              </svg>
+              <div class="ov2-overlay">WebVOWL 符号：圆形=类 · 绿矩形=数据类型 · 蓝实线=对象属性 · 灰虚线=subClassOf。过滤器只改可见集合，不改公理。</div>
+            </div>
+            <div class="ov2-editor">
+              <div class="ov2-row"><b>类描述编辑器 · {{ selected || '—' }}</b><span class="ov2-chip">Protégé Class Description</span></div>
+              <div class="ov2-kv">
+                <div>rdfs:label</div><div>{{ selected || '—' }}</div>
+                <div>rdfs:comment</div><div>{{ selectedClass?.comment || '—' }}</div>
+                <div>IRI</div><div class="ov2-mono">{{ cur.namespace || cur.name }}#{{ selected }}</div>
+                <div>SubClass Of</div><div class="ov2-mono">{{ selectedClass?.parent_name || 'owl:Thing' }}</div>
+                <div>关联关系</div><div>{{ relsOfSelected.length }} 条 asserted</div>
+              </div>
+              <div class="ov2-dl">DL: {{ selected || '?Class' }} ⊑ {{ selectedClass?.parent_name || 'owl:Thing' }}
+                <template v-if="inferred && inferredOfSelected">⊢ inferred: {{ inferredOfSelected.name }} ⊑ {{ inferredOfSelected.parent }}</template>
+              </div>
+            </div>
+          </section>
+
+          <!-- ===== 02 属性 ===== -->
+          <section v-else-if="module === 'props'" class="ov2-module ov2-pad">
+            <div class="ov2-row ov2-mb">
+              <button class="ov2-btn ov2-btn-sm" :class="{primary: propKind === 'obj'}" @click="propKind='obj'; selected=''">对象属性 Object · {{ full.rels.length }}</button>
+              <button class="ov2-btn ov2-btn-sm" :class="{primary: propKind === 'data'}" @click="propKind='data'; selected=''">数据属性 Datatype · {{ dataProps.length }}</button>
+            </div>
+            <div class="ov2-notice ov2-mb"><b>{{ propKind === 'obj' ? '对象属性' : '数据属性' }}</b>：{{ propKind === 'obj' ? '连接两个类，可声明 transitive / symmetric / functional 与 inverseOf。' : '把类连接到 xsd 数据类型，值域必须是 datatype 而非类。' }} Domain / Range 决定该属性可用于哪些类，是推理机类型检查的依据。</div>
+            <table class="ov2-tbl"><thead><tr><th>属性名</th><th>Domain</th><th>Range</th><th>基数 / 空值</th><th>继承</th><th>说明</th></tr></thead>
+              <tbody><tr v-for="p in propKind === 'obj' ? full.rels : dataProps" :key="p.name" :class="{on: selected === p.name}" @click="selected = p.name">
+                <td class="ov2-mono ov2-orange">{{ p.name }}</td><td>{{ p.subj_class || p.domain }}</td><td>{{ p.obj_class || p.range }}</td>
+                <td>{{ p.cardinality || p.feat }} {{ p.nullable ? '' : '· 必填' }}</td><td class="ov2-hint">{{ p.inherits_from || '—' }}</td><td class="ov2-hint">{{ p.comment || p.n || '—' }}</td>
+              </tr></tbody>
+            </table>
+            <div v-if="!(propKind === 'obj' ? full.rels : dataProps).length" class="ov2-empty">暂无属性定义</div>
+            <div class="ov2-dl ov2-mt">owl:ObjectProperty(:{{ full.rels[0]?.name || 'hasAssessment' }})
+  rdfs:domain :{{ full.rels[0]?.subj_class || 'Person' }} ;
+  rdfs:range  :{{ full.rels[0]?.obj_class || 'Assessment' }} ;
+  rdf:type owl:ObjectProperty .</div>
+          </section>
+
+          <!-- ===== 03 关系 ===== -->
+          <section v-else-if="module === 'relations'" class="ov2-module ov2-pad">
+            <div class="ov2-row ov2-mb"><b>关系定义</b><span class="ov2-chip">关系本身可携带属性</span></div>
+            <div class="ov2-notice ov2-mb">本体里的<b>关系 ≠ 数据库外键</b>：它有自己的方向、逻辑特征与属性。知识图谱里的边只是这些关系定义下的实例。</div>
+            <table class="ov2-tbl"><thead><tr><th>关系</th><th>主体类</th><th>客体类</th><th>基数</th><th>可空</th><th>继承 / 说明</th></tr></thead>
+              <tbody><tr v-for="r in full.rels" :key="r.id" :class="{on: selected === r.name}" @click="selected = r.name">
+                <td class="ov2-mono ov2-orange">{{ r.name }}</td><td>{{ r.subj_class }}</td><td>{{ r.obj_class }}</td>
+                <td>{{ r.cardinality }}</td><td>{{ r.nullable ? '是' : '否' }}</td><td class="ov2-hint">{{ r.inherits_from || r.comment || '—' }}</td>
+              </tr></tbody>
+            </table>
+            <div v-if="!full.rels.length" class="ov2-empty">暂无关系定义</div>
+            <div class="ov2-panel-h ov2-mt">关系矩阵（主体类 × 客体类）</div>
+            <table class="ov2-tbl"><thead><tr><th>源 ＼ 目标</th><th v-for="c in matrixClasses" :key="c">{{ c }}</th></tr></thead>
+              <tbody><tr v-for="s in matrixClasses" :key="s"><td><b>{{ s }}</b></td>
+                <td v-for="t in matrixClasses" :key="t" class="ov2-mono" :class="{'ov2-orange': relationBetween(s, t)}">{{ relationBetween(s, t) || '—' }}</td>
+              </tr></tbody>
+            </table>
+          </section>
+
+          <!-- ===== 04 函数术语 ===== -->
+          <section v-else-if="module === 'functions'" class="ov2-module ov2-pad">
+            <div class="ov2-row ov2-mb"><b>函数术语 Function Terms</b><span class="ov2-chip">复杂关系结构 · 可替代个体项</span></div>
+            <div class="ov2-notice ov2-mb">函数术语由若干关系复合而成，可在陈述中代替一个具体项。当 SWRL 表达不了业务计算时，改用外部 API 函数并封装为本体函数。此处展示由启用规则派生的函数结构。</div>
+            <div v-for="f in functions" :key="f.name" class="ov2-card" :class="{on: selected === f.name}" @click="selected = f.name">
+              <div class="ov2-row"><span class="ov2-chip ov2-chip-orange">{{ f.kind }}</span><b class="ov2-mono">{{ f.name }}</b></div>
+              <div class="ov2-dl ov2-mt">{{ f.expr }}</div><div class="ov2-hint ov2-mt">{{ f.note }}</div>
+            </div>
+            <div v-if="!functions.length" class="ov2-empty">暂无启用规则，无法派生函数术语</div>
+          </section>
+
+          <!-- ===== 05 依赖约束 ===== -->
+          <section v-else-if="module === 'constraints'" class="ov2-module ov2-pad">
+            <div class="ov2-row ov2-mb"><b>依赖与约束 Restrictions</b>
+              <span class="ov2-chip" :class="shaclResult?.violations?.length ? 'ov2-chip-orange' : 'ov2-chip-green'">{{ shaclResult?.violations?.length || 0 }} 项违规</span>
+              <span class="ov2-sp"></span><button class="ov2-btn ov2-btn-sm" :disabled="loading" @click="validateShacl">运行 SHACL 校验</button>
+            </div>
+            <div class="ov2-notice ov2-mb">约束描述「断言被接受前必须成立什么」：Cardinality / Dependency / Disjoint / Value Range。OWL 表达语义，SHACL 负责实例层校验并给出 severity。</div>
+            <table class="ov2-tbl"><thead><tr><th>约束名</th><th>类型</th><th>形式化表达式</th><th>Severity</th><th>状态</th></tr></thead>
+              <tbody><tr v-for="c in constraints" :key="c.id" :class="{on: selected === c.name}" @click="selected = c.name">
+                <td>{{ c.name }}</td><td><span class="ov2-chip">{{ c.ctype }}</span></td><td class="ov2-mono">{{ c.expr }}</td>
+                <td>{{ c.severity }}</td><td><span class="ov2-chip" :class="c.ok ? 'ov2-chip-green' : 'ov2-chip-orange'">{{ c.ok ? '通过' : '待复核' }}</span></td>
+              </tr></tbody>
+            </table>
+            <div v-if="!constraints.length" class="ov2-empty">暂无约束定义</div>
+            <div v-if="shaclResult" class="ov2-mt">
+              <div class="ov2-panel-h">SHACL 校验结果 · {{ shaclResult.passed }} / {{ shaclResult.total }} 通过</div>
+              <div v-for="(v, i) in shaclResult.violations" :key="'v' + i" class="ov2-issue ov2-issue-error"><b>Violation</b><span>{{ v.constraint }}：{{ v.message }}</span></div>
+              <div v-for="(w, i) in shaclResult.warnings" :key="'w' + i" class="ov2-issue ov2-issue-warn"><b>Warning</b><span>{{ w.constraint }}：{{ w.message }}</span></div>
+              <div v-if="!shaclResult.violations.length && !shaclResult.warnings.length" class="ov2-issue ov2-issue-ok"><b>PASS</b><span>所有约束校验通过</span></div>
+            </div>
+          </section>
+
+          <!-- ===== 06 规则 ===== -->
+          <section v-else-if="module === 'rules'" class="ov2-module ov2-pad">
+            <div class="ov2-row ov2-mb"><b>SWRL 规则编辑器</b>
+              <button class="ov2-btn ov2-btn-sm" :class="{primary: ruleView === 'swrl'}" @click="ruleView='swrl'">SWRL</button>
+              <button class="ov2-btn ov2-btn-sm" :class="{primary: ruleView === 'nl'}" @click="ruleView='nl'">自然语言</button>
+              <span class="ov2-sp"></span>
+              <button class="ov2-btn ov2-btn-sm" :disabled="loading" @click="checkRules">冲突检测</button>
+              <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="loading" @click="addRule">＋ 新建规则</button>
+            </div>
+            <div class="ov2-notice ov2-mb">规则是 if-then（前因 → 后果）形式的逻辑推论。停用某条规则只影响推理，不删除定义。变更规则后需重新跑推理。</div>
+            <div v-for="r in rules" :key="r.id" class="ov2-rule" :class="{on: r.enabled}">
+              <div class="ov2-row"><span class="ov2-chip" :class="r.enabled ? 'ov2-chip-green' : ''">{{ (r.rule_code || 'r' + r.id).toUpperCase() }}</span>
+                <b>{{ r.name || '（未命名规则）' }}</b><span class="ov2-chip">{{ r.priority }}</span>
+                <span class="ov2-sp"></span><span class="ov2-hint">命中 {{ r.hits || 0 }}</span>
+                <label class="ov2-switch"><input type="checkbox" :checked="!!r.enabled" @change="toggleRule(r)"/><i></i></label>
+              </div>
+              <div v-if="ruleView === 'swrl'" class="ov2-rx">{{ r.swrl || '（未填写 SWRL 表达式）' }}</div>
+              <div v-else class="ov2-nl"><b>IF</b> {{ r.name }} <b>THEN</b> {{ (r.swrl || '').split('→')[1] || '—' }}</div>
+              <div class="ov2-row ov2-mt">
+                <button class="ov2-btn ov2-btn-sm ov2-btn-ghost" @click="editRule(r)">编辑表达式</button>
+                <button class="ov2-btn ov2-btn-sm ov2-btn-ghost" :disabled="loading" @click="testRule(r)">单条测试</button>
+                <button class="ov2-btn ov2-btn-sm ov2-btn-ghost ov2-danger" :disabled="loading" @click="deleteRule(r)">删除</button>
+              </div>
+              <div v-if="editRuleId === r.id" class="ov2-dl ov2-mt">
+                <textarea class="ov2-textarea" v-model="ruleDraft" rows="3"></textarea>
+                <div class="ov2-row ov2-mt"><button class="ov2-btn ov2-btn-sm ov2-btn-primary" @click="saveRule(r)">保存规则</button>
+                  <button class="ov2-btn ov2-btn-sm" @click="editRuleId = 0">取消</button></div>
+              </div>
+            </div>
+            <div v-if="!rules.length" class="ov2-empty">暂无规则，点击「新建规则」开始</div>
+            <div v-if="ruleCheck" class="ov2-notice ov2-mt"><b>冲突检测</b>：{{ ruleCheck.message }}
+              <span v-for="(c, i) in ruleCheck.conflicts" :key="i"> · {{ c.rules.join(' / ') }}：{{ c.reason }}</span>
+            </div>
+          </section>
+
+          <!-- ===== 07 公理 ===== -->
+          <section v-else-if="module === 'axioms'" class="ov2-module ov2-pad">
+            <div class="ov2-row ov2-mb"><b>公理 Axioms</b>
+              <button v-for="f in axiomFilters" :key="f[0]" class="ov2-btn ov2-btn-sm" :class="{primary: axiomFilter === f[0]}" @click="axiomFilter = f[0]">{{ f[1] }}</button>
+            </div>
+            <div class="ov2-notice ov2-mb">公理是构成领域理论的逻辑断言。<b>asserted</b> 由建模者显式声明，<b>inferred</b> 由推理机导出；过滤只影响显示，公理总数不随过滤变化。</div>
+            <div class="ov2-kpis"><div><b>{{ axioms.length }}</b><span>公理总数</span></div>
+              <div><b>{{ axioms.filter(a => a[2] === 'asserted').length }}</b><span>asserted</span></div>
+              <div><b>{{ axioms.filter(a => a[2] === 'inferred').length }}</b><span>inferred</span></div></div>
+            <div class="ov2-dl"><div v-for="(a, i) in filteredAxioms" :key="i">[{{ a[0] }}] {{ a[1] }}  # {{ a[2] }}</div></div>
+            <div v-if="!filteredAxioms.length" class="ov2-empty">当前过滤条件下暂无公理</div>
+          </section>
+
+          <!-- ===== 08 事件 ===== -->
+          <section v-else-if="module === 'events'" class="ov2-module ov2-pad">
+            <div class="ov2-row ov2-mb"><b>事件 Events</b><span class="ov2-chip">属性或关系的变化</span></div>
+            <div class="ov2-notice ov2-mb">本体里的事件指<b>属性或关系的变化</b>，区别于实体本身。事件带时间、触发规则与影响对象，把静态 TBox 与动态业务过程连起来。</div>
+            <div v-for="e in events" :key="e.id" class="ov2-event" :class="{on: selectedEvent === e.event_code}" @click="selectedEvent = e.event_code">
+              <span class="ov2-event-t">{{ (e.occurred_at || '').slice(5, 16) }}</span>
+              <span class="ov2-event-d"><b>{{ e.name }}</b><span>{{ e.kind }} · {{ e.description }}</span></span>
+              <span class="ov2-chip" :class="severityChip(e.severity)">{{ e.rule_ref || '—' }}</span>
+            </div>
+            <div v-if="!events.length" class="ov2-empty">暂无事件流，运行推理或变更规则后将自动生成事件</div>
+            <div class="ov2-panel-h ov2-mt">事件详情 · {{ selectedEventObj?.name || '—' }}</div>
+            <div class="ov2-kv"><div>发生时间</div><div class="ov2-mono">{{ selectedEventObj?.occurred_at || '—' }}</div>
+              <div>事件类型</div><div>{{ selectedEventObj?.kind || '—' }}</div>
+              <div>变化内容</div><div>{{ selectedEventObj?.description || '—' }}</div>
+              <div>触发规则</div><div class="ov2-mono">{{ selectedEventObj?.rule_ref || '—' }}</div></div>
+          </section>
+
+          <!-- ===== 09 个体 ===== -->
+          <section v-else-if="module === 'individuals'" class="ov2-module ov2-pad">
+            <div class="ov2-notice ov2-mb"><b>TBox / ABox 的分界</b>：本体层只放用于实例检测的示例个体；真实业务实体属于知识图谱层。此处个体仅用于实例检测。</div>
+            <div class="ov2-row ov2-mb"><b>示例个体</b><span class="ov2-sp"></span>
+              <button class="ov2-btn ov2-btn-sm" :disabled="loading" @click="runIndividualCheck">运行实例检测</button>
+              <button class="ov2-btn ov2-btn-sm ov2-btn-primary" @click="gotoKg">前往知识图谱查看真实实例 →</button>
+            </div>
+            <table class="ov2-tbl"><thead><tr><th>IRI</th><th>类型（TBox）</th><th>属性值</th><th>校验</th><th>说明</th></tr></thead>
+              <tbody><tr v-for="n in individualRows" :key="n.id" :class="{on: selected === n.iri}" @click="selected = n.iri">
+                <td class="ov2-mono ov2-orange">{{ n.iri }}</td><td class="ov2-mono">{{ n.type_name }}</td><td class="ov2-hint">{{ n.props }}</td>
+                <td><span class="ov2-chip" :class="n.check_result === '一致' ? 'ov2-chip-green' : 'ov2-chip-orange'">{{ n.check_result }}</span></td>
+                <td class="ov2-hint">{{ n.reason || n.note }}</td>
+              </tr></tbody>
+            </table>
+            <div v-if="!individualRows.length" class="ov2-empty">暂无示例个体</div>
+            <div v-if="individualResult" class="ov2-dl ov2-mt"># 实例检测（Instance Checking）
+{{ individualResult.consistent }} 个个体一致 / {{ individualResult.pending }} 个待校验
+⊢ {{ reasoner }}: 基于 TBox 类型与属性定义完成检测 · ABox 实体请前往知识图谱层</div>
+          </section>
+
+          <!-- ===== 10 时间 ===== -->
+          <section v-else-if="module === 'time'" class="ov2-module ov2-pad">
+            <div class="ov2-row ov2-mb"><b>时间本体 Time</b><span class="ov2-chip ov2-chip-orange">工程扩展 · 时序 / 4D 本体</span></div>
+            <div class="ov2-notice ov2-mb">4D 本体把个体标识为时空延展，时序本体用 <b>Instant / Interval</b> 与 Allen 区间关系描述变化。规则与版本都需要生效期，才能「按当时有效的规则解释历史事件」。</div>
+            <div class="ov2-taxis"><div class="ov2-axis"></div>
+              <div v-for="n in timeline" :key="'t' + n.id" class="ov2-tick" :style="{left: n.pos + '%'}" :title="n.owner">
+                <span>{{ n.ttype }}</span>
+              </div>
+            </div>
+            <table class="ov2-tbl"><thead><tr><th>时间点 / 区间</th><th>类型</th><th>Allen 关系</th><th>关联对象</th></tr></thead>
+              <tbody><tr v-for="n in timeline" :key="n.id">
+                <td class="ov2-mono">{{ n.name }}</td>
+                <td><span class="ov2-chip" :class="n.ttype === 'Interval' ? 'ov2-chip-orange' : ''">{{ n.ttype }}</span></td>
+                <td class="ov2-mono ov2-hint">{{ n.rel }}</td><td>{{ n.owner }}</td>
+              </tr></tbody>
+            </table>
+            <div v-if="!timeline.length" class="ov2-empty">暂无时间实体</div>
+          </section>
+
+          <!-- ===== 11 版本 ===== -->
+          <section v-else-if="module === 'versions'" class="ov2-module ov2-pad">
+            <div class="ov2-row ov2-mb"><b>版本与发布管道</b>
+              <span class="ov2-chip" :class="env === 'staging' ? 'ov2-chip-orange' : 'ov2-chip-green'">{{ env === 'staging' ? '测试环境' : '生产环境' }}</span>
+              <span class="ov2-sp"></span>
+              <button class="ov2-btn ov2-btn-sm" @click="toggleEnv">切换环境</button>
+              <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="loading" @click="commitVersion">提交新版本</button>
+            </div>
+            <div class="ov2-notice ov2-mb">本体变更像代码一样走版本管道：建模 → 提交版本 → 测试环境一致性检查与回归 → 生产发布 → 实例迁移，每步可审计、可回滚。</div>
+            <div class="ov2-pipe">
+              <template v-for="(s, i) in pipeline" :key="i">
+                <span class="ov2-pipe-n" :class="{done: i <= (env === 'staging' ? 3 : 5)}">{{ s }}</span>
+                <span v-if="i < pipeline.length - 1" class="ov2-pipe-a">→</span>
+              </template>
+            </div>
+            <div v-for="v in versions" :key="v.id" class="ov2-ver" :class="{cur: selectedVersion === versionKey(v)}" @click="pickVersion(v)">
+              <span class="ov2-ver-b">{{ versionLabel(v) }}</span>
+              <span class="ov2-ver-d"><b>{{ v.state || '—' }} · {{ v.env || '—' }}</b>
+                <div>{{ v.created_at }}　{{ (v.commit_note || v.note || '—').slice(0, 90) }}</div></span>
+            </div>
+            <div v-if="!versions.length" class="ov2-empty">暂无版本，点击「提交新版本」创建</div>
+            <div v-if="selectedVersion" class="ov2-panel-h ov2-mt">{{ selectedVersion }} 变更 Diff</div>
+            <div v-if="selectedVersion" class="ov2-row ov2-wrap ov2-mb">
+              <span v-for="(d, i) in versionDiff" :key="i" class="ov2-chip ov2-mono" :class="diffChip(d)">{{ d }}</span>
+              <span v-if="!versionDiff.length" class="ov2-hint">与当前工作副本一致</span>
+            </div>
+            <div v-if="selectedVersion" class="ov2-row">
+              <button class="ov2-btn ov2-btn-sm" :disabled="loading || selectedVersionState === '已回滚'" @click="rollbackVersion">回滚到此版本</button>
+              <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="loading" @click="releaseVersion">发布到生产环境</button>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- ---------- 右栏 ---------- -->
+      <aside class="ov2-right">
+        <div class="ov2-panel-h">元素检查器 <span class="ov2-hint">Inspector</span></div>
+        <div class="ov2-panel-b">
+          <div v-for="(row, i) in inspectorRows" :key="i" class="ov2-kv-row"><span>{{ row[0] }}</span><b :class="{'ov2-mono': row[2]}">{{ row[1] }}</b></div>
+          <div v-if="!inspectorRows.length" class="ov2-empty-sm">在左侧选择一个元素以查看详情</div>
+        </div>
+
+        <div class="ov2-panel-h">图形过滤器 <span class="ov2-hint">WebVOWL Controls</span></div>
+        <div class="ov2-panel-b">
+          <div v-for="f in filterItems" :key="f[0]" class="ov2-filter-row"><span>{{ f[1] }}</span>
+            <label class="ov2-switch"><input type="checkbox" v-model="filters[f[0]]"/><i></i></label>
+          </div>
+          <div class="ov2-field"><label>节点度过滤 <b>≥ {{ degree }}</b></label>
+            <input type="range" min="0" max="4" v-model.number="degree"/></div>
+          <div class="ov2-hint">过滤只改变可见节点数，不会重新推理，也不改变公理总数。</div>
+        </div>
+
+        <div class="ov2-panel-h">推理控制台 <span class="ov2-hint">Reasoner</span></div>
+        <div class="ov2-panel-b">
+          <div class="ov2-reason-grid">
+            <div><b class="ov2-green">{{ reasonResult ? (reasonResult.consistent ? 'consistent' : 'inconsistent') : (shaclResult?.consistent ? 'consistent' : '未运行') }}</b><span>一致性检查</span></div>
+            <div><b>{{ reasonResult?.inferred?.length || 0 }}</b><span>推断子类</span></div>
+            <div><b>{{ reasonResult?.rule_hits?.length || 0 }}</b><span>规则命中</span></div>
+            <div><b class="ov2-orange">{{ (reasonResult?.warnings?.length || 0) + (shaclResult?.violations?.length || 0) }}</b><span>警告 / 违规</span></div>
+          </div>
+          <div class="ov2-notice ov2-mt" :style="{borderLeftColor: reasonResult?.inferred?.length ? '#7c3aed' : '#0f8a5f'}">
+            <b>{{ reasoner }} 结论</b>：{{ reasonResult ? (reasonResult.consistent ? '本体一致（consistent）' : '存在一致性冲突') : '尚未运行推理' }}，
+            {{ reasonResult ? '已导出 ' + reasonResult.inferred.length + ' 条隐含子类；SHACL 发现 ' + shaclResult?.warnings?.length + ' 项警告。' : '运行后可查看 inferred 层级。' }}
+          </div>
+          <button class="ov2-btn ov2-btn-primary ov2-full ov2-mt" :disabled="reasoning || !oid || loading" @click="runReason">
+            {{ reasoning ? '推理中…' : '▶ 运行推理（一致性 + 分类 + 实例检测）' }}
+          </button>
+        </div>
+
+        <div class="ov2-panel-h">组成要素覆盖度</div>
+        <div class="ov2-panel-b">
+          <div v-for="c in coverage" :key="c[0]" class="ov2-cov"><span class="ov2-cov-n">{{ c[0] }}</span>
+            <span class="ov2-cov-tr"><i :style="{width: c[1] + '%'}"></i></span><span class="ov2-cov-v">{{ c[1] }}%</span></div>
+        </div>
+
+        <div class="ov2-panel-h">推理 / 变更日志</div>
+        <div class="ov2-panel-b"><div class="ov2-log">
+          <div v-for="(l, i) in log" :key="i" :class="logClass(l)">{{ l }}</div>
+          <div v-if="!log.length" class="ov2-hint">暂无日志，运行推理后将在此显示分级日志。</div>
+        </div></div>
+      </aside>
+    </div>
+
+    <!-- ==================== 状态栏 ==================== -->
+    <footer class="ov2-status">
+      <span>空间 <b>{{ currentSpace.name }}</b></span>
+      <span>本体 <b>{{ cur?.name || '—' }}</b></span>
+      <span>文件 <b>{{ cur?.namespace || '—' }}</b></span>
+      <span>类 <b>{{ full.classes.length }}</b></span>
+      <span>规则 <b>{{ full.rels.length }}</b></span>
+      <span>SWRL <b>{{ rules.length }}</b></span>
+      <span>事件 <b>{{ events.length }}</b></span>
+      <span>版本 <b>{{ versions[0] ? versionLabel(versions[0]) : '—' }}</b></span>
+      <span class="ov2-sp"></span>
+      <span><i class="ov2-dot" :style="{background: reasonResult?.consistent === false ? '#e34d59' : '#16a34a'}"></i>
+        {{ reasonResult ? (reasonResult.consistent ? '一致' : '冲突') : '未校验' }} · {{ reasoner }}</span>
+    </footer>
+
+    <transition name="ov2-fade"><div v-if="toastMsg" class="ov2-toast">{{ toastMsg }}</div></transition>
+  </div>
+</template>
+
+<script setup>
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+
+/* qiankun 环境直连后端（独立访问亦可，后端已开 CORS）；不修改 api.js */
+const ONTO_BASE = 'http://localhost:38105'
+function withBase(path) {
+  if (path.startsWith('/api/onto')) return ONTO_BASE + path
+  return path
+}
+async function api(path, options = {}) {
+  const token = localStorage.getItem('genai_token') || ''
+  const opts = options.body && typeof options.body === 'object' && !(options.body instanceof FormData)
+    ? { ...options, body: JSON.stringify(options.body) } : options
+  const res = await fetch(withBase(path), {
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) },
+    ...opts
+  })
+  const body = await res.json().catch(() => ({ code: -1, message: '响应解析失败' }))
+  if (!res.ok && body.code === undefined) throw new Error(res.statusText || '请求失败')
+  return body
+}
+
+const modules = [
+  { key: 'classes', n: '01', name: '实体类 Classes', group: '经典' },
+  { key: 'props', n: '02', name: '属性 Attributes', group: '经典' },
+  { key: 'relations', n: '03', name: '关系 Relations', group: '经典' },
+  { key: 'functions', n: '04', name: '函数术语 Functions', group: '经典' },
+  { key: 'constraints', n: '05', name: '依赖约束 Restrictions', group: '经典' },
+  { key: 'rules', n: '06', name: '规则 Rules', group: '经典' },
+  { key: 'axioms', n: '07', name: '公理 Axioms', group: '经典' },
+  { key: 'events', n: '08', name: '事件 Events', group: '经典' },
+  { key: 'individuals', n: '09', name: '个体 Individuals', group: '经典' },
+  { key: 'time', n: '10', name: '时间 Time', group: '扩展' },
+  { key: 'versions', n: '11', name: '版本 Versions', group: '扩展' },
+]
+const process = [
+  ['领域分析', '术语 / 关系抽取 · 复用上层本体'],
+  ['概念建模', '定类 · 层级 · 属性 · 约束'],
+  ['形式化实现', 'OWL 2 / TTL 序列化'],
+  ['规则与函数', '自然语言 → SWRL / API 函数'],
+  ['推理验证', '一致性 · 分类 · 实例检测'],
+  ['版本发布', 'diff · 测试环境 · 回滚'],
+  ['系统集成', '实例同步 · Agent / KG 对接'],
+].map(([name, desc]) => ({ name, desc }))
+const layouts = [['force', '力导向'], ['grid', '网格'], ['hierarchy', '层次']]
+const reasoners = ['HermiT', 'Pellet', 'FaCT++']
+const axiomFilters = [['all', '全部'], ['asserted', 'asserted'], ['inferred', 'inferred']]
+const filterItems = [['op', '对象属性 Object properties'], ['dp', '数据属性 Datatype properties'],
+  ['dt', '数据类型节点 Datatypes'], ['labels', '显示属性标签 Labels']]
+const pipeline = ['建模变更', '提交版本', '测试环境验证', '回归测试', '生产发布', '实例迁移']
+
+/* ===== 状态 ===== */
+const spaces = ref([]), ontos = ref([]), oid = ref(0), cur = ref(null), ctxSpace = ref(0)
+const full = ref({ ontology: {}, classes: [], rels: [], mappings: [] })
+const module = ref('classes'), step = ref(4), reasoner = ref('HermiT'), env = ref('staging')
+const selected = ref('Customer'), selectedEvent = ref(''), selectedVersion = ref('')
+const propKind = ref('obj'), ruleView = ref('swrl'), axiomFilter = ref('all'), layout = ref('force')
+const inferred = ref(false), degree = ref(0), filters = reactive({ op: true, dp: true, dt: true, labels: true })
+const reasonResult = ref(null), shaclResult = ref(null), ruleCheck = ref(null), individualResult = ref(null)
+const constraints = ref([]), rules = ref([]), events = ref([]), individuals = ref([]), timeline = ref([]), versions = ref([])
+const versionDiff = ref([]), log = ref([]), loading = ref(false), reasoning = ref(false), errorMsg = ref('')
+const toastMsg = ref(''), editRuleId = ref(0), ruleDraft = ref('')
+const loadedModules = reactive({})
+let toastTimer = null
+
+function toast(msg) { toastMsg.value = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastMsg.value = '' }, 2800) }
+function pushLog(msg, cls = 'INFO') {
+  log.value = [...log.value, '[' + cls + '] ' + msg]
+  if (log.value.length > 60) log.value.shift()
+}
+function logClass(line) {
+  if (line.includes('WARN') || line.includes('ERROR')) return 'ov2-log-warn'
+  if (line.includes('INFER')) return 'ov2-log-inf'
+  if (line.includes('OK')) return 'ov2-log-ok'
+  return ''
+}
+const currentModuleName = computed(() => modules.find(m => m.key === module.value)?.name || '')
+const currentSpace = computed(() => spaces.value.find(s => s.id === ctxSpace.value) || spaces.value[0] || { name: '未选择空间', color: '#ea580c' })
+const filteredOntos = computed(() => ontos.value.filter(o => o.space_id === (ctxSpace.value || cur.value?.space_id || 0)))
+const classByName = computed(() => Object.fromEntries(full.value.classes.map(c => [c.name, c])))
+const relsOfSelected = computed(() => full.value.rels.filter(r => r.subj_class === selected.value || r.obj_class === selected.value))
+const inferredOfSelected = computed(() => (reasonResult.value?.inferred || []).find(x => x.name === selected.value))
+
+/* ===== 通用请求包装 ===== */
+async function run(task, label) {
+  loading.value = true
+  errorMsg.value = ''
+  try { return await task() }
+  catch (e) {
+    errorMsg.value = e.message || String(e)
+    pushLog(label + '失败：' + errorMsg.value, 'ERROR')
+    toast(label + '失败：' + errorMsg.value)
+    return null
+  } finally { loading.value = false }
+}
+
+/* ===== 数据加载 ===== */
+async function loadBase() {
+  await run(async () => {
+    const [rs, ro] = await Promise.all([api('/api/onto/spaces'), api('/api/onto/ontologies')])
+    if (rs.code === 0) spaces.value = rs.data
+    if (ro.code === 0) ontos.value = ro.data
+    ctxSpace.value = spaces.value[0]?.id || 0
+    const first = ontos.value.find(o => o.space_id === ctxSpace.value) || ontos.value[0]
+    if (first) await selectOnto(first)
+    else pushLog('当前空间暂无本体，请先到旧版页面新建本体', 'WARN')
+  }, '加载本体列表')
+}
+
+async function selectOnto(o) {
+  ctxSpace.value = o.space_id || ctxSpace.value
+  oid.value = o.id
+  await run(async () => {
+    const r = await api('/api/onto/' + o.id + '/full')
+    if (r.code !== 0) throw new Error(r.message || r.detail || '加载失败')
+    cur.value = r.data.ontology
+    full.value = r.data
+    selected.value = r.data.classes[0]?.name || ''
+    reasonResult.value = null; shaclResult.value = null; ruleCheck.value = null; individualResult.value = null
+    versionDiff.value = []
+    Object.keys(loadedModules).forEach(k => delete loadedModules[k])
+    pushLog('载入 ontology/' + (cur.value?.namespace || cur.value?.name || o.name), 'INFO')
+    pushLog('OWL 2 DL · ' + r.data.classes.length + ' classes · ' + r.data.rels.length + ' relations', 'INFO')
+    await loadModuleData(module.value)
+  }, '加载本体详情')
+}
+
+async function loadModuleData(k) {
+  if (loadedModules[k]) return
+  if (k === 'constraints' || k === 'classes') await loadConstraints()
+  if (k === 'rules' || k === 'functions' || k === 'axioms') await loadRules()
+  if (k === 'events' || k === 'classes') await loadEvents()
+  if (k === 'individuals' || k === 'props') await loadIndividuals()
+  if (k === 'time') await loadTimeline()
+  if (k === 'versions') await loadVersions()
+  loadedModules[k] = true
+}
+
+async function loadConstraints() {
+  const r = await api('/api/onto/' + oid.value + '/constraints')
+  if (r.code === 0) constraints.value = r.data
+}
+async function loadRules() {
+  const r = await api('/api/onto/' + oid.value + '/rules')
+  if (r.code === 0) rules.value = r.data
+}
+async function loadEvents() {
+  const r = await api('/api/onto/' + oid.value + '/events')
+  if (r.code === 0) events.value = r.data
+}
+async function loadIndividuals() {
+  const r = await api('/api/onto/' + oid.value + '/individuals')
+  if (r.code === 0) individuals.value = r.data
+}
+async function loadTimeline() {
+  const r = await api('/api/onto/' + oid.value + '/timeline')
+  if (r.code === 0) timeline.value = r.data
+}
+async function loadVersions() {
+  const r = await api('/api/onto/' + oid.value + '/versions')
+  if (r.code === 0) {
+    versions.value = r.data
+    if (versions.value.length) await pickVersion(versions.value[0])
+  }
+}
+
+function switchModule(k) {
+  module.value = k
+  pushLog('切换工作区：' + modules.find(m => m.key === k)?.name, 'INFO')
+  loadModuleData(k)
+}
+function onSpaceChange(e) {
+  const s = +e.target.value
+  ctxSpace.value = s
+  const first = ontos.value.find(o => o.space_id === s)
+  if (first) selectOnto(first)
+  else { cur.value = null; oid.value = 0; full.value = { ontology: {}, classes: [], rels: [], mappings: [] }; toast('该空间暂无本体') }
+}
+function onOntoChange(e) {
+  const o = ontos.value.find(x => x.id === +e.target.value)
+  if (o) selectOnto(o)
+}
+function onReasonerChange() { pushLog('切换推理机：' + reasoner.value, 'INFO') }
+function toggleEnv() {
+  env.value = env.value === 'staging' ? 'prod' : 'staging'
+  pushLog('环境切换：' + (env.value === 'staging' ? '测试环境' : '生产环境'), 'INFO')
+  toast('已切换到' + (env.value === 'staging' ? '测试环境' : '生产环境'))
+}
+
+/* ===== 推理 / 校验 ===== */
+async function runReason() {
+  if (!oid.value) return toast('请先选择本体')
+  reasoning.value = true
+  pushLog(reasoner.value + ' 开始推理…', 'INFO')
+  try {
+    const r = await api('/api/onto/reason', { method: 'POST', body: { onto_id: oid.value, reasoner: reasoner.value } })
+    if (r.code !== 0) throw new Error(r.message || r.detail || '推理失败')
+    reasonResult.value = r.data
+    inferred.value = (r.data.inferred || []).length > 0
+    step.value = 4
+    pushLog('一致性检查：' + (r.data.consistent ? 'consistent' : 'inconsistent'), r.data.consistent ? 'OK' : 'WARN')
+    pushLog('分类推理完成：+' + r.data.inferred.length + ' inferred subclasses', 'INFER')
+    pushLog('规则命中：' + r.data.rule_hits.length + ' 条启用规则', 'INFO')
+    r.data.warnings.forEach(w => pushLog('SHACL：' + w.message, 'WARN'))
+    toast(reasoner.value + ' 推理完成 · ' + (r.data.consistent ? '一致' : '存在冲突') + ' · 新增 ' + r.data.inferred.length + ' 条推断子类')
+    await loadEvents()
+  } catch (e) { pushLog('推理失败：' + e.message, 'ERROR'); toast('推理失败：' + e.message) }
+  finally { reasoning.value = false }
+}
+async function runConsistency() {
+  if (!oid.value) return
+  await run(async () => {
+    const r = await api('/api/onto/' + oid.value + '/check')
+    if (r.code !== 0) throw new Error(r.message || '校验失败')
+    r.data.forEach(i => pushLog(i.code + '：' + i.message, i.level === 'error' ? 'WARN' : i.level === 'ok' ? 'OK' : 'INFO'))
+    toast('一致性校验完成：' + r.data.filter(x => x.level === 'error').length + ' 项冲突')
+  }, '一致性校验')
+}
+async function validateShacl() {
+  await run(async () => {
+    const r = await api('/api/onto/' + oid.value + '/constraints/validate', { method: 'POST' })
+    if (r.code !== 0) throw new Error(r.message || '校验失败')
+    shaclResult.value = r.data
+    r.data.violations.forEach(v => pushLog('SHACL Violation：' + v.message, 'WARN'))
+    r.data.warnings.forEach(w => pushLog('SHACL Warning：' + w.message, 'WARN'))
+    if (!r.data.violations.length) pushLog('SHACL 校验通过：' + r.data.passed + '/' + r.data.total, 'OK')
+    toast('SHACL 校验：' + r.data.violations.length + ' violation / ' + r.data.warnings.length + ' warning')
+  }, 'SHACL 校验')
+}
+
+/* ===== SWRL 规则 ===== */
+function ruleBody(r, patch = {}) {
+  return { rule_code: r.rule_code || '', name: r.name || '', swrl: r.swrl || '',
+    priority: r.priority || 'P1', enabled: !!r.enabled, hits: r.hits || 0, ...patch }
+}
+async function reloadRules() {
+  const r = await api('/api/onto/' + oid.value + '/rules')
+  if (r.code === 0) rules.value = r.data
+}
+async function toggleRule(r) {
+  await run(async () => {
+    const res = await api('/api/onto/' + oid.value + '/rules/' + r.id, { method: 'PUT', body: ruleBody(r, { enabled: !r.enabled }) })
+    if (res.code !== 0) throw new Error(res.message || '保存失败')
+    await reloadRules()
+    pushLog((r.enabled ? '停用' : '启用') + '规则 ' + r.rule_code, r.enabled ? 'WARN' : 'OK')
+    toast((r.enabled ? '已停用' : '已启用') + ' ' + r.rule_code + ' · 请重新推理')
+  }, '规则启停')
+}
+function editRule(r) { editRuleId.value = r.id; ruleDraft.value = r.swrl || '' }
+async function saveRule(r) {
+  if (!ruleDraft.value.trim()) return toast('表达式不能为空')
+  await run(async () => {
+    const res = await api('/api/onto/' + oid.value + '/rules/' + r.id, { method: 'PUT', body: ruleBody(r, { swrl: ruleDraft.value.trim() }) })
+    if (res.code !== 0) throw new Error(res.message || '保存失败')
+    await reloadRules(); editRuleId.value = 0
+    pushLog('规则 ' + r.rule_code + ' 表达式已更新', 'OK')
+    toast('规则已保存 · 请重新运行推理')
+  }, '保存规则')
+}
+async function testRule(r) {
+  await run(async () => {
+    const res = await api('/api/onto/' + oid.value + '/rules/' + r.id + '/test', { method: 'POST' })
+    if (res.code !== 0) throw new Error(res.message || '测试失败')
+    pushLog(r.rule_code + ' ' + res.data.message, res.data.passed ? 'OK' : 'WARN')
+    toast(res.data.passed ? r.rule_code + ' 单条测试通过 · 命中 ' + res.data.hits : r.rule_code + ' 测试未通过')
+    await reloadRules()
+  }, '规则单测')
+}
+async function checkRules() {
+  await run(async () => {
+    const res = await api('/api/onto/' + oid.value + '/rules/check', { method: 'POST' })
+    if (res.code !== 0) throw new Error(res.message || '检测失败')
+    ruleCheck.value = res.data
+    pushLog('规则冲突检测：' + res.data.message, res.data.conflicts.length ? 'WARN' : 'OK')
+    toast(res.data.message)
+  }, '规则冲突检测')
+}
+async function addRule() {
+  await run(async () => {
+    const res = await api('/api/onto/' + oid.value + '/rules', { method: 'POST',
+      body: { name: '新建规则（点击编辑填写）', swrl: 'Class(?x) → Inferred(?x)', priority: 'P2', enabled: false, hits: 0 } })
+    if (res.code !== 0) throw new Error(res.message || '创建失败')
+    rules.value = res.data
+    toast('已新建规则（默认停用，请编辑表达式）')
+  }, '新建规则')
+}
+async function deleteRule(r) {
+  if (!confirm('确认删除规则 ' + r.rule_code + '？')) return
+  await run(async () => {
+    const res = await api('/api/onto/' + oid.value + '/rules/' + r.id, { method: 'DELETE' })
+    if (res.code !== 0) throw new Error(res.message || '删除失败')
+    await reloadRules(); toast('规则已删除')
+  }, '删除规则')
+}
+
+/* ===== 个体 / 版本 ===== */
+async function runIndividualCheck() {
+  await run(async () => {
+    const r = await api('/api/onto/' + oid.value + '/individuals/check', { method: 'POST' })
+    if (r.code !== 0) throw new Error(r.message || '检测失败')
+    individualResult.value = r.data
+    individuals.value = r.data.results
+    pushLog('实例检测：' + r.data.consistent + ' 一致 / ' + r.data.pending + ' 待校验', 'OK')
+    toast('实例检测完成：' + r.data.consistent + ' 个一致，' + r.data.pending + ' 个待校验')
+  }, '实例检测')
+}
+function gotoKg() {
+  pushLog('跳转知识图谱查看真实 ABox 实例', 'INFO')
+  window.dispatchEvent(new CustomEvent('uiwb:goto', { detail: 'kg' }))
+}
+async function commitVersion() {
+  await run(async () => {
+    const r = await api('/api/onto/' + oid.value + '/versions/commit', { method: 'POST', body: { note: '本次会话的建模变更 · ' + new Date().toLocaleString('zh-CN') } })
+    if (r.code !== 0) throw new Error(r.message || '提交失败')
+    versions.value = r.data.versions
+    selectedVersion.value = r.data.version
+    await pickVersion({ label: r.data.version })
+    module.value = 'versions'; loadedModules.versions = true
+    pushLog('提交版本 ' + r.data.version + ' → 测试环境', 'OK')
+    toast('已提交 ' + r.data.version + ' · 测试环境验证中')
+  }, '提交版本')
+}
+function versionKey(v) { return v.label || ('v' + v.version_no) }
+function versionLabel(v) { return v.label || ('v' + v.version_no) }
+const selectedVersionState = computed(() => versions.value.find(v => versionKey(v) === selectedVersion.value)?.state || '')
+async function pickVersion(v) {
+  selectedVersion.value = versionKey(v)
+  const r = await api('/api/onto/' + oid.value + '/versions/' + encodeURIComponent(versionKey(v)) + '/diff')
+  if (r.code === 0) versionDiff.value = r.data.diff || []
+}
+async function releaseVersion() {
+  if (!selectedVersion.value) {
+    const r = await api('/api/onto/' + oid.value + '/versions')
+    if (r.code === 0 && r.data.length) selectedVersion.value = versionKey(r.data[0])
+  }
+  if (!selectedVersion.value) return toast('请先选择一个版本')
+  await run(async () => {
+    const r = await api('/api/onto/' + oid.value + '/versions/' + encodeURIComponent(selectedVersion.value) + '/release', { method: 'POST' })
+    if (r.code !== 0) throw new Error(r.message || '发布失败')
+    env.value = 'prod'
+    await loadVersions()
+    pushLog('发布 ' + r.data.version + ' → 生产环境 · 推理引擎热加载', 'OK')
+    toast('已发布到生产环境 · ' + r.data.version)
+  }, '发布版本')
+}
+async function rollbackVersion() {
+  if (!selectedVersion.value) return toast('请先选择一个版本')
+  if (!confirm('确认回滚到 ' + selectedVersion.value + '？当前数据将先自动保存为新快照。')) return
+  await run(async () => {
+    const r = await api('/api/onto/' + oid.value + '/versions/' + encodeURIComponent(selectedVersion.value) + '/rollback', { method: 'POST' })
+    if (r.code !== 0) throw new Error(r.message || '回滚失败')
+    await loadVersions()
+    pushLog('已创建回滚任务：' + r.data.version + ' → 测试环境', 'WARN')
+    toast('已回滚到 ' + r.data.version)
+  }, '回滚版本')
+}
+
+/* ===== 派生视图数据 ===== */
+function buildTree(classes) {
+  const byParent = {}
+  classes.forEach(c => { const p = c.parent_name || ''; (byParent[p] = byParent[p] || []).push(c) })
+  const out = []
+  const walk = (parent, depth, guard) => {
+    if (guard > 12) return
+    ;(byParent[parent] || []).forEach(c => {
+      out.push({ key: c.name, name: c.name, parent: c.parent_name, depth, inferred: false })
+      walk(c.name, depth + 1, guard + 1)
+    })
+  }
+  walk('', 0, 0)
+  ;(reasonResult.value?.inferred || []).forEach(x => out.push({ key: 'i' + x.name, name: x.name, parent: x.parent, depth: 1, inferred: true }))
+  return out
+}
+const classTree = computed(() => buildTree(full.value.classes))
+const dataProps = computed(() => {
+  const keys = new Set()
+  individuals.value.forEach(i => (i.props || '').split('·').forEach(p => {
+    const k = p.split('=')[0].trim()
+    if (k && /^[A-Za-z_]/.test(k)) keys.add(k)
+  }))
+  return [...keys].map(k => ({ name: k, domain: '示例个体', range: 'xsd:string', feat: 'datatype', ci: 0, n: '由示例个体属性派生' }))
+})
+const leftProps = computed(() => {
+  if (module.value === 'props') return propKind.value === 'obj'
+    ? full.value.rels.map(r => ({ name: r.name, domain: r.subj_class, range: r.obj_class }))
+    : dataProps.value
+  if (module.value === 'relations') return full.value.rels.map(r => ({ name: r.name, domain: r.subj_class, range: r.obj_class }))
+  if (module.value === 'constraints') return constraints.value.map(c => ({ name: c.name, domain: c.ctype, range: c.severity }))
+  return functions.value.map(f => ({ name: f.name, domain: f.kind, range: f.note.slice(0, 12) }))
+})
+const functions = computed(() => rules.value.filter(r => r.enabled).map(r => ({
+  name: (r.rule_code || 'r' + r.id).toUpperCase() + '()',
+  expr: r.swrl || '',
+  kind: 'SWRL 规则派生',
+  note: r.name || '由启用规则派生的函数术语',
+})))
+const axioms = computed(() => {
+  const list = []
+  full.value.classes.forEach(c => { if (c.parent_name) list.push(['SubClassOf', c.name + ' ⊑ ' + c.parent_name, 'asserted']) })
+  full.value.rels.forEach(r => {
+    list.push(['ObjectPropertyDomain', 'Domain(' + r.name + ') = ' + r.subj_class, 'asserted'])
+    list.push(['ObjectPropertyRange', 'Range(' + r.name + ') = ' + r.obj_class, 'asserted'])
+  })
+  ;(reasonResult.value?.inferred || []).forEach(x => list.push(['SubClassOf', x.name + ' ⊑ ' + x.parent, 'inferred']))
+  return list
+})
+const filteredAxioms = computed(() => axioms.value.filter(a => axiomFilter.value === 'all' || a[2] === axiomFilter.value))
+const matrixClasses = computed(() => [...new Set(full.value.rels.flatMap(r => [r.subj_class, r.obj_class]))].slice(0, 8))
+function relationBetween(s, t) { return full.value.rels.find(r => r.subj_class === s && r.obj_class === t)?.name || '' }
+const selectedEventObj = computed(() => events.value.find(e => e.event_code === selectedEvent.value) || events.value[0])
+const individualRows = computed(() => individualResult.value?.results || individuals.value)
+function severityChip(s) { return s === 'warn' ? 'ov2-chip-orange' : s === 'ok' ? 'ov2-chip-green' : '' }
+function diffChip(d) { return d.startsWith('+') ? 'ov2-chip-green' : d.startsWith('~') ? 'ov2-chip-orange' : '' }
+
+const degreeOf = name => full.value.rels.filter(r => r.subj_class === name || r.obj_class === name).length
+const visibleClasses = computed(() => full.value.classes.filter(c => degreeOf(c.name) >= degree.value))
+const visibleEdges = computed(() => filters.value.op
+  ? full.value.rels.filter(r => visibleClasses.value.some(c => c.name === r.subj_class) && visibleClasses.value.some(c => c.name === r.obj_class))
+  : [])
+const viewerDatatypes = computed(() => filters.value.dp || filters.value.dt
+  ? dataProps.value.slice(0, 3).map((d, i) => ({ name: 'xsd:' + (d.name === 'score' ? 'integer' : 'string'), x: 110 + i * 210, y: 340 }))
+  : [])
+const viewerPos = computed(() => {
+  const pos = {}
+  const cs = visibleClasses.value.slice(0, 16)
+  if (layout.value === 'grid') {
+    cs.forEach((c, i) => { pos[c.name] = { x: 110 + (i % 4) * 185, y: 80 + Math.floor(i / 4) * 155 } })
+  } else if (layout.value === 'hierarchy') {
+    const depthOf = name => {
+      let d = 0, n = name, g = 0
+      while (n && g++ < 8) { const p = classByName.value[n]?.parent_name; if (!p) break; d++; n = p }
+      return d
+    }
+    const cnt = {}
+    cs.forEach(c => { const d = depthOf(c.name); cnt[d] = (cnt[d] || 0) + 1; pos[c.name] = { x: 110 + (cnt[d] - 1) * 165, y: 80 + d * 145 } })
+  } else {
+    cs.forEach((c, i) => {
+      const a = i * 2.39996, r = 105 + Math.sqrt(i + 1) * 66
+      pos[c.name] = { x: 380 + Math.cos(a) * r, y: 188 + Math.sin(a) * r * 0.72 }
+    })
+  }
+  return pos
+})
+
+const inspectorRows = computed(() => {
+  const m = module.value
+  if (m === 'classes') {
+    const c = classByName.value[selected.value]
+    return [['IRI', (cur.value?.namespace || '') + '#' + selected.value, true], ['元素类型', 'owl:Class（TBox）'],
+      ['rdfs:comment', c?.comment || '—'], ['SubClass Of', c?.parent_name || 'owl:Thing', true],
+      ['Disjoint With', '—'], ['关联公理', relsOfSelected.value.length + ' 条 asserted']]
+  }
+  if (m === 'rules') {
+    const r = rules.value.find(x => (x.rule_code || 'r' + x.id) === selected.value) || rules.value[0]
+    return r ? [['规则 ID', (r.rule_code || 'r' + r.id).toUpperCase(), true], ['优先级', r.priority],
+      ['状态', r.enabled ? '已启用' : '已停用'], ['累计命中', (r.hits || 0) + ' 次'],
+      ['前因', (r.swrl || '').split('→')[0] || '—', true], ['后果', (r.swrl || '').split('→')[1] || '—', true]] : []
+  }
+  if (m === 'events') {
+    const e = selectedEventObj.value
+    return e ? [['事件', e.name, true], ['类型', e.kind], ['时间', e.occurred_at, true],
+      ['触发规则', e.rule_ref || '—', true], ['变化', e.description]] : []
+  }
+  if (m === 'versions') {
+    const v = versions.value.find(x => versionKey(x) === selectedVersion.value) || versions.value[0]
+    return v ? [['版本', versionKey(v), true], ['提交人', 'system'], ['时间', v.created_at, true],
+      ['环境', v.env || '—'], ['状态', v.state || '—']] : []
+  }
+  if (m === 'individuals') {
+    const n = individualRows.value.find(x => x.iri === selected.value) || individualRows.value[0]
+    return n ? [['IRI', n.iri, true], ['类型', n.type_name, true], ['属性值', n.props],
+      ['校验', n.check_result || '—'], ['说明', n.reason || n.note || '—']] : []
+  }
+  if (m === 'time') return [['时间维度', 'Instant / Interval（Allen 区间）'],
+    ['说明', '解释历史事实时必须使用当时有效的规则版本'], ['节点数', timeline.value.length + ' 个']]
+  const p = leftProps.value.find(x => x.name === selected.value)
+  if (p) return [['名称', p.name, true], ['Domain', p.domain || '—', true], ['Range', p.range || '—', true],
+    ['组成要素', currentModuleName.value]]
+  return [['元素', selected.value || '—', true], ['组成要素', currentModuleName.value]]
+})
+const coverage = computed(() => {
+  const count = n => n > 0 ? 100 : 0
+  return [['类', count(full.value.classes.length)], ['属性', count(full.value.rels.length)],
+    ['关系', count(full.value.rels.length)], ['函数', count(functions.value.length)],
+    ['约束', constraints.value.length ? Math.round(constraints.value.filter(c => c.ok).length / constraints.value.length * 100) : 0],
+    ['规则', rules.value.length ? Math.round(rules.value.filter(r => r.enabled).length / rules.value.length * 100) : 0],
+    ['公理', count(axioms.value.length)], ['事件', count(events.value.length)],
+    ['个体', individuals.value.length ? Math.round(individuals.value.filter(n => n.check_result === '一致').length / individuals.value.length * 100) : 0],
+    ['时间', count(timeline.value.length)], ['版本', count(versions.value.length)]]
+})
+
+onMounted(loadBase)
+onBeforeUnmount(() => clearTimeout(toastTimer))
+</script>
+
+<style scoped>
+.ov2 { height: 100vh; min-height: 620px; display: flex; flex-direction: column; background: #fff; color: var(--text-primary); font-size: 12px; }
+.ov2 button, .ov2 select, .ov2 input, .ov2 textarea { font-family: inherit; }
+.ov2-mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+.ov2-orange { color: #c2410c !important; }
+.ov2-green { color: #0f8a5f !important; }
+.ov2-hint { color: var(--text-tertiary); font-size: 10.5px; }
+.ov2-sp { flex: 1; }
+.ov2-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #ea580c; margin-right: 5px; vertical-align: middle; }
+
+/* 顶栏 */
+.ov2-top { height: 58px; flex: 0 0 58px; display: flex; align-items: center; gap: 14px; padding: 0 14px;
+  border-bottom: 1px solid var(--border); background: #fff; }
+.ov2-brand { display: flex; align-items: center; gap: 9px; min-width: 250px; }
+.ov2-logo { width: 30px; height: 30px; border-radius: 8px; background: #ea580c; color: #fff; display: grid;
+  place-items: center; font-size: 16px; font-weight: 800; }
+.ov2-title { font-size: 13px; font-weight: 700; }
+.ov2-new { display: inline-block; background: #fff0e4; color: #c2410c; border: 1px solid #f6cfb2; border-radius: 4px;
+  font-size: 9px; padding: 1px 5px; margin-left: 5px; vertical-align: middle; }
+.ov2-sub { font-size: 10px; color: var(--text-tertiary); margin-top: 2px; }
+.ov2-top-tools, .ov2-top-actions { display: flex; align-items: center; gap: 6px; }
+.ov2-top-actions { margin-left: auto; }
+.ov2-label { font-size: 10.5px; color: var(--text-secondary); }
+.ov2-chip { display: inline-flex; align-items: center; gap: 2px; padding: 3px 8px; border: 1px solid var(--border);
+  border-radius: 20px; background: #fff; color: var(--text-secondary); font-size: 10.5px; white-space: nowrap; }
+.ov2-chip-orange { background: #fff0e4; border-color: #f6cfb2; color: #c2410c; font-weight: 700; }
+.ov2-chip-green { background: #e8f7f1; border-color: #b7e5d0; color: #0f8a5f; font-weight: 700; }
+.ov2-select { border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; font-size: 11px; background: #fff; color: var(--text-primary); }
+.ov2-select-sm { padding: 2px 5px; }
+.ov2-btn { border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--text-primary);
+  padding: 5px 10px; font-size: 11px; cursor: pointer; }
+.ov2-btn:hover:not(:disabled) { background: #fff7f0; border-color: #f6cfb2; color: #c2410c; }
+.ov2-btn:disabled { opacity: .5; cursor: not-allowed; }
+.ov2-btn-sm { padding: 3px 8px; font-size: 10.5px; }
+.ov2-btn-primary { background: #ea580c; border-color: #ea580c; color: #fff; font-weight: 700; }
+.ov2-btn-primary:hover:not(:disabled) { background: #c2410c; border-color: #c2410c; color: #fff; }
+.ov2-btn-ghost { background: transparent; }
+.ov2-btn-ghost.ov2-danger { color: #e34d59; }
+.ov2-full { width: 100%; }
+
+/* 上下文栏 */
+.ov2-context { height: 36px; flex: 0 0 36px; display: flex; align-items: center; gap: 14px; padding: 0 14px;
+  background: #fafbfd; border-bottom: 1px solid var(--border); }
+.ov2-ctx-title { font-size: 10.5px; color: var(--text-tertiary); font-weight: 700; }
+.ov2-ctx-item { font-size: 10.5px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 5px; }
+.ov2-ctx-item b { color: var(--text-primary); }
+
+/* 主体 */
+.ov2-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 248px minmax(0, 1fr) 268px; }
+.ov2-left, .ov2-right { min-height: 0; overflow-y: auto; background: #fff; }
+.ov2-left { border-right: 1px solid var(--border); padding-bottom: 12px; }
+.ov2-right { border-left: 1px solid var(--border); }
+.ov2-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg-page); }
+.ov2-sec { font-size: 10.5px; font-weight: 700; color: var(--text-secondary); padding: 9px 10px 5px; }
+.ov2-sec-row { display: flex; justify-content: space-between; align-items: center; }
+.ov2-assets { padding: 0 6px 4px; }
+.ov2-asset { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.ov2-asset:hover { background: var(--bg-soft); }
+.ov2-asset.on { background: #fff0e4; box-shadow: inset 3px 0 0 #ea580c; }
+.ov2-asset-main { min-width: 0; }
+.ov2-asset-t { font-size: 11.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov2-asset-s { font-size: 10px; color: var(--text-tertiary); }
+.ov2-mods { padding: 0 5px 6px; }
+.ov2-mod { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 6px; cursor: pointer;
+  font-size: 11.5px; border: 1px solid transparent; margin-bottom: 2px; }
+.ov2-mod:hover { background: var(--bg-soft); }
+.ov2-mod.on { background: #fff0e4; border-color: #f6cfb2; color: #c2410c; font-weight: 700; box-shadow: inset 3px 0 0 #ea580c; }
+.ov2-mod-i { width: 19px; height: 19px; border-radius: 5px; background: #f1f4f9; color: #8b98ab; display: grid;
+  place-items: center; font-size: 9px; font-weight: 700; flex: 0 0 19px; }
+.ov2-mod.on .ov2-mod-i { background: #ea580c; color: #fff; }
+.ov2-mod-x { margin-left: auto; font-size: 9px; color: var(--text-tertiary); }
+.ov2-sub { padding: 0 6px 8px; }
+.ov2-list-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px;
+  border-radius: 5px; cursor: pointer; }
+.ov2-list-item:hover { background: var(--bg-soft); }
+.ov2-list-item.on { background: #fff7f0; color: #c2410c; }
+.ov2-li-t { font-size: 11px; font-weight: 600; }
+.ov2-li-s { font-size: 10px; color: var(--text-tertiary); }
+.ov2-tree-node { padding: 4px 6px; cursor: pointer; border-radius: 4px; font-size: 11px; }
+.ov2-tree-node:hover { background: var(--bg-soft); }
+.ov2-tree-node.on { background: #fff0e4; color: #c2410c; font-weight: 700; }
+.ov2-tree-node.inferred { color: #6b46b5; font-style: italic; }
+.ov2-tree-arrow { display: inline-block; width: 14px; color: var(--text-tertiary); }
+.ov2-tag { margin-left: 4px; font-size: 9px; color: #7c3aed; }
+.ov2-notice { background: #f7f9fc; border: 1px solid var(--border); border-left: 3px solid #94a3b8; border-radius: 6px;
+  padding: 7px 9px; font-size: 10.5px; line-height: 1.6; color: var(--text-secondary); }
+.ov2-left-note { margin: 4px 8px; }
+.ov2-empty-sm { font-size: 10.5px; color: var(--text-tertiary); padding: 10px 8px; }
+
+/* 中栏 */
+.ov2-flow { display: flex; align-items: center; gap: 3px; padding: 7px 11px; background: #fff;
+  border-bottom: 1px solid var(--border); overflow-x: auto; white-space: nowrap; flex: 0 0 auto; }
+.ov2-step { display: inline-flex; align-items: center; gap: 5px; border: 1px solid transparent; border-radius: 6px;
+  padding: 4px 8px; font-size: 10.5px; color: var(--text-secondary); background: transparent; cursor: pointer; }
+.ov2-step:hover { background: #fff7f0; color: #c2410c; }
+.ov2-step.on { background: #fff0e4; border-color: #f6cfb2; color: #c2410c; font-weight: 700; }
+.ov2-step-n { width: 15px; height: 15px; border-radius: 50%; background: #f1f4f9; color: #8b98ab; display: grid;
+  place-items: center; font-size: 9px; font-weight: 700; flex: 0 0 15px; }
+.ov2-step.on .ov2-step-n { background: #ea580c; color: #fff; }
+.ov2-step.done .ov2-step-n { background: #fff0e4; color: #c2410c; }
+.ov2-arrow { color: #cbd5e3; font-size: 11px; }
+.ov2-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ov2-module { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ov2-pad { padding: 12px; background: #fff; overflow-y: auto; }
+.ov2-toolbar { display: flex; align-items: center; gap: 8px; padding: 7px 11px; }
+.ov2-float { display: inline-flex; align-items: center; gap: 4px; background: #fff; border: 1px solid var(--border);
+  border-radius: 6px; padding: 3px 6px; }
+.ov2-row { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; }
+.ov2-wrap { flex-wrap: wrap; }
+.ov2-mb { margin-bottom: 9px; }
+.ov2-mt { margin-top: 9px; }
+.ov2-spinner { width: 24px; height: 24px; border: 3px solid #f6cfb2; border-top-color: #ea580c; border-radius: 50%;
+  animation: ov2spin .8s linear infinite; }
+@keyframes ov2spin { to { transform: rotate(360deg); } }
+.ov2-state { align-items: center; justify-content: center; gap: 10px; color: var(--text-secondary); }
+.ov2-state-error { color: #e34d59; }
+.ov2-state-mark { width: 44px; height: 44px; border-radius: 12px; background: #fff0e4; color: #ea580c; display: grid;
+  place-items: center; font-size: 22px; font-weight: 800; }
+
+/* VOWL */
+.ov2-viewer-wrap { position: relative; flex: 0 0 300px; border-bottom: 1px solid var(--border); background: #fbfcff; }
+.ov2-viewer { width: 100%; height: 100%; display: block; }
+.ov2-edge-op { stroke: #2b65cc; stroke-width: 1.6; fill: none; marker-end: url(#ov2-op-arrow); }
+.ov2-edge-sc { stroke: #8b95a7; stroke-width: 1.3; fill: none; stroke-dasharray: 4 3; }
+.ov2-edge-label { font-size: 10px; fill: #2b65cc; paint-order: stroke; stroke: #fff; stroke-width: 3px; text-anchor: middle; }
+.ov2-dt { fill: #eef4e0; stroke: #7fa650; stroke-width: 1.3; }
+.ov2-dt-text { font-size: 10px; fill: #405a25; text-anchor: middle; }
+.ov2-vc { cursor: pointer; }
+.ov2-vc circle { stroke: #fff; stroke-width: 2.5; transition: .15s; }
+.ov2-vc:hover circle { stroke: #ea580c; stroke-width: 3.5; }
+.ov2-vc.sel circle { stroke: #9a3412; stroke-width: 3.8; }
+.ov2-vc text { font-size: 11px; fill: #fff; font-weight: 600; text-anchor: middle; pointer-events: none; }
+.ov2-vc .ov2-vc-sub { font-size: 9px; opacity: .85; font-weight: 400; }
+.ov2-overlay { position: absolute; left: 10px; bottom: 7px; font-size: 10px; color: #b45309; background: rgba(255,255,255,.85);
+  padding: 3px 6px; border-radius: 4px; }
+.ov2-editor { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; background: #fff; }
+.ov2-kv { display: grid; grid-template-columns: 112px 1fr; gap: 5px 8px; font-size: 11px; line-height: 1.5; }
+.ov2-kv > div:nth-child(odd) { color: var(--text-tertiary); }
+.ov2-dl { background: #fffaf4; border: 1px solid #f2dcbf; border-radius: 7px; padding: 8px 10px; font-family: ui-monospace, Menlo, monospace;
+  font-size: 11px; color: #8a4b12; line-height: 1.7; white-space: pre-wrap; }
+
+/* 表格 / 卡片 */
+.ov2-tbl { width: 100%; border-collapse: collapse; font-size: 11px; }
+.ov2-tbl th, .ov2-tbl td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
+.ov2-tbl th { background: var(--bg-soft); color: var(--text-secondary); font-weight: 600; }
+.ov2-tbl tr { cursor: pointer; }
+.ov2-tbl tr:hover td { background: #fffaf6; }
+.ov2-tbl tr.on td { background: #fff0e4; color: #c2410c; }
+.ov2-card { border: 1px solid var(--border); border-radius: 7px; padding: 9px 11px; margin-bottom: 8px; cursor: pointer; }
+.ov2-card.on { border-color: #f6cfb2; background: #fffdfb; }
+.ov2-empty { padding: 24px; text-align: center; color: var(--text-tertiary); font-size: 11px; }
+.ov2-panel-h { font-size: 10.5px; font-weight: 700; padding: 8px 10px; background: var(--bg-soft); border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border); color: var(--text-secondary); }
+.ov2-axiom { display: flex; gap: 7px; padding: 4px 2px; border-bottom: 1px dashed var(--border); font-size: 10.5px; }
+.ov2-axiom-tag { width: 100px; flex: 0 0 100px; color: var(--text-tertiary); }
+.ov2-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 9px; }
+.ov2-kpis div { border: 1px solid var(--border); border-radius: 7px; padding: 7px 9px; }
+.ov2-kpis b { display: block; font-size: 16px; }
+.ov2-kpis span { font-size: 10px; color: var(--text-tertiary); }
+.ov2-issue { display: flex; gap: 8px; padding: 5px 7px; border-radius: 5px; font-size: 10.5px; margin-bottom: 4px; }
+.ov2-issue-error { background: #fdecee; color: #b42318; }
+.ov2-issue-warn { background: #fff7f0; color: #c2410c; }
+.ov2-issue-ok { background: #e8f7f1; color: #0f8a5f; }
+
+/* 规则 */
+.ov2-rule { border: 1px solid var(--border); border-radius: 7px; background: #fff; margin-bottom: 8px; padding: 9px 11px; }
+.ov2-rule.on { border-color: #f6cfb2; background: #fffdfb; }
+.ov2-rx { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; line-height: 1.65; color: #7c4a1d;
+  background: #fffaf4; border-radius: 5px; padding: 6px 8px; margin-top: 7px; white-space: pre-wrap; word-break: break-all; }
+.ov2-nl { font-size: 11px; color: var(--text-secondary); margin-top: 6px; line-height: 1.6; }
+.ov2-textarea { width: 100%; border: 1px solid var(--border); border-radius: 5px; padding: 6px 8px; font-size: 11px;
+  font-family: ui-monospace, Menlo, monospace; resize: vertical; }
+.ov2-switch { position: relative; width: 28px; height: 16px; display: inline-block; flex: 0 0 28px; }
+.ov2-switch input { opacity: 0; width: 0; height: 0; }
+.ov2-switch i { position: absolute; inset: 0; background: #cbd5e3; border-radius: 20px; cursor: pointer; transition: .2s; }
+.ov2-switch i:before { content: ''; position: absolute; width: 12px; height: 12px; left: 2px; top: 2px; background: #fff;
+  border-radius: 50%; transition: .2s; }
+.ov2-switch input:checked + i { background: #ea580c; }
+.ov2-switch input:checked + i:before { transform: translateX(12px); }
+
+/* 事件 / 时间 / 版本 */
+.ov2-event { display: flex; gap: 9px; align-items: center; padding: 7px 4px; border-bottom: 1px dashed var(--border); cursor: pointer; font-size: 11px; }
+.ov2-event:hover, .ov2-event.on { background: #fffaf6; }
+.ov2-event-t { width: 78px; flex: 0 0 78px; color: var(--text-tertiary); font-size: 10.5px; }
+.ov2-event-d { flex: 1; min-width: 0; }
+.ov2-event-d b { display: block; color: var(--text-primary); }
+.ov2-event-d span { color: var(--text-secondary); font-size: 10px; }
+.ov2-taxis { position: relative; height: 76px; margin: 10px 0; border: 1px solid var(--border); border-radius: 7px; background: #fbfcff; }
+.ov2-axis { position: absolute; left: 12px; right: 12px; top: 38px; height: 1px; background: #dfe6f0; }
+.ov2-tick { position: absolute; top: 32px; width: 9px; height: 9px; border-radius: 50%; background: #ea580c;
+  border: 2px solid #fff; box-shadow: 0 0 0 1px #ea580c; cursor: pointer; }
+.ov2-tick span { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  font-size: 9px; color: var(--text-tertiary); }
+.ov2-pipe { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 10.5px; margin-bottom: 11px; }
+.ov2-pipe-n { border: 1px solid var(--border); border-radius: 5px; background: #fff; padding: 4px 7px; color: var(--text-tertiary); }
+.ov2-pipe-n.done { border-color: #f6cfb2; background: #fff7f0; color: #c2410c; font-weight: 700; }
+.ov2-pipe-a { color: #cbd5e3; }
+.ov2-ver { display: flex; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px;
+  background: #fff; margin-bottom: 8px; cursor: pointer; }
+.ov2-ver:hover { border-color: #f6cfb2; background: #fffdfb; }
+.ov2-ver.cur { border-color: #ea580c; box-shadow: 0 0 0 2px #fff0e4; }
+.ov2-ver-b { width: 38px; height: 38px; border-radius: 8px; background: #fff0e4; color: #c2410c; display: grid;
+  place-items: center; font-size: 11px; font-weight: 700; flex: 0 0 38px; }
+.ov2-ver-d { flex: 1; min-width: 0; }
+.ov2-ver-d b { font-size: 12px; }
+.ov2-ver-d div { font-size: 10px; color: var(--text-tertiary); margin-top: 2px; line-height: 1.5; }
+
+/* 右栏 */
+.ov2-panel-b { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.ov2-kv-row { display: flex; justify-content: space-between; gap: 8px; font-size: 10.5px; padding: 3px 0; }
+.ov2-kv-row span { color: var(--text-tertiary); flex: 0 0 72px; }
+.ov2-kv-row b { font-weight: 500; text-align: right; word-break: break-all; }
+.ov2-filter-row { display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; padding: 4px 0; }
+.ov2-field { margin-top: 6px; }
+.ov2-field label { font-size: 10.5px; color: var(--text-secondary); }
+.ov2-field input[type=range] { width: 100%; }
+.ov2-reason-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ov2-reason-grid div { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.ov2-reason-grid b { display: block; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ov2-reason-grid span { font-size: 10px; color: var(--text-tertiary); }
+.ov2-cov { display: flex; align-items: center; gap: 6px; font-size: 10.5px; padding: 2px 0; }
+.ov2-cov-n { width: 42px; flex: 0 0 42px; color: var(--text-secondary); }
+.ov2-cov-tr { flex: 1; height: 6px; border-radius: 4px; background: #f1f4f9; overflow: hidden; }
+.ov2-cov-tr i { display: block; height: 100%; border-radius: 4px; background: #ea580c; }
+.ov2-cov-v { width: 28px; text-align: right; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ov2-log { font-family: ui-monospace, Menlo, monospace; font-size: 10px; line-height: 1.7; color: #52627a;
+  max-height: 140px; overflow-y: auto; background: #fafbfd; border: 1px solid var(--border); border-radius: 6px; padding: 7px 8px; }
+.ov2-log-ok { color: #0f8a5f; }
+.ov2-log-inf { color: #7c3aed; }
+.ov2-log-warn { color: #c2410c; }
+
+/* 状态栏 / toast */
+.ov2-status { height: 28px; flex: 0 0 28px; display: flex; align-items: center; gap: 16px; padding: 0 12px;
+  background: #fff; border-top: 1px solid var(--border); font-size: 10px; color: var(--text-tertiary); }
+.ov2-status b { color: var(--text-secondary); }
+.ov2-toast { position: fixed; right: 24px; bottom: 44px; background: #1a1a1a; color: #fff; padding: 9px 14px;
+  border-radius: 8px; font-size: 11px; box-shadow: var(--shadow-lg); z-index: 99; max-width: 420px; }
+.ov2-fade-enter-active, .ov2-fade-leave-active { transition: opacity .2s; }
+.ov2-fade-enter-from, .ov2-fade-leave-to { opacity: 0; }
+</style>

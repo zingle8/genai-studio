@@ -25,3 +25,33 @@ class KbIn(BaseModel):
     chunk_len: int = 500
     embedding_model: str = ""
     reranker_model: str = ""
+
+
+# ===== v2 增量能力请求模型 =====
+class SpaceUpdateIn(BaseModel):
+    name: str = ""
+    description: str = ""
+
+
+class DocStatusIn(BaseModel):
+    status: str = "ready"            # ready | parsing | error | off
+
+
+class DocMetadataIn(BaseModel):
+    metadata: dict = {}
+
+
+class ChunkUpdateIn(BaseModel):
+    name: Optional[str] = None
+    q: Optional[str] = None
+    a: Optional[str] = None
+    tags: Optional[list] = None
+
+
+class ChunkStatusIn(BaseModel):
+    status: str = "indexed"          # indexed | pending | error | off
+
+
+class VersionIn(BaseModel):
+    version: str = ""
+    remark: str = ""

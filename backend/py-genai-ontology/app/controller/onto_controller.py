@@ -5,7 +5,8 @@
 """
 from fastapi import APIRouter
 
-from app.dto.onto_dto import ClassIn, ImportIn, MapIn, OntoIn, RelIn, SpaceIn
+from app.dto.onto_dto import (ClassIn, ConstraintIn, ImportIn, MapIn, OntoIn, ReasonIn,
+                              RelIn, RuleIn, SpaceIn, VersionCommitIn)
 
 
 def create_routers(service) -> APIRouter:
@@ -155,5 +156,82 @@ def create_routers(service) -> APIRouter:
     @router.get("/api/onto/{oid}/view-graph")
     async def view_graph(oid: int, ds: int = 1):
         return {"code": 0, "data": service.view_graph(oid, ds)}
+
+    # ========== V2 本体工作台：推理控制台 ==========
+    @router.post("/api/onto/reason")
+    async def reason(body: ReasonIn):
+        return {"code": 0, "data": service.onto_reason(body)}
+
+    # ========== SHACL 依赖约束 ==========
+    @router.get("/api/onto/{oid}/constraints")
+    async def constraints_list(oid: int):
+        return {"code": 0, "data": service.constraint_list(oid)}
+
+    @router.post("/api/onto/{oid}/constraints")
+    async def constraints_add(oid: int, body: ConstraintIn):
+        return {"code": 0, "data": service.constraint_add(oid, body)}
+
+    @router.post("/api/onto/{oid}/constraints/validate")
+    async def constraints_validate(oid: int):
+        return {"code": 0, "data": service.constraint_validate(oid)}
+
+    # ========== SWRL 规则 ==========
+    @router.get("/api/onto/{oid}/rules")
+    async def rules_list(oid: int):
+        return {"code": 0, "data": service.rule_list(oid)}
+
+    @router.post("/api/onto/{oid}/rules")
+    async def rules_add(oid: int, body: RuleIn):
+        return {"code": 0, "data": service.rule_add(oid, body)}
+
+    @router.put("/api/onto/{oid}/rules/{rid}")
+    async def rules_update(oid: int, rid: int, body: RuleIn):
+        return {"code": 0, "data": service.rule_update(oid, rid, body)}
+
+    @router.delete("/api/onto/{oid}/rules/{rid}")
+    async def rules_delete(oid: int, rid: int):
+        return {"code": 0, "data": service.rule_delete(oid, rid)}
+
+    @router.post("/api/onto/{oid}/rules/{rid}/test")
+    async def rules_test(oid: int, rid: int):
+        return {"code": 0, "data": service.rule_test(oid, rid)}
+
+    @router.post("/api/onto/{oid}/rules/check")
+    async def rules_check(oid: int):
+        return {"code": 0, "data": service.rule_check(oid)}
+
+    # ========== 事件流 / 个体 / 时间 ==========
+    @router.get("/api/onto/{oid}/events")
+    async def events_list(oid: int, limit: int = 200):
+        return {"code": 0, "data": service.event_list(oid, limit)}
+
+    @router.get("/api/onto/{oid}/individuals")
+    async def individuals_list(oid: int):
+        return {"code": 0, "data": service.individual_list(oid)}
+
+    @router.post("/api/onto/{oid}/individuals/check")
+    async def individuals_check(oid: int):
+        return {"code": 0, "data": service.individual_check(oid)}
+
+    @router.get("/api/onto/{oid}/timeline")
+    async def timeline(oid: int):
+        return {"code": 0, "data": service.timeline(oid)}
+
+    # ========== 版本发布管道 ==========
+    @router.post("/api/onto/{oid}/versions/commit")
+    async def versions_commit(oid: int, body: VersionCommitIn):
+        return {"code": 0, "data": service.version_commit(oid, body)}
+
+    @router.post("/api/onto/{oid}/versions/{vid}/release")
+    async def versions_release(oid: int, vid: str):
+        return {"code": 0, "data": service.version_release(oid, vid)}
+
+    @router.post("/api/onto/{oid}/versions/{vid}/rollback")
+    async def versions_rollback(oid: int, vid: str):
+        return {"code": 0, "data": service.version_rollback(oid, vid)}
+
+    @router.get("/api/onto/{oid}/versions/{vid}/diff")
+    async def versions_diff(oid: int, vid: str):
+        return {"code": 0, "data": service.version_diff(oid, vid)}
 
     return router

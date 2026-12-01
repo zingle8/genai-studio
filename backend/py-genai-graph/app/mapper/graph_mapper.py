@@ -139,6 +139,42 @@ def one(sql, args=()):
     return pg_one(DSN, sql, args)
 
 
+# ===== V2 场景表：启动 ensure 建表，兼容存量库 =====
+_SCENE_SQL = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'sql', 'scene.sql'))
+
+
+def ensure_scene_table():
+    """幂等执行 sql/scene.sql；文件缺失时以内嵌 DDL 兜底"""
+    try:
+        with open(_SCENE_SQL, encoding='utf-8') as f:
+            script = f.read()
+    except OSError:
+        script = """
+        CREATE TABLE IF NOT EXISTS tb_gw_kg_scene(
+          id SERIAL PRIMARY KEY, graph_id INTEGER NOT NULL, name TEXT NOT NULL,
+          node_ids JSONB DEFAULT '[]'::jsonb, config JSONB DEFAULT '{}'::jsonb,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS idx_kg_scene_graph ON tb_gw_kg_scene(graph_id, id DESC);
+        """
+    execute_script(DSN, script)
+
+
+def json_load(value, default):
+    """兼容 JSONB 自动反序列化与 TEXT 列手工 JSON"""
+    if value is None or value == '':
+        return default
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(value)
+    except Exception:
+        return default
+
+
+def json_dump(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
 # ===== Neo4j（HTTP API，免驱动） =====
 def neo4j_exec(cfg, cypher, params=None):
     """执行 Cypher（经 7474 HTTP 事务端点）"""
@@ -233,4 +269,5 @@ def seed_demo():
 init_db()
 migrate_source_module()
 migrate_ensure_space()
+ensure_scene_table()
 seed_demo()

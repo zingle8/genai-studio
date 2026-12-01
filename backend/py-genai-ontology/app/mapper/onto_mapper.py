@@ -513,5 +513,14 @@ def save_version(oid, op, note=""):
     return no
 
 
+def init_v2_schema():
+    """启动 ensure：执行 sql/v2_modules.sql，幂等创建 V2 模块扩展表/字段（兼容存量库）"""
+    path = os.path.join(os.path.dirname(__file__), '..', '..', 'sql', 'v2_modules.sql')
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as f:
+            execute_script(DSN, f.read())
+
+
 init_db()
+init_v2_schema()
 migrate_ensure_space()

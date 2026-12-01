@@ -46,3 +46,30 @@ class ImportIn(BaseModel):
     ontologyId: int
     text: str
     format: str = "ttl"            # ttl / yaml
+
+
+# ===== V2 本体工作台：推理 / SHACL / SWRL / 版本管道 =====
+class ReasonIn(BaseModel):
+    onto_id: int
+    reasoner: str = "HermiT"
+
+
+class ConstraintIn(BaseModel):
+    name: str
+    ctype: str = "Cardinality"     # Cardinality / Dependency / Disjoint / Value Range
+    expr: str = ""
+    severity: str = "Violation"    # Violation / Warning
+    ok: bool = True
+
+
+class RuleIn(BaseModel):
+    rule_code: str = ""            # r1 / r2 ...，空则按序生成
+    name: str = ""                 # 自然语言描述
+    swrl: str = ""                 # SWRL 表达式（前因 → 后果）
+    priority: str = "P1"           # P0 / P1 / P2
+    enabled: bool = True
+    hits: int = 0
+
+
+class VersionCommitIn(BaseModel):
+    note: str = ""                 # 提交说明 / 变更摘要

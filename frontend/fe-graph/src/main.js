@@ -19,7 +19,9 @@ const router = createRouter({
   routes: [
     { path: '/', redirect: '/onto' },
     { path: '/onto', component: () => import('./views/Onto.vue') },
+    { path: '/onto-v2', component: () => import('./views/OntoV2.vue') },
     { path: '/graph', component: () => import('./views/Graph.vue') },
+    { path: '/graph-v2', component: () => import('./views/GraphV2.vue') },
     { path: '/:pathMatch(.*)*', component: () => import('./views/Placeholder.vue') }
   ]
 })

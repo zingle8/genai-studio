@@ -1,0 +1,1198 @@
+<template>
+  <div class="v2-shell">
+    <div class="v2-badge">新版</div>
+
+    <!-- ===== 顶栏：查询 / 视角 / 图谱-表格切换 / 导出 ===== -->
+    <header class="v2-top">
+      <div class="v2-brand">
+        <span class="v2-mark">G</span>
+        <div>
+          <div class="v2-brand-t">GraphScope · 知识图谱</div>
+          <div class="v2-brand-s">场景探索 / 图例 / 检查器 · 参考 Neo4j Bloom · NebulaGraph Studio</div>
+        </div>
+      </div>
+      <div class="v2-search">
+        <input v-model="queryText" class="v2-input" placeholder="搜索实体，或直接输入 MATCH (n) RETURN n LIMIT 10"
+               @keydown.enter="runQuery" />
+        <button class="v2-btn primary" :disabled="busy.query" @click="runQuery">{{ busy.query ? '查询中…' : '查询' }}</button>
+      </div>
+      <span class="v2-label">视角</span>
+      <select v-model="perspective" class="v2-select sm" @change="onPerspective">
+        <option>全部视角</option><option>服务与客户</option><option>状态与方案</option>
+      </select>
+      <div class="v2-spacer"></div>
+      <div class="v2-tabs">
+        <button :class="{ on: view === 'graph' }" @click="view = 'graph'">图谱</button>
+        <button :class="{ on: view === 'table' }" @click="view = 'table'">表格</button>
+      </div>
+      <button class="v2-btn" @click="openSceneSave">保存场景</button>
+      <button class="v2-btn" @click="exportScene">导出场景</button>
+    </header>
+
+    <!-- ===== 上下文栏：空间 / 图谱切换 + 新建 / 重命名 / 删除 ===== -->
+    <div class="v2-ctx">
+      <span class="v2-label">空间</span>
+      <select v-model.number="spaceId" class="v2-select" @change="onSpaceChange">
+        <option v-for="s in spaces" :key="s.id" :value="s.id">{{ s.name }}（{{ s.graphCount || 0 }}）</option>
+      </select>
+      <span class="v2-vline"></span>
+      <span class="v2-label">图谱名称</span>
+      <select v-model.number="graphId" class="v2-select" @change="onGraphChange">
+        <option v-for="g in spaceGraphs" :key="g.id" :value="g.id">{{ g.name }}</option>
+      </select>
+      <button class="v2-btn sm" @click="openGraphModal('new')">＋ 新建</button>
+      <button class="v2-btn sm" :disabled="!curGraph" @click="openGraphModal('rename')">重命名</button>
+      <button class="v2-btn sm danger" :disabled="!curGraph || curGraph.editable === false" @click="removeGraph">删除</button>
+      <div class="v2-spacer"></div>
+      <span class="v2-ctx-meta" v-if="curGraph">{{ backendLabel }} · {{ curGraph.version || 'v1' }} · {{ curGraph.nodeCount }} 节点</span>
+    </div>
+
+    <div v-if="error" class="v2-error">{{ error }}<button @click="error = ''">×</button></div>
+
+    <!-- ===== 三栏主体 ===== -->
+    <div class="v2-body">
+      <!-- 左栏 -->
+      <aside class="v2-left">
+        <div class="v2-panel-title">当前空间 · 图谱资产 <span class="v2-hint">{{ spaceGraphs.length }}</span></div>
+        <div class="v2-assets">
+          <div v-for="g in spaceGraphs" :key="g.id" class="v2-asset" :class="{ on: graphId === g.id }" @click="pickGraph(g)">
+            <span class="v2-db" :class="g.db_type === 'neo4j' ? 'neo' : ''">{{ g.db_type === 'neo4j' ? 'N4' : 'SQL' }}</span>
+            <div class="v2-asset-main">
+              <div class="v2-asset-t">{{ g.name }}</div>
+              <div class="v2-asset-s">{{ g.nodeCount }} 节点 · {{ g.version || 'v1' }} · {{ g.spaceName }}</div>
+            </div>
+            <span v-if="g.editable === false" class="v2-mini-tag">只读</span>
+          </div>
+          <div v-if="!spaceGraphs.length" class="v2-empty-sm">该空间暂无图谱，可点上方「新建」</div>
+        </div>
+
+        <div class="v2-panel-title">侧边栏抽屉</div>
+        <div class="v2-drawer-row">
+          <span class="v2-mini-tag">Perspective</span>
+          <div><b>业务视角</b><small>定义类别、颜色与 Caption</small></div>
+        </div>
+        <div class="v2-drawer-row" @click="scrollScenes">
+          <span class="v2-mini-tag">Saved</span>
+          <div><b>已保存场景</b><small>{{ scenes.length }} 个视图可复用</small></div>
+        </div>
+
+        <div class="v2-panel-title">已保存场景 <button class="v2-link" @click="openSceneSave">＋ 保存</button></div>
+        <div class="v2-scenes" ref="scenesRef">
+          <div v-for="s in scenes" :key="s.id" class="v2-scene" @click="loadScene(s)">
+            <span class="v2-scene-ico">S</span>
+            <span class="v2-scene-name">{{ s.name }}</span>
+            <span class="v2-hint">{{ s.nodeCount || 0 }}</span>
+            <button class="v2-x" title="删除场景" @click.stop="removeScene(s)">×</button>
+          </div>
+          <div v-if="!scenes.length" class="v2-empty-sm">暂无保存场景</div>
+        </div>
+
+        <div class="v2-panel-title">图例 Legend <span class="v2-hint">点击隐藏</span></div>
+        <div class="v2-legend">
+          <div v-for="t in legendTypes" :key="t.key" class="v2-legend-row" :class="{ off: hiddenTypes[t.key] }" @click="toggleType(t.key)">
+            <span class="v2-dot" :style="{ background: t.color }"></span>
+            <span class="v2-legend-name">{{ t.name }}</span>
+            <span class="v2-n">{{ t.count }}</span>
+          </div>
+          <div v-if="!legendTypes.length" class="v2-empty-sm">暂无类别数据</div>
+        </div>
+
+        <div class="v2-panel-title">关系类型</div>
+        <div class="v2-rel-wrap">
+          <span v-for="r in relationTypes" :key="r.name" class="v2-chip" @click="onRelClick(r)">{{ r.name }} <b>{{ r.count }}</b></span>
+          <span v-if="!relationTypes.length" class="v2-empty-sm">暂无关系</span>
+        </div>
+
+        <div class="v2-panel-title">布局</div>
+        <div class="v2-layouts">
+          <div v-for="l in layouts" :key="l.key" class="v2-layout" :class="{ on: layout === l.key }" @click="setLayout(l.key)">
+            <span class="v2-layout-ico">{{ l.icon }}</span>{{ l.name }}
+          </div>
+        </div>
+        <div class="v2-note"><b>ABox 实例层</b>：节点是真实实体，边是事实三元组。点击节点高亮邻居，Shift + 点击求最短路径。</div>
+      </aside>
+
+      <!-- 中栏 -->
+      <main class="v2-center">
+        <div class="v2-stage" ref="stageRef">
+          <template v-if="view === 'graph'">
+            <div class="v2-stage-toolbar">
+              <div class="v2-float">
+                <span class="v2-mini-tag accent">Scene</span>
+                <b>{{ sceneTitle }}</b>
+                <span class="v2-hint">{{ visibleNodes.length }} 节点 / {{ visibleEdges.length }} 边</span>
+              </div>
+              <div class="v2-spacer"></div>
+              <div class="v2-float gap">
+                <button class="v2-icon" title="缩小" @click="zoomOut">−</button>
+                <span class="v2-zoomval">{{ Math.round(zoom * 100) }}%</span>
+                <button class="v2-icon" title="放大" @click="zoomIn">＋</button>
+                <button class="v2-btn sm" @click="fitView">适应</button>
+                <button class="v2-btn sm" @click="relayout">重排</button>
+              </div>
+            </div>
+
+            <svg ref="svgRef" class="v2-map" :viewBox="`0 0 ${canvas.w} ${canvas.h}`"
+                 @mousedown="onStageDown" @mousemove="onStageMove" @mouseup="onStageUp" @mouseleave="onStageUp" @wheel.prevent="onWheel">
+              <defs>
+                <marker id="v2-arrow" markerWidth="7" markerHeight="7" refX="9" refY="3.5" orient="auto">
+                  <path d="M0 0L7 3.5L0 7z" fill="#b7c3d6" />
+                </marker>
+              </defs>
+              <g :transform="camTransform">
+                <g v-for="e in visibleEdges" :key="'e' + e.id" class="v2-edge-wrap" @click.stop="onEdgeClick(e)">
+                  <line class="v2-edge" :class="edgeClass(e)" :x1="px(e.source_id)" :y1="py(e.source_id)"
+                        :x2="px(e.target_id)" :y2="py(e.target_id)" marker-end="url(#v2-arrow)" />
+                  <text class="v2-elabel" :class="{ show: edgeHot(e) || edgeOnPath(e) }" :x="ex(e)" :y="ey(e) - 4" text-anchor="middle">{{ e.rel }}</text>
+                </g>
+                <g v-for="n in visibleNodes" :key="'n' + n.id" class="v2-node" :class="nodeClass(n)"
+                   :transform="`translate(${px(n.id)},${py(n.id)})`"
+                   @mousedown.stop="onNodeDown(n, $event)" @click.stop="onNodeClick(n, $event)">
+                  <circle :r="nodeRadius(n)" :fill="nodeColor(n)" :stroke="nodeStroke(n)" :stroke-width="nodeStrokeWidth(n)" />
+                  <text :y="nodeRadius(n) + 14" text-anchor="middle">{{ n.name }}</text>
+                </g>
+              </g>
+            </svg>
+
+            <div class="v2-minimap">
+              <div class="v2-mini-title">全图概览</div>
+              <svg viewBox="0 0 138 90">
+                <rect x="1" y="1" width="136" height="88" fill="#fbfcfe" stroke="#e3e9f1" />
+                <circle v-for="n in visibleNodes" :key="'m' + n.id" :cx="mpx(n)" :cy="mpy(n)" r="2.4" :fill="nodeColor(n)" />
+                <rect :x="miniVx" :y="miniVy" :width="miniVw" :height="miniVh" fill="none" stroke="#0d9488" stroke-width="1.4" rx="2" />
+              </svg>
+            </div>
+
+            <div class="v2-overlay-note"><b>场景交互</b>：点击节点查看详情并高亮邻居；拖动节点调整位置，拖背景平移；<b>Shift + 点击</b>另一个节点计算最短路径。</div>
+            <div v-if="loading" class="v2-loading"><span class="v2-spinner"></span> 正在加载图谱数据…</div>
+            <div v-if="!loading && !visibleNodes.length" class="v2-stage-empty">
+              <div class="v2-empty-mark">G</div>
+              <div>{{ curGraph ? '当前图谱暂无可展示节点' : '请选择或新建图谱' }}</div>
+              <small>可在左侧「图谱资产」切换，或通过上下文栏「新建」导入数据</small>
+            </div>
+          </template>
+
+          <div v-else class="v2-table-wrap">
+            <table class="v2-table">
+              <thead><tr><th>实体 ID</th><th>名称</th><th>类别</th><th>度数</th><th>来源</th><th>置信度</th></tr></thead>
+              <tbody>
+                <tr v-for="n in visibleNodes" :key="'t' + n.id" :class="{ on: selected === n.id }" @click="view = 'graph'; selected = n.id; pathInfo = null">
+                  <td class="mono">{{ n.id }}</td>
+                  <td><b>{{ n.name }}</b></td>
+                  <td><span class="v2-mini-tag" :style="{ color: nodeColor(n) }">{{ n.type }}</span></td>
+                  <td>{{ degreeOf(n.id) }}</td>
+                  <td>{{ n.source }}</td>
+                  <td>{{ Number(n.confidence).toFixed(2) }}</td>
+                </tr>
+                <tr v-if="!visibleNodes.length"><td colspan="6" class="v2-empty-sm">暂无数据</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+
+      <!-- 右栏 -->
+      <aside class="v2-right">
+        <div class="v2-panel-title">卡片列表 · Inspector <span class="v2-hint">选中实体</span></div>
+        <div class="v2-inspector">
+          <template v-if="selectedNode">
+            <div class="v2-insp-head">
+              <span class="v2-dot" :style="{ background: nodeColor(selectedNode) }"></span>
+              <b>{{ selectedNode.name }}</b>
+              <span class="v2-mini-tag">{{ selectedNode.type }}</span>
+            </div>
+            <div class="v2-kv">
+              <div v-for="row in inspectorRows" :key="row[0]"><span>{{ row[0] }}</span><span>{{ row[1] }}</span></div>
+            </div>
+            <div class="v2-sub-title">关系与邻居（{{ neighborRows.length }}）</div>
+            <div v-for="r in neighborRows" :key="r.key" class="v2-rel" @click="onNodeClickById(r.id, $event)">
+              <span class="v2-arrow">{{ r.dir }}</span>
+              <span class="v2-mini-tag gray">{{ r.rel }}</span>
+              <span class="v2-grow">{{ r.name }}</span>
+              <span class="v2-hint">›</span>
+            </div>
+            <div v-if="!neighborRows.length" class="v2-empty-sm">（无关联）</div>
+            <div class="v2-btn-row">
+              <button class="v2-btn sm" @click="expandNeighbors">展开邻居</button>
+              <button class="v2-btn sm" @click="hideSelected">隐藏该节点</button>
+            </div>
+            <div v-if="pathInfo" class="v2-notice">
+              <b>最短路径 · {{ pathInfo.hops }} 跳</b><br />
+              <template v-if="pathInfo.found">{{ pathNames }}</template>
+              <template v-else>两节点之间无可达路径</template>
+            </div>
+          </template>
+          <div v-else class="v2-empty-sm" style="padding:24px 0">点击图中的节点，查看属性、关系并执行操作</div>
+        </div>
+
+        <div class="v2-panel-title border">查询结果 <span class="v2-hint">{{ queryBackend }}</span></div>
+        <div class="v2-query-result">
+          <template v-if="queryResult">
+            <div class="v2-qmeta"><span class="v2-mini-tag green">执行成功</span><span class="v2-hint">{{ queryResult.count }} 行 · {{ queryResult.backend }}</span></div>
+            <div class="v2-qtable-wrap">
+              <table class="v2-qtable">
+                <thead><tr><th v-for="(c, i) in queryResult.columns" :key="i">{{ c }}</th></tr></thead>
+                <tbody>
+                  <tr v-for="(row, i) in queryResult.rows" :key="i">
+                    <td v-for="(cell, j) in row" :key="j">{{ formatCell(cell) }}</td>
+                  </tr>
+                  <tr v-if="!queryResult.rows.length"><td :colspan="Math.max(1, queryResult.columns.length)" class="v2-empty-sm">无匹配结果</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="v2-qnote">{{ queryResult.note }}</div>
+          </template>
+          <pre v-else class="v2-code">MATCH (n)-[r]->(m)
+RETURN n, r, m LIMIT 10
+
+// 顶部输入实体名或 Cypher，点击「查询」执行</pre>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ===== 状态栏 ===== -->
+    <footer class="v2-status">
+      <span>空间 <b>{{ spaceName }}</b></span>
+      <span>图谱 <b>{{ curGraph ? curGraph.name : '—' }}</b></span>
+      <span>节点 <b>{{ visibleNodes.length }}</b></span>
+      <span>关系 <b>{{ visibleEdges.length }}</b></span>
+      <span>类别 <b>{{ legendTypes.length }}</b></span>
+      <span v-if="stats">平均度 <b>{{ stats.avgDegree }}</b></span>
+      <span>布局 <b>{{ layoutName }}</b></span>
+      <div class="v2-spacer"></div>
+      <span class="v2-online"><i></i> {{ backendLabel }} · {{ lastLatency }} ms</span>
+    </footer>
+
+    <transition name="v2-fade"><div v-if="toastText" class="v2-toast">{{ toastText }}</div></transition>
+
+    <!-- 图谱新建 / 重命名弹窗 -->
+    <div v-if="graphModal" class="v2-mask" @click.self="graphModal = false">
+      <div class="v2-modal">
+        <div class="v2-modal-head">
+          <b>{{ graphMode === 'new' ? '新建图谱' : '重命名图谱' }}</b>
+          <button class="v2-x" @click="graphModal = false">×</button>
+        </div>
+        <div class="v2-modal-body">
+          <label>图谱名称</label>
+          <input v-model="graphForm.name" class="v2-input" placeholder="如：服务适配图谱" @keydown.enter="submitGraph" />
+          <template v-if="graphMode === 'new'">
+            <label>归属空间</label>
+            <select v-model.number="graphForm.space_id" class="v2-select">
+              <option v-for="s in spaces" :key="s.id" :value="s.id">{{ s.name }}</option>
+            </select>
+            <label>存储后端</label>
+            <select v-model="graphForm.db_type" class="v2-select">
+              <option value="postgresql">PostgreSQL（库内节点/关系表）</option>
+              <option value="neo4j">Neo4j（HTTP API 7474）</option>
+            </select>
+          </template>
+          <label>描述</label>
+          <input v-model="graphForm.description" class="v2-input" placeholder="可选" />
+        </div>
+        <div class="v2-modal-foot">
+          <button class="v2-btn" @click="graphModal = false">取消</button>
+          <button class="v2-btn primary" :disabled="saving" @click="submitGraph">{{ saving ? '保存中…' : '确定' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 场景保存弹窗 -->
+    <div v-if="sceneModal" class="v2-mask" @click.self="sceneModal = false">
+      <div class="v2-modal">
+        <div class="v2-modal-head"><b>保存场景</b><button class="v2-x" @click="sceneModal = false">×</button></div>
+        <div class="v2-modal-body">
+          <label>场景名称</label>
+          <input v-model="sceneName" class="v2-input" placeholder="如：服务适配子图" @keydown.enter="submitScene" />
+          <div class="v2-notice">将保存当前 {{ visibleNodes.length }} 个可见节点、布局方式与类别过滤配置，后续可一键加载复用。</div>
+        </div>
+        <div class="v2-modal-foot">
+          <button class="v2-btn" @click="sceneModal = false">取消</button>
+          <button class="v2-btn primary" :disabled="saving" @click="submitScene">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import {
+  graphSpaces, graphList, graphCreate, graphUpdate, graphDelete,
+  graphNodes, graphEdges, graphEntities, graphScenes, graphSceneCreate, graphSceneDelete,
+  graphShortestPath, graphNeighbors, graphQuery, graphStats, graphExport,
+} from '../api'
+
+const PALETTE = ['#0d9488', '#e08a0c', '#2563eb', '#dc4a63', '#7c3aed', '#64748b', '#0891b2', '#be123c']
+const layouts = [
+  { key: 'force', name: '力导向布局', icon: '◉' },
+  { key: 'hierarchy', name: '层次布局', icon: '▤' },
+  { key: 'circular', name: '圆形布局', icon: '◎' },
+  { key: 'grid', name: '坐标 / 网格', icon: '▦' },
+]
+
+// ===== 基础状态 =====
+const spaces = ref([])
+const graphs = ref([])
+const spaceId = ref(0)
+const graphId = ref(0)
+const nodes = ref([])
+const edges = ref([])
+const entities = ref([])
+const scenes = ref([])
+const stats = ref(null)
+const loading = ref(false)
+const saving = ref(false)
+const error = ref('')
+const toastText = ref('')
+let toastTimer = null
+
+const view = ref('graph')
+const layout = ref('force')
+const perspective = ref('全部视角')
+const queryText = ref('')
+const queryResult = ref(null)
+const queryBackend = ref('Cypher / nGQL')
+const lastLatency = ref(0)
+const busy = reactive({ query: false })
+
+const selected = ref(null)
+const pathInfo = ref(null)
+const hiddenTypes = reactive({})
+const hiddenNodes = reactive({})
+const zoom = ref(1)
+const pan = reactive({ x: 0, y: 0 })
+const positions = ref({})
+const layoutKey = ref(0)
+const canvas = reactive({ w: 900, h: 560 })
+const stageRef = ref(null)
+const svgRef = ref(null)
+const scenesRef = ref(null)
+
+const graphModal = ref(false)
+const graphMode = ref('new')
+const graphForm = reactive({ name: '', space_id: 0, db_type: 'postgresql', description: '' })
+const sceneModal = ref(false)
+const sceneName = ref('')
+
+// ===== 派生数据 =====
+const spaceGraphs = computed(() => graphs.value.filter(g => Number(g.space_id) === Number(spaceId.value)))
+const curGraph = computed(() => spaceGraphs.value.find(g => Number(g.id) === Number(graphId.value)) || null)
+const spaceName = computed(() => (spaces.value.find(s => Number(s.id) === Number(spaceId.value)) || {}).name || '—')
+const backendLabel = computed(() => curGraph.value && curGraph.value.db_type === 'neo4j' ? 'Neo4j' : 'PostgreSQL')
+const entityName = computed(() => {
+  const m = {}
+  entities.value.forEach(e => { m[String(e.id)] = e.name })
+  return m
+})
+
+function typeColor(key) {
+  const s = String(key || '')
+  let h = 0
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0
+  return PALETTE[h % PALETTE.length]
+}
+
+const allNodes = computed(() => nodes.value.map(n => {
+  let p = {}
+  try { p = typeof n.props === 'string' ? JSON.parse(n.props || '{}') : (n.props || {}) } catch { p = {} }
+  return {
+    ...n,
+    id: String(n.id),
+    type: entityName.value[String(n.entity_id)] || n.type || '未分类',
+    propsObj: p,
+    source: p.source || p.src || p.origin || '图谱数据',
+    confidence: Number(p.confidence ?? p.conf ?? 1),
+  }
+}))
+const allEdges = computed(() => edges.value.map(e => ({
+  ...e,
+  id: String(e.id),
+  source_id: String(e.source_id),
+  target_id: String(e.target_id),
+  rel: e.rel_type || e.rel || '关联',
+})))
+const nodeById = computed(() => {
+  const m = {}
+  allNodes.value.forEach(n => { m[n.id] = n })
+  return m
+})
+const visibleNodes = computed(() => allNodes.value.filter(n => !hiddenTypes[n.type] && !hiddenNodes[n.id]))
+const visibleIds = computed(() => new Set(visibleNodes.value.map(n => n.id)))
+const visibleEdges = computed(() => allEdges.value.filter(e => visibleIds.value.has(e.source_id) && visibleIds.value.has(e.target_id)))
+const degreeOf = (id) => visibleEdges.value.filter(e => e.source_id === id || e.target_id === id).length
+const degMap = computed(() => {
+  const d = {}
+  visibleEdges.value.forEach(e => {
+    d[e.source_id] = (d[e.source_id] || 0) + 1
+    d[e.target_id] = (d[e.target_id] || 0) + 1
+  })
+  return d
+})
+const legendTypes = computed(() => {
+  const m = {}
+  allNodes.value.forEach(n => { m[n.type] = (m[n.type] || 0) + 1 })
+  return Object.keys(m).map(k => ({ key: k, name: k, count: m[k], color: typeColor(k) }))
+})
+const relationTypes = computed(() => {
+  const m = {}
+  allEdges.value.forEach(e => { m[e.rel] = (m[e.rel] || 0) + 1 })
+  return Object.keys(m).map(k => ({ name: k, count: m[k] })).sort((a, b) => b.count - a.count)
+})
+const selectedNode = computed(() => selected.value ? (nodeById.value[selected.value] || null) : null)
+const neighborRows = computed(() => {
+  if (!selected.value) return []
+  const out = [], seen = new Set()
+  visibleEdges.value.forEach(e => {
+    if (e.source_id === selected.value && !seen.has(e.target_id)) {
+      seen.add(e.target_id)
+      out.push({ key: 'o' + e.id, id: e.target_id, dir: '→', rel: e.rel, name: (nodeById.value[e.target_id] || {}).name || e.target_id })
+    } else if (e.target_id === selected.value && !seen.has(e.source_id)) {
+      seen.add(e.source_id)
+      out.push({ key: 'i' + e.id, id: e.source_id, dir: '←', rel: e.rel, name: (nodeById.value[e.source_id] || {}).name || e.source_id })
+    }
+  })
+  return out
+})
+const neighborIds = computed(() => new Set(neighborRows.value.map(r => r.id)))
+const inspectorRows = computed(() => {
+  const n = selectedNode.value
+  if (!n) return []
+  const rows = [
+    ['实体 ID', n.id], ['类别 Label', n.type], ['名称 / Caption', n.name],
+    ['数据来源', n.source], ['抽取置信度', Number(n.confidence).toFixed(2)],
+    ['关系数（度）', String(degMap.value[n.id] || 0)], ['更新时间', n.created_at || '—'],
+  ]
+  Object.keys(n.propsObj || {}).forEach(k => {
+    if (!rows.some(r => r[0] === k)) rows.push([k, String(n.propsObj[k])])
+  })
+  return rows
+})
+const pathNodeSet = computed(() => new Set(pathInfo.value && pathInfo.value.path || []))
+const pathEdgeSet = computed(() => {
+  const s = new Set(), p = (pathInfo.value && pathInfo.value.path) || []
+  for (let i = 0; i < p.length - 1; i++) s.add([p[i], p[i + 1]].sort().join('|'))
+  return s
+})
+const pathNames = computed(() => ((pathInfo.value && pathInfo.value.nodes) || [])
+  .map(n => n.name || (nodeById.value[String(n.id)] || {}).name || n.id).join(' → '))
+const layoutName = computed(() => (layouts.find(l => l.key === layout.value) || {}).name || '力导向')
+const sceneTitle = computed(() => pathInfo.value && pathInfo.value.found ? '最短路径子图' : (curGraph.value ? curGraph.value.name : '当前图谱'))
+
+// ===== 画布与布局 =====
+function seeded(i) { const x = Math.sin(i * 12.9898 + 3.17) * 43758.5453; return x - Math.floor(x) }
+function computeLayout() {
+  const w = canvas.w, h = canvas.h
+  const ns = visibleNodes.value, es = visibleEdges.value
+  const pos = {}
+  ns.forEach((n, k) => {
+    const ang = k / Math.max(1, ns.length) * Math.PI * 2
+    pos[n.id] = {
+      x: w / 2 + Math.cos(ang) * (w * .28) + (seeded(k) - .5) * 60,
+      y: h / 2 + Math.sin(ang) * (h * .30) + (seeded(k + 40) - .5) * 60,
+      vx: 0, vy: 0,
+    }
+  })
+  if (layout.value === 'circular') {
+    const R = Math.min(w, h) * .38
+    ns.forEach((n, k) => {
+      const ang = k / Math.max(1, ns.length) * Math.PI * 2
+      pos[n.id] = { x: w / 2 + Math.cos(ang) * R, y: h / 2 + Math.sin(ang) * R }
+    })
+    positions.value = pos
+    return
+  }
+  if (layout.value === 'hierarchy' || layout.value === 'grid') {
+    const groups = {}
+    ns.forEach(n => { (groups[n.type] = groups[n.type] || []).push(n) })
+    const keys = Object.keys(groups)
+    if (layout.value === 'grid') {
+      const cols = 5
+      ns.forEach((n, k) => {
+        pos[n.id] = {
+          x: 90 + (k % cols) * ((w - 180) / Math.max(1, cols - 1)),
+          y: 80 + Math.floor(k / cols) * ((h - 160) / Math.max(1, Math.ceil(ns.length / cols) - 1)),
+        }
+      })
+    } else {
+      keys.forEach((key, ci) => {
+        groups[key].forEach((n, ri) => {
+          pos[n.id] = {
+            x: 90 + ci * ((w - 180) / Math.max(1, keys.length - 1)),
+            y: 80 + (ri + .5) * ((h - 160) / Math.max(1, groups[key].length)),
+          }
+        })
+      })
+    }
+    positions.value = pos
+    return
+  }
+  // 力导向：斥力 + 弹簧 + 向心引力 + 阻尼
+  const iters = 260, L = 118
+  for (let t = 0; t < iters; t++) {
+    for (let i = 0; i < ns.length; i++) {
+      const a = pos[ns[i].id]
+      for (let j = i + 1; j < ns.length; j++) {
+        const b = pos[ns[j].id]
+        const dx = a.x - b.x, dy = a.y - b.y
+        const d = Math.max(12, Math.sqrt(dx * dx + dy * dy)), f = 9000 / (d * d)
+        a.vx += dx / d * f; a.vy += dy / d * f
+        b.vx -= dx / d * f; b.vy -= dy / d * f
+      }
+    }
+    es.forEach(e => {
+      const a = pos[e.source_id], b = pos[e.target_id]
+      if (!a || !b) return
+      const dx = b.x - a.x, dy = b.y - a.y
+      const d = Math.max(1, Math.sqrt(dx * dx + dy * dy)), f = (d - L) * .012
+      a.vx += dx / d * f; a.vy += dy / d * f
+      b.vx -= dx / d * f; b.vy -= dy / d * f
+    })
+    ns.forEach(n => {
+      const p = pos[n.id]
+      p.vx += (w / 2 - p.x) * .0035; p.vy += (h / 2 - p.y) * .0035
+      p.vx *= .80; p.vy *= .80
+      p.x = Math.max(60, Math.min(w - 60, p.x + Math.max(-9, Math.min(9, p.vx))))
+      p.y = Math.max(50, Math.min(h - 50, p.y + Math.max(-9, Math.min(9, p.vy))))
+    })
+  }
+  positions.value = pos
+}
+watch([layout, visibleNodes, visibleEdges, () => canvas.w, () => canvas.h, layoutKey],
+  () => { if (view.value === 'graph') nextTick(computeLayout) }, { immediate: true })
+
+function measure() {
+  const el = stageRef.value
+  if (!el) return
+  const w = el.clientWidth || 900, h = el.clientHeight || 560
+  if (w > 120 && h > 120 && (w !== canvas.w || h !== canvas.h)) { canvas.w = w; canvas.h = h }
+}
+
+const px = (id) => { const p = positions.value[id]; return p ? p.x : 0 }
+const py = (id) => { const p = positions.value[id]; return p ? p.y : 0 }
+const ex = (e) => (px(e.source_id) + px(e.target_id)) / 2
+const ey = (e) => (py(e.source_id) + py(e.target_id)) / 2
+const camTransform = computed(() => `translate(${pan.x},${pan.y}) scale(${zoom.value})`)
+const mpx = (n) => Math.max(2, Math.min(136, px(n.id) / canvas.w * 138))
+const mpy = (n) => Math.max(2, Math.min(88, py(n.id) / canvas.h * 90))
+const miniVx = computed(() => Math.max(2, 138 * (1 - zoom.value) / 2))
+const miniVy = computed(() => Math.max(2, 90 * (1 - zoom.value) / 2))
+const miniVw = computed(() => Math.max(20, 136 * zoom.value))
+const miniVh = computed(() => Math.max(14, 86 * zoom.value))
+
+function nodeClass(n) {
+  return {
+    sel: selected.value === n.id,
+    dim: !!selected.value && selected.value !== n.id && !neighborIds.value.has(n.id) && !pathNodeSet.value.has(n.id),
+    path: pathNodeSet.value.has(n.id),
+  }
+}
+function edgeHot(e) { return e.source_id === selected.value || e.target_id === selected.value }
+function edgeOnPath(e) { return pathEdgeSet.value.has([e.source_id, e.target_id].sort().join('|')) }
+function edgeClass(e) {
+  const hot = edgeHot(e), onPath = edgeOnPath(e)
+  return { hot, path: onPath, dim: !!selected.value && !hot && !onPath }
+}
+function nodeRadius(n) { return 13 + Math.min(degMap.value[n.id] || 0, 8) * 1.5 }
+function nodeColor(n) { return typeColor(n.type) }
+function nodeStroke(n) { return selected.value === n.id ? '#16223a' : (pathNodeSet.value.has(n.id) ? '#e0671b' : '#fff') }
+function nodeStrokeWidth(n) { return (selected.value === n.id || pathNodeSet.value.has(n.id)) ? 3 : 2 }
+
+// ===== 交互 =====
+function toast(msg) {
+  toastText.value = msg
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { toastText.value = '' }, 2800)
+}
+function onNodeClick(n, ev) {
+  if (ev && ev.shiftKey && selected.value && selected.value !== n.id) { findPath(selected.value, n.id); return }
+  selected.value = n.id
+  pathInfo.value = null
+}
+function onNodeClickById(id, ev) {
+  const n = nodeById.value[id]
+  if (n) onNodeClick(n, ev)
+}
+function onEdgeClick(e) {
+  const a = (nodeById.value[e.source_id] || {}).name || e.source_id
+  const b = (nodeById.value[e.target_id] || {}).name || e.target_id
+  toast(`关系 ${e.rel}：${a} → ${b}`)
+}
+async function findPath(a, b) {
+  if (!graphId.value) return
+  try {
+    const r = await graphShortestPath(graphId.value, a, b)
+    if (r.code !== 0) throw new Error(r.detail || '查询失败')
+    pathInfo.value = r.data
+    toast(r.data.found ? `最短路径：${r.data.hops} 跳 · ${pathNames.value}` : '两节点之间无可达路径')
+  } catch (e) { toast('最短路径查询失败：' + e.message) }
+}
+function toggleType(k) {
+  hiddenTypes[k] = !hiddenTypes[k]
+  if (selectedNode.value && hiddenTypes[selectedNode.value.type]) { selected.value = null; pathInfo.value = null }
+}
+function onRelClick(r) { toast(`关系类型「${r.name}」共 ${r.count} 条`) }
+function onPerspective() {
+  Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
+  const keys = legendTypes.value.map(t => t.key)
+  if (perspective.value === '服务与客户') keys.slice(2).forEach(k => { hiddenTypes[k] = true })
+  if (perspective.value === '状态与方案') keys.filter((k, i) => i > 1 && i < 4).forEach(k => { hiddenTypes[k] = true })
+  toast('切换视角：' + perspective.value)
+  if (selectedNode.value && hiddenTypes[selectedNode.value.type]) { selected.value = null; pathInfo.value = null }
+}
+function setLayout(k) { layout.value = k; layoutKey.value++; toast('布局切换：' + (layouts.find(l => l.key === k) || {}).name) }
+function relayout() { layoutKey.value++; toast('已按' + layoutName.value + '重新布局') }
+function zoomIn() { zoom.value = Math.min(1.8, +(zoom.value + .15).toFixed(2)) }
+function zoomOut() { zoom.value = Math.max(.6, +(zoom.value - .15).toFixed(2)) }
+function fitView() { zoom.value = 1; pan.x = 0; pan.y = 0 }
+function onWheel(ev) { zoom.value = Math.max(.5, Math.min(2, +(zoom.value + (ev.deltaY > 0 ? -.08 : .08)).toFixed(2))) }
+
+let dragMode = null, dragId = null, dragStart = null, dragPan = null
+function onStageDown(ev) {
+  dragMode = 'pan'; dragStart = { x: ev.clientX, y: ev.clientY }; dragPan = { x: pan.x, y: pan.y }
+}
+function onNodeDown(n, ev) {
+  dragMode = 'node'; dragId = n.id; dragStart = { x: ev.clientX, y: ev.clientY }
+}
+function onStageMove(ev) {
+  if (!dragMode || !dragStart || !svgRef.value) return
+  const rect = svgRef.value.getBoundingClientRect()
+  const sx = (ev.clientX - rect.left) / Math.max(1, rect.width) * canvas.w
+  const sy = (ev.clientY - rect.top) / Math.max(1, rect.height) * canvas.h
+  const dx = ev.clientX - dragStart.x, dy = ev.clientY - dragStart.y
+  if (dragMode === 'pan') {
+    pan.x = dragPan.x + dx * canvas.w / Math.max(1, rect.width)
+    pan.y = dragPan.y + dy * canvas.h / Math.max(1, rect.height)
+  } else if (dragMode === 'node' && positions.value[dragId]) {
+    const p = positions.value[dragId]
+    p.x = (sx - pan.x) / zoom.value
+    p.y = (sy - pan.y) / zoom.value
+  }
+}
+function onStageUp() { dragMode = null; dragId = null; dragStart = null; dragPan = null }
+
+async function expandNeighbors() {
+  if (!graphId.value || !selected.value) { toast('请先选中一个节点'); return }
+  try {
+    const r = await graphNeighbors(graphId.value, selected.value, 1)
+    if (r.code !== 0) throw new Error(r.detail || '展开失败')
+    const d = r.data || {}
+    const map = {}; allNodes.value.forEach(n => { map[n.id] = n })
+    let add = 0
+    ;(d.nodes || []).forEach(n => {
+      const id = String(n.id)
+      if (!map[id]) { nodes.value.push({ ...n, id }); add++ }
+    })
+    const emap = {}; allEdges.value.forEach(e => { emap[e.id] = e })
+    ;(d.edges || []).forEach(e => {
+      const id = String(e.id)
+      if (!emap[id]) edges.value.push({ ...e, id })
+    })
+    toast(add ? `已展开邻居：新增 ${add} 个节点` : '邻居均已在当前场景中')
+  } catch (e) { toast('展开邻居失败：' + e.message) }
+}
+function hideSelected() {
+  const n = selectedNode.value
+  if (!n) return
+  hiddenNodes[n.id] = true
+  toast(`已隐藏节点：${n.name}`)
+  selected.value = null; pathInfo.value = null
+}
+function scrollScenes() { if (scenesRef.value) scenesRef.value.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) }
+
+// ===== 查询 =====
+async function runQuery() {
+  const q = queryText.value.trim()
+  if (!q) { toast('请输入实体名或 Cypher 语句'); return }
+  if (!graphId.value) { toast('请先选择图谱'); return }
+  busy.query = true; error.value = ''
+  const t0 = performance.now()
+  try {
+    const r = await graphQuery(graphId.value, q)
+    if (r.code !== 0) throw new Error(r.detail || '查询失败')
+    queryResult.value = r.data
+    lastLatency.value = Math.round(performance.now() - t0)
+    queryBackend.value = r.data && r.data.backend === 'neo4j' ? 'Cypher · Neo4j' : '轻量 MATCH · PG'
+    const rows = (r.data && r.data.rows) || []
+    if (rows.length) {
+      const first = String(rows[0][0] || '')
+      if (nodeById.value[first]) { selected.value = first; pathInfo.value = null }
+      toast(`查询完成：${r.data.count} 行`)
+    } else toast('查询完成，无匹配结果')
+  } catch (e) { error.value = '查询失败：' + e.message; queryResult.value = null }
+  finally { busy.query = false }
+}
+function formatCell(v) {
+  if (v === null || v === undefined) return '—'
+  if (typeof v === 'object') return JSON.stringify(v)
+  return String(v)
+}
+
+// ===== 数据加载 =====
+async function loadBase() {
+  loading.value = true; error.value = ''
+  try {
+    const [rs, rg] = await Promise.all([graphSpaces(), graphList()])
+    if (rs.code === 0) spaces.value = rs.data || []
+    else throw new Error(rs.detail || '空间加载失败')
+    if (rg.code === 0) graphs.value = rg.data || []
+    else throw new Error(rg.detail || '图谱加载失败')
+    if (!spaces.value.length) { error.value = '暂无图谱空间，请先在旧版「图谱」页创建空间'; return }
+    if (!spaceId.value || !spaces.value.some(s => s.id === spaceId.value)) spaceId.value = spaces.value[0].id
+    const list = spaceGraphs.value
+    if (!graphId.value || !list.some(g => g.id === graphId.value)) graphId.value = list.length ? list[0].id : 0
+    if (graphId.value) await loadGraph()
+  } catch (e) { error.value = '加载失败：' + e.message }
+  finally { loading.value = false }
+}
+async function loadGraph() {
+  if (!graphId.value) return
+  loading.value = true; error.value = ''
+  const t0 = performance.now()
+  try {
+    const [rn, re1, rst, rsc] = await Promise.all([
+      graphNodes(graphId.value), graphEdges(graphId.value), graphStats(graphId.value), graphScenes(graphId.value),
+    ])
+    if (rn.code !== 0) throw new Error(rn.detail || '节点加载失败')
+    if (re1.code !== 0) throw new Error(re1.detail || '关系加载失败')
+    nodes.value = (rn.data && rn.data.nodes) || []
+    edges.value = re1.data || []
+    entities.value = (rn.data && rn.data.entities) || []
+    stats.value = rst.code === 0 ? rst.data : null
+    scenes.value = rsc.code === 0 ? (rsc.data || []) : []
+    lastLatency.value = Math.round(performance.now() - t0)
+    selected.value = null; pathInfo.value = null; queryResult.value = null
+    Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
+    Object.keys(hiddenNodes).forEach(k => delete hiddenNodes[k])
+    zoom.value = 1; pan.x = 0; pan.y = 0
+    const first = allNodes.value[0]
+    if (first) selected.value = first.id
+    await nextTick(); measure(); layoutKey.value++
+  } catch (e) { error.value = '加载图谱失败：' + e.message }
+  finally { loading.value = false }
+}
+async function onSpaceChange() {
+  const list = spaceGraphs.value
+  graphId.value = list.length ? list[0].id : 0
+  await loadGraph()
+}
+function onGraphChange() { loadGraph() }
+function pickGraph(g) {
+  if (Number(g.id) === Number(graphId.value)) return
+  spaceId.value = Number(g.space_id); graphId.value = Number(g.id)
+  loadGraph()
+}
+
+// ===== 图谱 CRUD =====
+function openGraphModal(mode) {
+  graphMode.value = mode
+  graphForm.name = mode === 'rename' ? (curGraph.value ? curGraph.value.name : '') : ''
+  graphForm.space_id = Number(mode === 'rename' && curGraph.value ? curGraph.value.space_id : spaceId.value)
+  graphForm.db_type = mode === 'rename' && curGraph.value ? curGraph.value.db_type : 'postgresql'
+  graphForm.description = mode === 'rename' && curGraph.value ? (curGraph.value.description || '') : ''
+  graphModal.value = true
+}
+async function submitGraph() {
+  if (!graphForm.name.trim()) { toast('请输入图谱名称'); return }
+  saving.value = true
+  try {
+    const body = {
+      name: graphForm.name.trim(), space_id: graphForm.space_id,
+      db_type: graphForm.db_type, description: graphForm.description,
+    }
+    const r = graphMode.value === 'new'
+      ? await graphCreate(body)
+      : await graphUpdate(graphId.value, body)
+    if (r.code !== 0) throw new Error(r.detail || '保存失败')
+    graphModal.value = false
+    toast(graphMode.value === 'new' ? '图谱已创建' : '图谱已更新')
+    const rs = await graphList()
+    if (rs.code === 0) graphs.value = rs.data || []
+    if (graphMode.value === 'new') { spaceId.value = graphForm.space_id; graphId.value = r.data && r.data.id }
+    await loadGraph()
+  } catch (e) { error.value = '操作失败：' + e.message }
+  finally { saving.value = false }
+}
+async function removeGraph() {
+  if (!curGraph.value) return
+  if (!window.confirm(`确定删除图谱「${curGraph.value.name}」？该操作不可恢复。`)) return
+  try {
+    const r = await graphDelete(graphId.value)
+    if (r.code !== 0) throw new Error(r.detail || '删除失败')
+    toast('图谱已删除')
+    const rs = await graphList()
+    if (rs.code === 0) graphs.value = rs.data || []
+    graphId.value = spaceGraphs.value.length ? spaceGraphs.value[0].id : 0
+    await loadGraph()
+  } catch (e) { error.value = '删除失败：' + e.message }
+}
+
+// ===== 场景 =====
+function openSceneSave() {
+  if (!graphId.value) { toast('请先选择图谱'); return }
+  sceneName.value = (curGraph.value ? curGraph.value.name : '图谱') + ' 场景'
+  sceneModal.value = true
+}
+async function submitScene() {
+  if (!sceneName.value.trim()) { toast('请输入场景名称'); return }
+  saving.value = true
+  try {
+    const cfg = {
+      layout: layout.value,
+      hidden: Object.assign({}, hiddenTypes),
+      hiddenNodes: Object.assign({}, hiddenNodes),
+      zoom: zoom.value,
+      pan: { x: pan.x, y: pan.y },
+      perspective: perspective.value,
+    }
+    const r = await graphSceneCreate(graphId.value, {
+      name: sceneName.value.trim(), node_ids: visibleNodes.value.map(n => n.id), config: cfg,
+    })
+    if (r.code !== 0) throw new Error(r.detail || '保存失败')
+    sceneModal.value = false; toast('场景已保存')
+    const rs = await graphScenes(graphId.value)
+    if (rs.code === 0) scenes.value = rs.data || []
+  } catch (e) { error.value = '保存场景失败：' + e.message }
+  finally { saving.value = false }
+}
+async function removeScene(s) {
+  if (!window.confirm(`删除场景「${s.name}」？`)) return
+  try {
+    const r = await graphSceneDelete(graphId.value, s.id)
+    if (r.code !== 0) throw new Error(r.detail || '删除失败')
+    scenes.value = scenes.value.filter(x => x.id !== s.id)
+    toast('场景已删除')
+  } catch (e) { toast('删除失败：' + e.message) }
+}
+function loadScene(s) {
+  const ids = new Set((s.node_ids || []).map(String))
+  Object.keys(hiddenNodes).forEach(k => delete hiddenNodes[k])
+  if (ids.size) allNodes.value.forEach(n => { if (!ids.has(n.id)) hiddenNodes[n.id] = true })
+  const cfg = s.config || {}
+  layout.value = cfg.layout || 'force'
+  zoom.value = cfg.zoom || 1
+  pan.x = (cfg.pan && cfg.pan.x) || 0
+  pan.y = (cfg.pan && cfg.pan.y) || 0
+  Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
+  Object.assign(hiddenTypes, cfg.hidden || {})
+  if (cfg.perspective) perspective.value = cfg.perspective
+  selected.value = null; pathInfo.value = null
+  if (visibleNodes.value.length) selected.value = visibleNodes.value[0].id
+  layoutKey.value++
+  toast(`已加载场景「${s.name}」：${s.nodeCount || ids.size} 节点`)
+}
+
+// ===== 导出 =====
+async function exportScene() {
+  if (!graphId.value) { toast('请先选择图谱'); return }
+  try {
+    const r = await graphExport(graphId.value, visibleNodes.value.map(n => n.id))
+    if (r.code !== 0) throw new Error(r.detail || '导出失败')
+    const d = r.data || {}
+    const payload = {
+      graph: d.graph, exportedAt: new Date().toISOString(),
+      nodes: d.nodes || [], edges: d.edges || [],
+      nodeCsv: d.nodeCsv || '', edgeCsv: d.edgeCsv || '',
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `${(d.graph && d.graph.name) || 'graph'}-scene-${Date.now()}.json`
+    document.body.appendChild(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+    toast(`已导出：${d.nodeCount || 0} 节点 / ${d.edgeCount || 0} 边（JSON + CSV）`)
+  } catch (e) { error.value = '导出失败：' + e.message }
+}
+
+let ro = null
+onMounted(async () => {
+  await loadBase()
+  await nextTick(); measure()
+  if (typeof ResizeObserver !== 'undefined' && stageRef.value) {
+    ro = new ResizeObserver(() => measure())
+    ro.observe(stageRef.value)
+  }
+})
+onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
+</script>
+
+<style scoped>
+.v2-shell {
+  --kg: #0d9488;
+  --kg-dark: #0f766e;
+  --kg-soft: #e2f6f2;
+  --line: #e3e9f1;
+  --line2: #edf1f6;
+  --faint: #97a4b8;
+  --ink: #26334a;
+  --shadow: 0 4px 16px rgba(15, 23, 42, .08);
+  position: relative;
+  height: calc(100vh - 120px);
+  min-height: 620px;
+  display: flex;
+  flex-direction: column;
+  background: #f6f8fb;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.v2-badge {
+  position: absolute; top: 8px; right: 10px; z-index: 30;
+  background: var(--kg); color: #fff; font-size: 10px; font-weight: 600;
+  padding: 2px 8px; border-radius: 9px; letter-spacing: .5px;
+}
+.v2-spacer { flex: 1 }
+.v2-hint { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums }
+.v2-label { font-size: 11.5px; color: var(--faint); white-space: nowrap }
+.v2-vline { width: 1px; height: 16px; background: var(--line); margin: 0 4px }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px }
+
+/* 顶栏 */
+.v2-top {
+  display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+  height: 60px; padding: 0 14px; background: #fff; border-bottom: 1px solid var(--line);
+}
+.v2-brand { display: flex; align-items: center; gap: 9px; min-width: 0; margin-right: 6px }
+.v2-mark {
+  width: 30px; height: 30px; border-radius: 8px; background: var(--kg); color: #fff;
+  display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 17px;
+}
+.v2-brand-t { font-size: 13.5px; font-weight: 700; white-space: nowrap }
+.v2-brand-s { font-size: 10px; color: var(--faint); white-space: nowrap; margin-top: 1px }
+.v2-search { display: flex; align-items: center; gap: 6px; flex: 1; max-width: 420px; min-width: 220px }
+.v2-input {
+  width: 100%; height: 32px; border: 1px solid var(--line); border-radius: 6px;
+  padding: 0 10px; font-size: 12.5px; outline: none; background: #fff; color: var(--ink);
+}
+.v2-input:focus { border-color: var(--kg); box-shadow: 0 0 0 3px var(--kg-soft) }
+.v2-btn {
+  height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--line);
+  background: #fff; color: var(--ink); font-size: 12.5px; font-weight: 500; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; transition: .14s;
+}
+.v2-btn:hover { background: #f7fafe; border-color: #cbd5e1 }
+.v2-btn.primary { background: var(--kg); border-color: var(--kg); color: #fff }
+.v2-btn.primary:hover { background: var(--kg-dark) }
+.v2-btn.danger { color: #dc4a63 }
+.v2-btn.danger:hover { background: #fdecee; border-color: #f6b8c2 }
+.v2-btn.sm { height: 26px; padding: 0 9px; font-size: 11.5px }
+.v2-btn:disabled { opacity: .45; cursor: not-allowed }
+.v2-select {
+  height: 32px; border: 1px solid var(--line); border-radius: 6px; background: #fff;
+  color: var(--ink); font-size: 12.5px; padding: 0 8px; outline: none; max-width: 210px;
+}
+.v2-select.sm { width: 132px; height: 30px; font-size: 12px }
+.v2-select:focus { border-color: var(--kg) }
+.v2-tabs { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex-shrink: 0 }
+.v2-tabs button { height: 30px; padding: 0 14px; font-size: 12.5px; color: var(--text-secondary, #6b7280); background: #fff }
+.v2-tabs button.on { background: var(--kg); color: #fff; font-weight: 600 }
+
+/* 上下文栏 */
+.v2-ctx {
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  height: 46px; padding: 0 14px; background: #fbfcfe; border-bottom: 1px solid var(--line);
+}
+.v2-ctx-meta { font-size: 11px; color: var(--faint) }
+.v2-error {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 14px; background: #fdecee; color: #b91c1c; font-size: 12px; flex-shrink: 0;
+}
+.v2-error button { font-size: 16px; color: #b91c1c; line-height: 1 }
+
+/* 三栏 */
+.v2-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 244px minmax(0, 1fr) 286px }
+.v2-left, .v2-right {
+  background: #fff; overflow-y: auto; overflow-x: hidden; min-height: 0;
+  scrollbar-width: thin; scrollbar-color: #d9e1ec transparent;
+}
+.v2-left { border-right: 1px solid var(--line) }
+.v2-right { border-left: 1px solid var(--line); display: flex; flex-direction: column }
+.v2-left::-webkit-scrollbar, .v2-right::-webkit-scrollbar { width: 4px }
+.v2-left::-webkit-scrollbar-thumb, .v2-right::-webkit-scrollbar-thumb { background: #d9e1ec; border-radius: 2px }
+.v2-panel-title {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 9px 12px 6px; font-size: 11px; font-weight: 600; color: #64748b;
+  letter-spacing: .2px; text-transform: uppercase;
+}
+.v2-panel-title.border { border-top: 1px solid var(--line); margin-top: 2px }
+.v2-link { font-size: 11px; color: var(--kg); cursor: pointer }
+.v2-empty-sm { font-size: 11px; color: var(--faint); padding: 8px 12px; line-height: 1.5 }
+
+/* 左栏资产 */
+.v2-assets { padding: 0 8px }
+.v2-asset {
+  display: flex; align-items: center; gap: 7px; padding: 7px 8px; border-radius: 6px;
+  cursor: pointer; font-size: 11.5px; transition: .14s;
+}
+.v2-asset:hover { background: #f7fafe }
+.v2-asset.on { background: var(--kg-soft) }
+.v2-db {
+  flex-shrink: 0; font-size: 9px; font-weight: 700; color: var(--kg); background: var(--kg-soft);
+  border-radius: 4px; padding: 3px 4px; letter-spacing: .3px;
+}
+.v2-db.neo { color: #7c3aed; background: #f0ebff }
+.v2-asset-main { flex: 1; min-width: 0 }
+.v2-asset-t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.v2-asset-s { font-size: 10px; color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.v2-drawer-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; cursor: pointer }
+.v2-drawer-row:hover { background: #f7fafe }
+.v2-drawer-row b { font-size: 11.5px; display: block }
+.v2-drawer-row small { font-size: 10px; color: var(--faint); display: block; margin-top: 1px }
+.v2-mini-tag {
+  display: inline-flex; align-items: center; font-size: 9.5px; font-weight: 600;
+  padding: 2px 6px; border-radius: 4px; background: #f1f5f9; color: #64748b; white-space: nowrap; flex-shrink: 0;
+}
+.v2-mini-tag.accent { background: var(--kg-soft); color: var(--kg-dark) }
+.v2-mini-tag.green { background: #e8f7f1; color: #059669 }
+.v2-mini-tag.gray { background: #f1f5f9; color: #64748b }
+
+/* 场景列表 */
+.v2-scenes { padding: 0 8px; max-height: 120px; overflow-y: auto }
+.v2-scene { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 11.5px }
+.v2-scene:hover { background: #f7fafe }
+.v2-scene-ico { width: 17px; height: 17px; border-radius: 4px; background: #fff7ed; color: #e0671b; font-size: 9px; font-weight: 700; display: flex; align-items: center; justify-content: center }
+.v2-scene-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.v2-x { width: 18px; height: 18px; border-radius: 4px; color: var(--faint); font-size: 15px; line-height: 1; flex-shrink: 0 }
+.v2-x:hover { background: #fdecee; color: #dc4a63 }
+
+/* 图例 / 关系 / 布局 */
+.v2-legend-row { display: flex; align-items: center; gap: 8px; padding: 5px 12px; font-size: 11.5px; cursor: pointer }
+.v2-legend-row:hover { background: #f7fafe }
+.v2-legend-row.off { opacity: .38 }
+.v2-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0 }
+.v2-legend-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.v2-n { color: var(--faint); font-variant-numeric: tabular-nums }
+.v2-rel-wrap { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 12px 8px }
+.v2-chip { font-size: 10.5px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; color: #64748b }
+.v2-chip:hover { color: var(--kg); border-color: var(--kg) }
+.v2-chip b { color: var(--faint); font-weight: 500; margin-left: 2px }
+.v2-layouts { padding: 0 8px 8px }
+.v2-layout { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-size: 11.5px; border-radius: 6px; cursor: pointer }
+.v2-layout:hover { background: #f7fafe }
+.v2-layout.on { background: var(--kg-soft); color: var(--kg-dark); font-weight: 600 }
+.v2-layout-ico { width: 16px; text-align: center; color: var(--kg) }
+.v2-note { margin: 4px 10px 14px; padding: 8px 10px; background: #f7fafe; border-radius: 6px; font-size: 10.5px; color: #64748b; line-height: 1.6 }
+.v2-note b { color: var(--ink) }
+
+/* 中栏画布 */
+.v2-center { min-width: 0; min-height: 0; display: flex; background: #fbfcfe }
+.v2-stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden }
+.v2-stage-toolbar {
+  position: absolute; top: 10px; left: 12px; right: 12px; z-index: 5;
+  display: flex; align-items: center; gap: 10px; pointer-events: none;
+}
+.v2-float {
+  pointer-events: auto; display: flex; align-items: center; gap: 7px;
+  background: rgba(255, 255, 255, .96); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: var(--shadow); padding: 5px 9px; font-size: 11.5px;
+}
+.v2-float.gap { gap: 4px }
+.v2-float b { font-size: 12px }
+.v2-icon {
+  width: 24px; height: 24px; border-radius: 5px; border: 1px solid var(--line);
+  background: #fff; color: var(--ink); font-size: 14px; line-height: 1;
+}
+.v2-icon:hover { background: #f1f5f9 }
+.v2-zoomval { min-width: 36px; text-align: center; font-size: 11px; font-variant-numeric: tabular-nums }
+.v2-map { width: 100%; height: 100%; display: block; cursor: grab }
+.v2-map:active { cursor: grabbing }
+.v2-edge { stroke: #c3cddd; stroke-width: 1.3; transition: opacity .15s, stroke .15s; cursor: pointer }
+.v2-edge.hot { stroke: var(--kg); stroke-width: 2.4 }
+.v2-edge.path { stroke: #e0671b; stroke-width: 3 }
+.v2-edge.dim { opacity: .12 }
+.v2-elabel { font-size: 9.5px; fill: #7b8aa0; pointer-events: none; opacity: 0; transition: opacity .15s }
+.v2-elabel.show { opacity: 1 }
+.v2-node { cursor: pointer }
+.v2-node circle { stroke-width: 2; transition: opacity .15s }
+.v2-node text { font-size: 11px; fill: #26334a; font-weight: 600; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; pointer-events: none }
+.v2-node.dim { opacity: .22 }
+.v2-node.sel circle { stroke: #16223a; stroke-width: 3 }
+.v2-node.path circle { stroke: #e0671b; stroke-width: 3 }
+.v2-minimap {
+  position: absolute; right: 12px; bottom: 12px; width: 150px; height: 102px; z-index: 5;
+  background: rgba(255, 255, 255, .96); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: var(--shadow); padding: 5px;
+}
+.v2-mini-title { font-size: 9px; color: var(--faint); margin-bottom: 2px }
+.v2-minimap svg { width: 100%; height: 76px; display: block }
+.v2-overlay-note {
+  position: absolute; left: 12px; bottom: 12px; z-index: 4; max-width: 460px;
+  background: rgba(255, 255, 255, .94); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 9px; font-size: 10.5px; color: #64748b; line-height: 1.5;
+}
+.v2-overlay-note b { color: var(--ink) }
+.v2-loading, .v2-stage-empty {
+  position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 8px; background: rgba(251, 252, 254, .86);
+  font-size: 13px; color: #64748b;
+}
+.v2-stage-empty small { font-size: 11px; color: var(--faint) }
+.v2-empty-mark {
+  width: 56px; height: 56px; border-radius: 16px; background: var(--kg-soft); color: var(--kg);
+  display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 700;
+}
+.v2-spinner { width: 18px; height: 18px; border: 2px solid var(--kg-soft); border-top-color: var(--kg); border-radius: 50%; animation: v2-spin .8s linear infinite }
+@keyframes v2-spin { to { transform: rotate(360deg) } }
+
+/* 表格视图 */
+.v2-table-wrap { width: 100%; height: 100%; overflow: auto; background: #fff }
+.v2-table { width: 100%; border-collapse: collapse; font-size: 12px }
+.v2-table th { position: sticky; top: 0; background: #f7fafe; text-align: left; padding: 9px 12px; color: #64748b; font-weight: 500; border-bottom: 1px solid var(--line); white-space: nowrap }
+.v2-table td { padding: 9px 12px; border-bottom: 1px solid var(--line2); white-space: nowrap }
+.v2-table tbody tr { cursor: pointer }
+.v2-table tbody tr:hover { background: #f7fafe }
+.v2-table tbody tr.on { background: var(--kg-soft) }
+
+/* 右栏 Inspector */
+.v2-inspector { padding: 0 12px 12px; overflow-y: auto; max-height: 52%; min-height: 180px }
+.v2-insp-head { display: flex; align-items: center; gap: 7px; margin-bottom: 10px }
+.v2-insp-head b { font-size: 14px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.v2-kv { display: grid; grid-template-columns: 92px 1fr; gap: 0; font-size: 11px; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden }
+.v2-kv > div { display: contents }
+.v2-kv span { padding: 5px 8px; border-bottom: 1px solid var(--line2); word-break: break-all }
+.v2-kv span:nth-child(odd) { background: #f7fafe; color: #64748b }
+.v2-sub-title { font-size: 11px; font-weight: 600; color: #475569; margin: 12px 0 6px }
+.v2-rel { display: flex; align-items: center; gap: 6px; padding: 5px 2px; border-bottom: 1px dashed var(--line2); font-size: 11px; cursor: pointer }
+.v2-rel:hover { color: var(--kg) }
+.v2-arrow { color: var(--faint); width: 10px }
+.v2-grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.v2-btn-row { display: flex; gap: 6px; margin-top: 12px }
+.v2-notice { margin-top: 10px; padding: 8px 10px; background: #fff7ed; border-radius: 6px; font-size: 10.5px; line-height: 1.6; color: #9a3412 }
+.v2-notice b { color: #7c2d12 }
+
+/* 查询结果 */
+.v2-query-result { padding: 10px 12px; overflow-y: auto; flex: 1; min-height: 0 }
+.v2-qmeta { display: flex; align-items: center; gap: 8px; margin-bottom: 8px }
+.v2-qtable-wrap { overflow: auto; max-height: 220px; border: 1px solid var(--line2); border-radius: 6px }
+.v2-qtable { width: 100%; border-collapse: collapse; font-size: 10.5px }
+.v2-qtable th { text-align: left; padding: 5px 7px; background: #f7fafe; color: #64748b; border-bottom: 1px solid var(--line); white-space: nowrap }
+.v2-qtable td { padding: 5px 7px; border-bottom: 1px solid var(--line2); white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis }
+.v2-qnote { margin-top: 7px; font-size: 10px; color: var(--faint); line-height: 1.5 }
+.v2-code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; line-height: 1.7; color: #64748b; background: #f7fafe; border-radius: 6px; padding: 10px; white-space: pre-wrap }
+
+/* 状态栏 */
+.v2-status {
+  display: flex; align-items: center; gap: 16px; flex-shrink: 0;
+  height: 30px; padding: 0 14px; background: #fff; border-top: 1px solid var(--line);
+  font-size: 10.5px; color: #64748b;
+}
+.v2-status b { color: var(--ink); font-weight: 600 }
+.v2-online { display: inline-flex; align-items: center; gap: 5px }
+.v2-online i { width: 6px; height: 6px; border-radius: 50%; background: #16a34a }
+
+/* toast / 弹窗 */
+.v2-toast {
+  position: absolute; top: 116px; left: 50%; transform: translateX(-50%); z-index: 60;
+  max-width: 70%; padding: 8px 16px; border-radius: 8px; background: rgba(15, 23, 42, .9);
+  color: #fff; font-size: 12px; box-shadow: var(--shadow); text-align: center;
+}
+.v2-fade-enter-active, .v2-fade-leave-active { transition: opacity .2s }
+.v2-fade-enter-from, .v2-fade-leave-to { opacity: 0 }
+.v2-mask { position: absolute; inset: 0; z-index: 80; background: rgba(15, 23, 42, .4); display: flex; align-items: center; justify-content: center; padding: 24px }
+.v2-modal { width: 100%; max-width: 440px; background: #fff; border-radius: 12px; box-shadow: var(--shadow); display: flex; flex-direction: column }
+.v2-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px 0 }
+.v2-modal-head b { font-size: 15px }
+.v2-modal-body { padding: 14px 18px; display: flex; flex-direction: column; gap: 7px }
+.v2-modal-body label { font-size: 11.5px; color: #64748b; margin-top: 4px }
+.v2-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; border-top: 1px solid var(--line2) }
+</style>

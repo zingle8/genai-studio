@@ -187,6 +187,8 @@ class KbServiceImpl(KbService):
         }
         for r in rows:
             r.update(enrich)
+            if not r.get("metadata"):
+                r["metadata"] = "{}"
         return {"list": rows, "total": total, "page": page, "size": size}
 
     def chunk_list(self, kid: int, did: int) -> list:

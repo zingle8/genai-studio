@@ -38,12 +38,12 @@ def init_db():
           name VARCHAR(512) NOT NULL, source VARCHAR(64) DEFAULT 'upload', size INT DEFAULT 0,
           chunk_size INT DEFAULT 500, chunks INT DEFAULT 0,
           status VARCHAR(32) DEFAULT 'ready', created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          metadata TEXT DEFAULT '{}');
+          metadata TEXT);
         CREATE TABLE IF NOT EXISTS tb_kb_chunk(
           id INT AUTO_INCREMENT PRIMARY KEY, doc_id INT NOT NULL, kb_id INT NOT NULL,
           idx INT DEFAULT 0, content TEXT,
           chunk_type VARCHAR(32) DEFAULT 'general', name VARCHAR(512) DEFAULT '',
-          qa TEXT DEFAULT '', tags TEXT DEFAULT '[]', chunk_status VARCHAR(32) DEFAULT 'indexed',
+          qa TEXT, tags TEXT, chunk_status VARCHAR(32) DEFAULT 'indexed',
           use_count INT DEFAULT 0, hit_count INT DEFAULT 0,
           updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS tb_kb_version(
@@ -64,11 +64,11 @@ def migrate_ensure_space():
 def migrate_ensure_v2():
     """v2 增量迁移：存量库缺列补列、缺表建表（平滑升级，不丢数据）"""
     for sql in (
-        "ALTER TABLE tb_kb_doc ADD COLUMN metadata TEXT DEFAULT '{}'",
+        "ALTER TABLE tb_kb_doc ADD COLUMN metadata TEXT",
         "ALTER TABLE tb_kb_chunk ADD COLUMN chunk_type VARCHAR(32) DEFAULT 'general'",
         "ALTER TABLE tb_kb_chunk ADD COLUMN name VARCHAR(512) DEFAULT ''",
-        "ALTER TABLE tb_kb_chunk ADD COLUMN qa TEXT DEFAULT ''",
-        "ALTER TABLE tb_kb_chunk ADD COLUMN tags TEXT DEFAULT '[]'",
+        "ALTER TABLE tb_kb_chunk ADD COLUMN qa TEXT",
+        "ALTER TABLE tb_kb_chunk ADD COLUMN tags TEXT",
         "ALTER TABLE tb_kb_chunk ADD COLUMN chunk_status VARCHAR(32) DEFAULT 'indexed'",
         "ALTER TABLE tb_kb_chunk ADD COLUMN use_count INT DEFAULT 0",
         "ALTER TABLE tb_kb_chunk ADD COLUMN hit_count INT DEFAULT 0",

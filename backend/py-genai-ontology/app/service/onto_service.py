@@ -490,7 +490,10 @@ def _ensure_v2_seed(oid):
             db.run("INSERT INTO tb_onto_constraint(ontology_id,name,ctype,expr,severity,ok) VALUES(?,?,?,?,?,?)", (oid,) + row)
     if not db.one("SELECT id FROM tb_onto_rule WHERE ontology_id=? LIMIT 1", (oid,)):
         for row in DEFAULT_RULES:
-            db.run("INSERT INTO tb_onto_rule(ontology_id,rule_code,name,swrl,priority,enabled,hits) VALUES(?,?,?,?,?,?,?)", (oid,) + row)
+            code, name, swrl, severity, enabled, hits = row
+            priority = {"P0": 0, "P1": 1, "P2": 2}.get(severity, 0)
+            db.run("INSERT INTO tb_onto_rule(ontology_id,rule_code,name,swrl,priority,severity,enabled,hits) "
+                   "VALUES(?,?,?,?,?,?,?,?)", (oid, code, name, swrl, priority, severity, enabled, hits))
     if not db.one("SELECT id FROM tb_onto_event WHERE ontology_id=? LIMIT 1", (oid,)):
         for row in DEFAULT_EVENTS:
             db.run("INSERT INTO tb_onto_event(ontology_id,event_code,name,kind,description,rule_ref,severity,occurred_at) "
@@ -501,7 +504,7 @@ def _ensure_v2_seed(oid):
     if not db.one("SELECT id FROM tb_onto_temporal WHERE ontology_id=? LIMIT 1", (oid,)):
         for row in DEFAULT_TEMPORAL:
             db.run("INSERT INTO tb_onto_temporal(ontology_id,name,ttype,rel,owner,pos,width) VALUES(?,?,?,?,?,?,?)", (oid,) + row)
-    if not db.one("SELECT id FROM tb_onto_version WHERE ontology_id=? AND label LIKE 'v%.%' LIMIT 1", (oid,)):
+    if not db.one("SELECT id FROM tb_onto_version WHERE ontology_id=? AND label ~ '^v[0-9]'::text LIMIT 1", (oid,)):
         snap = json.dumps(db.snapshot(oid), ensure_ascii=False)
         for label, env, state, note, created in DEFAULT_VERSIONS:
             no = (db.one("SELECT COALESCE(MAX(version_no),0) m FROM tb_onto_version WHERE ontology_id=?", (oid,)) or {}).get("m") or 0
@@ -742,7 +745,7 @@ def timeline(oid):
 
 def _next_version_label(oid):
     best = (0, 0)
-    for r in db.rows("SELECT label FROM tb_onto_version WHERE ontology_id=? AND label LIKE 'v%.%'", (oid,)):
+    for r in db.rows("SELECT label FROM tb_onto_version WHERE ontology_id=? AND label ~ '^v[0-9]'::text", (oid,)):
         m = re.match(r"^v?(\d+)\.(\d+)$", (r.get("label") or "").strip())
         if m:
             best = max(best, (int(m.group(1)), int(m.group(2))))

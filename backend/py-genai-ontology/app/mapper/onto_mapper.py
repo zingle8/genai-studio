@@ -401,7 +401,29 @@ def init_db():
         CREATE TABLE IF NOT EXISTS tb_onto_version(
           id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL, version_no INTEGER NOT NULL,
           op TEXT NOT NULL, note TEXT DEFAULT '', snapshot TEXT DEFAULT '{}',
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+          label TEXT DEFAULT '', env TEXT DEFAULT '测试环境', state TEXT DEFAULT '验证中',
+          commit_note TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS tb_onto_constraint(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL, name TEXT NOT NULL,
+          ctype TEXT DEFAULT 'Cardinality', expr TEXT DEFAULT '', severity TEXT DEFAULT 'warning',
+          ok INTEGER DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS tb_onto_rule(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL, rule_code TEXT DEFAULT '',
+          name TEXT NOT NULL, swrl TEXT DEFAULT '', priority INTEGER DEFAULT 0, severity TEXT DEFAULT 'P1',
+          enabled INTEGER DEFAULT 1, hits INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS tb_onto_event(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL, event_code TEXT DEFAULT '',
+          name TEXT NOT NULL, kind TEXT DEFAULT '', description TEXT DEFAULT '',
+          rule_ref TEXT DEFAULT '', severity TEXT DEFAULT 'info', occurred_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS tb_onto_individual(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL, iri TEXT DEFAULT '',
+          type_name TEXT DEFAULT '', props TEXT DEFAULT '{}', check_result TEXT DEFAULT '通过',
+          note TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS tb_onto_temporal(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL, name TEXT NOT NULL,
+          ttype TEXT DEFAULT 'Interval', rel TEXT DEFAULT '', owner TEXT DEFAULT '',
+          pos INTEGER DEFAULT 0, width INTEGER DEFAULT 10, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS tb_audit_log(
           id SERIAL PRIMARY KEY,
           module TEXT NOT NULL DEFAULT 'ontology',
@@ -442,6 +464,24 @@ def migrate_ensure_space():
         run("INSERT INTO tb_onto_space(name, description) VALUES('默认空间','系统自动创建')")
     d = one("SELECT id FROM tb_onto_space ORDER BY id LIMIT 1")
     run("UPDATE tb_ontology SET space_id=? WHERE space_id IS NULL OR space_id=0", (d["id"],))
+
+
+def migrate_ensure_v2():
+    """v2 增量迁移：存量库 tb_onto_version 缺列补齐（新表由 init_db 的 CREATE IF NOT EXISTS 保证）"""
+    for table, col, ddl in (
+        ("tb_onto_version", "label", "ALTER TABLE tb_onto_version ADD COLUMN label TEXT DEFAULT ''"),
+        ("tb_onto_version", "env", "ALTER TABLE tb_onto_version ADD COLUMN env TEXT DEFAULT '测试环境'"),
+        ("tb_onto_version", "state", "ALTER TABLE tb_onto_version ADD COLUMN state TEXT DEFAULT '验证中'"),
+        ("tb_onto_version", "commit_note", "ALTER TABLE tb_onto_version ADD COLUMN commit_note TEXT DEFAULT ''"),
+        ("tb_onto_rule", "severity", "ALTER TABLE tb_onto_rule ADD COLUMN severity TEXT DEFAULT 'P1'"),
+        ("tb_onto_rule", "updated_at", "ALTER TABLE tb_onto_rule ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP"),
+    ):
+        exists = one("SELECT 1 FROM information_schema.columns WHERE table_name=? AND column_name=?", (table, col))
+        if not exists:
+            try:
+                run(ddl)
+            except Exception:
+                pass
 
 
 def rows(sql, args=()):
@@ -524,3 +564,5 @@ def init_v2_schema():
 init_db()
 init_v2_schema()
 migrate_ensure_space()
+
+migrate_ensure_v2()

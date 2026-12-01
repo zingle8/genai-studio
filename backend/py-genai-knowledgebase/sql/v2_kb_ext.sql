@@ -6,13 +6,13 @@
 -- ============================================================
 
 -- 文档：元数据 JSON（密级 / 负责人 / 标签 / 生效日期）
-ALTER TABLE tb_kb_doc ADD COLUMN metadata TEXT DEFAULT '{}';
+ALTER TABLE tb_kb_doc ADD COLUMN metadata TEXT;
 
 -- 分块：明细增强字段（索引名 / 类型 / 问答 / 标签 / 状态 / 使用 / 命中 / 更新时间）
 ALTER TABLE tb_kb_chunk ADD COLUMN chunk_type VARCHAR(32) DEFAULT 'general';
 ALTER TABLE tb_kb_chunk ADD COLUMN name VARCHAR(512) DEFAULT '';
-ALTER TABLE tb_kb_chunk ADD COLUMN qa TEXT DEFAULT '';
-ALTER TABLE tb_kb_chunk ADD COLUMN tags TEXT DEFAULT '[]';
+ALTER TABLE tb_kb_chunk ADD COLUMN qa TEXT;
+ALTER TABLE tb_kb_chunk ADD COLUMN tags TEXT;
 ALTER TABLE tb_kb_chunk ADD COLUMN chunk_status VARCHAR(32) DEFAULT 'indexed';
 ALTER TABLE tb_kb_chunk ADD COLUMN use_count INT DEFAULT 0;
 ALTER TABLE tb_kb_chunk ADD COLUMN hit_count INT DEFAULT 0;

@@ -674,7 +674,9 @@ class GraphServiceImpl(GraphService):
                     {"id": nid, "name": name, "props": props}, intent, is_neo)
 
         # ---------- 新增关系 ----------
-        if re.search(r"(?:新增|创建|添加|建立|连接)\s*(?:一个|个)?\s*(?:的)?\s*(?:关系|边)", t):
+        # 复合判断：含新增类动词 + 含「关系/边」即按 create_edge 处理，允许"新增一个客户类的关系"这类带修饰语的意图
+        if (re.search(r"新增|创建|添加|建立|连接", t) and re.search(r"关系|边", t)
+                and not re.search(r"(?:新增|创建|添加|新建)\s*(?:一个|个)?\s*(?:叫|名为)?[^，,。；;\s]*\s*(?:节点|实体)\s*$", t)):
             sname, tname, rel = self._rel_parts(t)
             idm = re.findall(r"(?:id|ID)\s*[:：=]?\s*(\d+)", t)
             sid = int(idm[0]) if len(idm) > 0 else self._node_id_by_name(gid, sname)
@@ -689,7 +691,8 @@ class GraphServiceImpl(GraphService):
                 {"source_id": sid, "target_id": tid, "rel_type": rel, "props": {}}, intent, is_neo)
 
         # ---------- 删除关系 ----------
-        if re.search(r"(?:删除|移除|删掉)\s*(?:一个|个)?\s*(?:的)?\s*(?:关系|边)", t):
+        if (re.search(r"删除|移除|删掉", t) and re.search(r"关系|边", t)
+                and not re.search(r"(?:删除|移除|删掉)\s*(?:一个|个)?\s*(?:叫|名为)?[^，,。；;\s]*\s*(?:节点|实体)\s*$", t)):
             sname, tname, rel = self._rel_parts(t)
             idm = re.findall(r"(?:id|ID)\s*[:：=]?\s*(\d+)", t)
             sid = int(idm[0]) if len(idm) > 0 else self._node_id_by_name(gid, sname)

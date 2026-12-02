@@ -50,6 +50,10 @@ def init_db():
           id INT AUTO_INCREMENT PRIMARY KEY, kb_id INT NOT NULL,
           version VARCHAR(64) NOT NULL, remark TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
           snapshot TEXT, doc_count INT DEFAULT 0, chunk_count INT DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS tb_kb_answer(
+          id INT AUTO_INCREMENT PRIMARY KEY, kb_id INT NOT NULL, doc_id INT DEFAULT 0,
+          question TEXT, reason TEXT, answer TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_kb_answer_kb (kb_id));
         """)
 
 
@@ -91,6 +95,16 @@ def migrate_ensure_v2():
         run("UPDATE tb_kb_chunk SET qa='{}' WHERE qa IS NULL")
     except Exception:
         pass
+
+
+def migrate_ensure_answer():
+    """黄金答案库：存量库启动 ensure 建表（幂等，不丢数据）"""
+    execute_script(DSN, """
+        CREATE TABLE IF NOT EXISTS tb_kb_answer(
+          id INT AUTO_INCREMENT PRIMARY KEY, kb_id INT NOT NULL, doc_id INT DEFAULT 0,
+          question TEXT, reason TEXT, answer TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_kb_answer_kb (kb_id));
+        """)
 
 
 def rows(sql, args=()):
@@ -157,6 +171,359 @@ def split_text(text, mode="paragraph", size=500):
             buf = p
     if buf: chunks.append(buf)
     return chunks or ([text[:size]] if text else [])
+
+
+# ===== 文件解析（按扩展名自动解析为可切分文本，缺依赖优雅降级）=====
+def _decode_bytes(raw):
+    """字节转文本：utf-8-sig → utf-8 → gbk → latin-1，永不抛异常"""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    for enc in ("utf-8-sig", "utf-8", "gbk", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except Exception:
+            continue
+    return raw.decode("utf-8", errors="ignore")
+
+
+def _html_to_text(s):
+    import html as _html
+    import re
+    s = re.sub(r"(?is)<(script|style)\b[^>]*>.*?</\1>", " ", s)
+    s = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>|</h[1-6]>", "\n", s)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = _html.unescape(s)
+    s = re.sub(r"[ \t\u00a0]+", " ", s)
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+
+def _csv_to_text(s):
+    import csv, io
+    out = []
+    try:
+        for row in csv.reader(io.StringIO(s)):
+            if any(str(c).strip() for c in row):
+                out.append(" | ".join(str(c).strip() for c in row))
+    except Exception:
+        return s
+    return "\n".join(out) or s
+
+
+def _xlsx_rows(raw, max_rows=20000):
+    """用标准库 zipfile + xml.etree 直接读 xlsx 首个 sheet，无需 openpyxl。
+    返回二维字符串数组；支持 sharedStrings / inlineStr / 公式结果 / 稀疏列。"""
+    import io, re, zipfile
+    import xml.etree.ElementTree as ET
+
+    ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    ns_rel_doc = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ns_pkg_rel = "http://schemas.openxmlformats.org/package/2006/relationships"
+    ns = {"m": ns_main, "r": ns_rel_doc, "pr": ns_pkg_rel}
+    tag_t = "{%s}t" % ns_main
+
+    z = zipfile.ZipFile(io.BytesIO(raw))
+    try:
+        names = z.namelist()
+        # 共享字符串表
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            sroot = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            for si in sroot.findall("m:si", ns):
+                shared.append("".join(t.text or "" for t in si.iter(tag_t)))
+        # 定位首个 worksheet：workbook.xml → rels → target
+        target = "xl/worksheets/sheet1.xml"
+        try:
+            wb = ET.fromstring(z.read("xl/workbook.xml"))
+            first = wb.find("m:sheets/m:sheet", ns)
+            rid = first.get("{%s}id" % ns_rel_doc) if first is not None else None
+            if rid and "xl/_rels/workbook.xml.rels" in names:
+                rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+                for rel in rels.findall("pr:Relationship", ns):
+                    if rel.get("Id") == rid:
+                        t = (rel.get("Target") or "").replace("\\", "/")
+                        target = t.lstrip("/") if t.startswith("/") else "xl/" + t.lstrip("./")
+                        break
+        except Exception:
+            pass
+        if target not in names:
+            sheets = sorted(n for n in names if n.startswith("xl/worksheets/") and n.endswith(".xml"))
+            if not sheets:
+                raise ValueError("xlsx 中未找到 worksheet")
+            target = sheets[0]
+        root = ET.fromstring(z.read(target))
+        rows = []
+        for row in root.findall(".//m:sheetData/m:row", ns):
+            cells = []
+            for c in row.findall("m:c", ns):
+                ref = c.get("r") or ""
+                mcol = re.match(r"([A-Z]+)", ref)
+                col = 0
+                if mcol:
+                    for ch in mcol.group(1):
+                        col = col * 26 + (ord(ch) - 64)
+                    col -= 1
+                t = c.get("t")
+                v = c.find("m:v", ns)
+                if t == "inlineStr":
+                    is_ = c.find("m:is", ns)
+                    val = "".join(x.text or "" for x in is_.iter(tag_t)) if is_ is not None else ""
+                elif t == "s":
+                    idx = int(v.text) if v is not None and (v.text or "").strip() else 0
+                    val = shared[idx] if idx < len(shared) else ""
+                else:
+                    val = v.text if v is not None and v.text is not None else ""
+                while len(cells) <= col:
+                    cells.append("")
+                cells[col] = str(val).strip()
+            while cells and not cells[-1]:
+                cells.pop()
+            if any(cells):
+                rows.append(cells)
+            if len(rows) >= max_rows:
+                break
+        return rows
+    finally:
+        z.close()
+
+
+def _sheet_to_text(raw, max_rows=20000):
+    """xlsx 转文本：标准库 zipfile+xml → openpyxl（可选）→ pandas（可选）；均失败返回告警"""
+    try:
+        rows = _xlsx_rows(raw, max_rows)
+        return "\n".join(" | ".join(r) for r in rows), ""
+    except Exception as e:
+        warn = "xlsx 标准库解析失败（%s）" % str(e)[:80]
+    try:
+        import io
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        lines = []
+        for ws in wb.worksheets:
+            lines.append("【工作表】" + ws.title)
+            for i, row in enumerate(ws.iter_rows(values_only=True)):
+                if i >= max_rows:
+                    lines.append("…（超过 %d 行，已截断）" % max_rows)
+                    break
+                cells = ["" if c is None else str(c) for c in row]
+                while cells and not cells[-1].strip():
+                    cells.pop()
+                if any(c.strip() for c in cells):
+                    lines.append(" | ".join(cells))
+        wb.close()
+        return "\n".join(lines), ""
+    except ImportError:
+        pass
+    except Exception as e:
+        warn = "openpyxl 解析失败（%s）" % str(e)[:80]
+    try:
+        import io
+        import pandas as pd
+        df = pd.read_excel(io.BytesIO(raw), header=None)
+        text = "\n".join(" | ".join(str(x) for x in row)
+                         for row in df.fillna("").values.tolist()[:max_rows])
+        return text, ""
+    except Exception:
+        pass
+    return None, warn + "；缺少可用 Excel 引擎，已按纯文本兜底入库"
+
+
+def _pdf_to_text(raw, max_pages=200):
+    """pdfplumber 优先（本机可用），其次 pypdf / PyPDF2；失败返回 (None, warning)"""
+    import io
+    try:
+        import pdfplumber
+        with pdfplumber.open(io.BytesIO(raw)) as pdf:
+            parts = []
+            for i, page in enumerate(pdf.pages):
+                if i >= max_pages:
+                    parts.append("…（超过 %d 页，已截断）" % max_pages)
+                    break
+                parts.append(page.extract_text() or "")
+        text = "\n".join(p for p in parts if p.strip())
+        if text.strip():
+            return text, ""
+    except Exception:
+        pass
+    reader_cls = None
+    try:
+        from pypdf import PdfReader as reader_cls
+    except ImportError:
+        try:
+            from PyPDF2 import PdfReader as reader_cls
+        except ImportError:
+            pass
+    if reader_cls is not None:
+        try:
+            reader = reader_cls(io.BytesIO(raw))
+            parts = []
+            for i, page in enumerate(reader.pages):
+                if i >= max_pages:
+                    parts.append("…（超过 %d 页，已截断）" % max_pages)
+                    break
+                parts.append(page.extract_text() or "")
+            text = "\n".join(p for p in parts if p.strip())
+            if text.strip():
+                return text, ""
+        except Exception:
+            pass
+    return None, "PDF 文本提取失败或缺少 pdfplumber / pypdf，已按纯文本兜底入库"
+
+
+def parse_upload(name, raw, text=""):
+    """按扩展名解析上传文件为可切分文本。
+    返回 (text, parse_type, parse_note)；解析失败降级为纯文本并给出说明。"""
+    fname = str(name or "")
+    ext = "." + fname.rsplit(".", 1)[1].lower() if "." in fname else ""
+    if raw is None:
+        return (text or ""), "paste", ""
+    note, parsed = "", None
+    ptype = "text"
+    if ext in (".txt", ".md", ".markdown", ".log", ".text"):
+        ptype = "md" if ext in (".md", ".markdown") else "txt"
+        parsed = _decode_bytes(raw)
+    elif ext == ".json":
+        ptype = "json"
+        s = _decode_bytes(raw)
+        try:
+            parsed = json.dumps(json.loads(s), ensure_ascii=False, indent=2)
+        except Exception:
+            parsed, note = s, "JSON 格式无效，已按纯文本入库"
+    elif ext in (".html", ".htm", ".xhtml"):
+        ptype = "html"
+        parsed = _html_to_text(_decode_bytes(raw))
+    elif ext == ".csv":
+        ptype = "csv"
+        parsed = _csv_to_text(_decode_bytes(raw))
+    elif ext in (".xlsx", ".xlsm"):
+        ptype = "excel"
+        parsed, note = _sheet_to_text(raw)
+    elif ext == ".xls":
+        ptype, parsed = "excel", None
+        note = ".xls 需 xlrd 支持，已按纯文本兜底（建议转存为 .xlsx）"
+    elif ext == ".pdf":
+        ptype = "pdf"
+        parsed, note = _pdf_to_text(raw)
+    else:
+        ptype = "fallback"
+        note = "未知扩展名“%s”，已按纯文本兜底入库" % (ext or "无")
+    if parsed is None:
+        parsed, ptype = _decode_bytes(raw), "fallback"
+    if not parsed.strip():
+        note = (note + "；" if note else "") + "解析结果为空，已回退为原始文本"
+        parsed = _decode_bytes(raw)
+    return parsed, ptype, note
+
+
+_ANSWER_HEADERS = {
+    "question": ("问题", "question", "疑问", "q"),
+    "reason": ("原因", "参考", "reason", "备注", "文档"),
+    "answer": ("回复", "答案", "回答", "answer", "a"),
+}
+
+
+def _match_answer_header(name):
+    s = str(name or "").strip().lower().replace(" ", "")
+    for key, words in _ANSWER_HEADERS.items():
+        for w in words:
+            if w in s:
+                return key
+    return None
+
+
+def _rows_to_answers(table, note=""):
+    """二维表 → 问答列表；首行识别表头并按列名映射，否则按 问题/原因/回复 顺序"""
+    if not table:
+        return [], "文件无有效数据行"
+    header = [_match_answer_header(c) for c in table[0]]
+    has_header = any(header)
+    rows_ = table[1:] if has_header else table
+    if has_header:
+        def col(key, default):
+            return header.index(key) if key in header else default
+        iq, ir, ia = col("question", 0), col("reason", 1), col("answer", 2)
+    else:
+        iq, ir, ia = 0, 1, 2
+
+    def cv(r, i):
+        return str(r[i]).strip() if i < len(r) and r[i] is not None else ""
+
+    return [{"question": cv(r, iq), "reason": cv(r, ir), "answer": cv(r, ia)} for r in rows_], note
+
+
+def parse_answer_rows(name, raw):
+    """批量问答解析：xlsx / csv / json / txt。返回 (rows, parse_type, note)"""
+    fname = str(name or "")
+    ext = "." + fname.rsplit(".", 1)[1].lower() if "." in fname else ""
+    if not raw:
+        return [], "empty", "文件内容为空"
+    s = _decode_bytes(raw)
+    if ext in (".xlsx", ".xlsm"):
+        try:
+            table = _xlsx_rows(raw)
+            rows_, note = _rows_to_answers(table)
+            return rows_, "excel", note
+        except Exception as e:
+            warn = "xlsx 标准库解析失败：%s" % str(e)[:80]
+        try:
+            import io
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            ws = wb.worksheets[0]
+            table = [list(r) for r in ws.iter_rows(values_only=True)]
+            wb.close()
+            rows_, note = _rows_to_answers(table)
+            return rows_, "excel", note
+        except Exception:
+            pass
+        try:
+            import io
+            import pandas as pd
+            df = pd.read_excel(io.BytesIO(raw), header=None)
+            rows_, note = _rows_to_answers(df.fillna("").values.tolist())
+            return rows_, "excel", note
+        except Exception:
+            pass
+        return [], "fallback", warn + "；缺少可用 Excel 引擎，请改用 CSV 上传"
+    if ext == ".csv":
+        try:
+            import csv, io
+            table = [list(r) for r in csv.reader(io.StringIO(s))]
+            rows_, note = _rows_to_answers(table)
+            return rows_, "csv", note
+        except Exception as e:
+            return [], "fallback", "CSV 解析失败：%s" % str(e)[:120]
+    if ext == ".json":
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                obj = obj.get("list") or obj.get("data") or [obj]
+            if not isinstance(obj, list):
+                raise ValueError("JSON 根节点需为数组")
+            rows_ = []
+            for item in obj:
+                if isinstance(item, dict):
+                    rows_.append({
+                        "question": str(item.get("question") or item.get("q") or item.get("问题") or "").strip(),
+                        "reason": str(item.get("reason") or item.get("原因") or item.get("参考文档") or "").strip(),
+                        "answer": str(item.get("answer") or item.get("a") or item.get("回复") or "").strip(),
+                    })
+            if not rows_:
+                return [], "json", "JSON 中未找到问答条目"
+            return rows_, "json", ""
+        except Exception as e:
+            return [], "fallback", "JSON 解析失败：%s" % str(e)[:120]
+    table = []
+    for line in s.splitlines():
+        if not line.strip():
+            continue
+        cells = line.split("\t") if "\t" in line else line.split(",")
+        if len(cells) < 3:
+            cells = line.split("，")
+        table.append([c.strip().strip('"') for c in cells])
+    rows_, note = _rows_to_answers(table)
+    return rows_, "text", note
 
 
 # ===== ES 适配（HTTP，支持认证） =====
@@ -413,6 +780,83 @@ def chunk_delete(cid):
     run("DELETE FROM tb_kb_chunk WHERE id=?", (cid,))
 
 
+# ===== 黄金答案库：问答记录与问答分块 =====
+def answer_out(r):
+    if not r:
+        return None
+    return {
+        "id": r["id"], "kbId": r.get("kb_id"), "docId": r.get("doc_id"),
+        "question": r.get("question") or "", "reason": r.get("reason") or "",
+        "answer": r.get("answer") or "", "createdAt": _fmt(r.get("created_at")),
+    }
+
+
+def answer_create(kid, doc_id, question, reason, answer):
+    aid = run("INSERT INTO tb_kb_answer(kb_id,doc_id,question,reason,answer) VALUES(?,?,?,?,?)",
+              (kid, doc_id, question, reason, answer))
+    return answer_out(one("SELECT * FROM tb_kb_answer WHERE id=?", (aid,)))
+
+
+def answer_get(kid, aid):
+    return answer_out(one("SELECT * FROM tb_kb_answer WHERE id=? AND kb_id=?", (aid, kid)))
+
+
+def answer_list(kid, page=1, size=10):
+    total = one("SELECT COUNT(*) n FROM tb_kb_answer WHERE kb_id=?", (kid,))["n"]
+    rs = rows("SELECT * FROM tb_kb_answer WHERE kb_id=? ORDER BY id DESC LIMIT ? OFFSET ?",
+              (kid, size, (page - 1) * size))
+    return {"list": [answer_out(r) for r in rs], "total": total, "page": page, "size": size}
+
+
+def answer_update(kid, aid, question, reason, answer):
+    run("UPDATE tb_kb_answer SET question=?,reason=?,answer=? WHERE id=? AND kb_id=?",
+        (question, reason, answer, aid, kid))
+    return answer_get(kid, aid)
+
+
+def answer_delete(kid, aid):
+    run("DELETE FROM tb_kb_answer WHERE id=? AND kb_id=?", (aid, kid))
+
+
+def insert_answer_chunks(kb, kid, doc_id, doc_name, chunks, question, answer):
+    """问答分块：元数据落 MySQL（真实问答），同时按库类型尽力写入 ES / PG"""
+    t = kb.get("db_type", "pg")
+    backends = []
+    if t == "es":
+        try:
+            es_insert_chunks(kb, kid, doc_id, doc_name, chunks)
+            backends.append("es")
+        except Exception:
+            pass
+    elif t == "pg":
+        try:
+            pg_insert_chunks(kb, kid, doc_id, doc_name, chunks)
+            backends.append("pg")
+        except Exception:
+            pass
+    data = []
+    for i, text in enumerate(chunks):
+        qa = {"q": question, "a": answer}
+        data.append((doc_id, kid, i, text, "qa", (question[:100] or "问答 #%d" % (i + 1)),
+                     json.dumps(qa, ensure_ascii=False), "[]", "indexed", 0, 0))
+    with connect(DSN) as c:
+        with c.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO tb_kb_chunk(doc_id,kb_id,idx,content,chunk_type,name,qa,tags,chunk_status,use_count,hit_count) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", data)
+        c.commit()
+    return "+".join(backends) if backends else "mysql"
+
+
+def refresh_answer_chunks(kb, kid, doc_id, doc_name, chunks, question, answer):
+    """编辑问答后重建分块，保证检索召回内容与新问答一致"""
+    try:
+        delete_doc_chunks(kb, kid, doc_id)
+    except Exception:
+        pass  # 后端不可用时仍重建内置分块，不阻断问答编辑
+    return insert_answer_chunks(kb, kid, doc_id, doc_name, chunks, question, answer)
+
+
 def space_update(sid, name, description):
     run("UPDATE tb_kb_space SET name=?, description=? WHERE id=?", (name, description, sid))
     return one("SELECT * FROM tb_kb_space WHERE id=?", (sid,))
@@ -547,3 +991,4 @@ def delete_doc_chunks(kb, kid, doc_id):
 init_db()
 migrate_ensure_space()
 migrate_ensure_v2()
+migrate_ensure_answer()

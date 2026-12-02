@@ -3,10 +3,11 @@
 
 全部路由返回 {"code": 0, "data": ...}；业务逻辑委托 service 层。
 """
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
-from app.dto.onto_dto import (ClassIn, ConstraintIn, ImportIn, MapIn, OntoIn, ReasonIn,
-                              RelIn, RuleIn, SpaceIn, VersionCommitIn)
+from app.dto.onto_dto import (AiCommandIn, ClassIn, ConstraintIn, DefsIn, EventIn, ExecuteIn,
+                              ImportIn, IndividualIn, MapIn, OntoIn, ReasonIn, RelIn, RuleIn,
+                              SpaceIn, StagesIn, TimelineIn, VersionCommitIn)
 
 
 
@@ -180,6 +181,32 @@ def create_routers(service) -> APIRouter:
     async def reason(body: ReasonIn):
         return {"code": 0, "data": service.onto_reason(body)}
 
+    # ========== AI 命令生成 / 预览执行 ==========
+    @router.post("/api/onto/ai-command")
+    async def ai_command(body: AiCommandIn):
+        return {"code": 0, "data": service.ai_command(body)}
+
+    @router.post("/api/onto/{oid}/execute")
+    async def execute_command(oid: int, body: ExecuteIn):
+        return {"code": 0, "data": service.execute(oid, body)}
+
+    # ========== 阶段定义 / 组成要素定义 ==========
+    @router.get("/api/onto/{oid}/stages")
+    async def stages_list(oid: int):
+        return {"code": 0, "data": service.stage_list(oid)}
+
+    @router.post("/api/onto/{oid}/stages")
+    async def stages_save(oid: int, body: StagesIn):
+        return {"code": 0, "data": service.stage_save(oid, body)}
+
+    @router.get("/api/onto/{oid}/defs")
+    async def defs_list(oid: int):
+        return {"code": 0, "data": service.def_list(oid)}
+
+    @router.put("/api/onto/{oid}/defs")
+    async def defs_save(oid: int, body: DefsIn):
+        return {"code": 0, "data": service.def_save(oid, body)}
+
     # ========== SHACL 依赖约束 ==========
     @router.get("/api/onto/{oid}/constraints")
     async def constraints_list(oid: int):
@@ -192,6 +219,19 @@ def create_routers(service) -> APIRouter:
     @router.post("/api/onto/{oid}/constraints/validate")
     async def constraints_validate(oid: int):
         return {"code": 0, "data": service.constraint_validate(oid)}
+
+    @router.put("/api/onto/constraints/{cid}")
+    async def constraints_update(cid: int, body: ConstraintIn):
+        oid = body.ontologyId
+        if not oid:
+            raise HTTPException(400, "更新约束需提供 ontologyId")
+        return {"code": 0, "data": service.constraint_update(oid, cid, body)}
+
+    @router.delete("/api/onto/constraints/{cid}")
+    async def constraints_delete(cid: int, oid: int = 0):
+        if not oid:
+            raise HTTPException(400, "删除约束需提供 oid 查询参数")
+        return {"code": 0, "data": service.constraint_delete(oid, cid)}
 
     # ========== SWRL 规则 ==========
     @router.get("/api/onto/{oid}/rules")
@@ -223,9 +263,33 @@ def create_routers(service) -> APIRouter:
     async def events_list(oid: int, limit: int = 200):
         return {"code": 0, "data": service.event_list(oid, limit)}
 
+    @router.post("/api/onto/{oid}/events")
+    async def events_add(oid: int, body: EventIn):
+        return {"code": 0, "data": service.event_add(oid, body)}
+
+    @router.put("/api/onto/{oid}/events/{eid}")
+    async def events_update(oid: int, eid: int, body: EventIn):
+        return {"code": 0, "data": service.event_update(oid, eid, body)}
+
+    @router.delete("/api/onto/{oid}/events/{eid}")
+    async def events_delete(oid: int, eid: int):
+        return {"code": 0, "data": service.event_delete(oid, eid)}
+
     @router.get("/api/onto/{oid}/individuals")
     async def individuals_list(oid: int):
         return {"code": 0, "data": service.individual_list(oid)}
+
+    @router.post("/api/onto/{oid}/individuals")
+    async def individuals_add(oid: int, body: IndividualIn):
+        return {"code": 0, "data": service.individual_add(oid, body)}
+
+    @router.put("/api/onto/{oid}/individuals/{iid}")
+    async def individuals_update(oid: int, iid: int, body: IndividualIn):
+        return {"code": 0, "data": service.individual_update(oid, iid, body)}
+
+    @router.delete("/api/onto/{oid}/individuals/{iid}")
+    async def individuals_delete(oid: int, iid: int):
+        return {"code": 0, "data": service.individual_delete(oid, iid)}
 
     @router.post("/api/onto/{oid}/individuals/check")
     async def individuals_check(oid: int):
@@ -234,6 +298,18 @@ def create_routers(service) -> APIRouter:
     @router.get("/api/onto/{oid}/timeline")
     async def timeline(oid: int):
         return {"code": 0, "data": service.timeline(oid)}
+
+    @router.post("/api/onto/{oid}/timeline")
+    async def timeline_add(oid: int, body: TimelineIn):
+        return {"code": 0, "data": service.timeline_add(oid, body)}
+
+    @router.put("/api/onto/{oid}/timeline/{tid}")
+    async def timeline_update(oid: int, tid: int, body: TimelineIn):
+        return {"code": 0, "data": service.timeline_update(oid, tid, body)}
+
+    @router.delete("/api/onto/{oid}/timeline/{tid}")
+    async def timeline_delete(oid: int, tid: int):
+        return {"code": 0, "data": service.timeline_delete(oid, tid)}
 
     # ========== 版本发布管道 ==========
     @router.post("/api/onto/{oid}/versions/commit")

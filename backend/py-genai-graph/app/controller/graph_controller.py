@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Query
 
 from app.dto.graph_dto import (
-    EdgeIn, EntityIn, GraphIn, NodeIn, QueryIn, SceneIn, SpaceIn, VersionIn,
+    AiCommandIn, EdgeIn, EntityIn, ExecuteIn, GraphIn, NodeIn, QueryIn, SceneIn, SpaceIn, VersionIn,
 )
 
 
@@ -183,5 +183,18 @@ def create_routers(service):
     @router.get("/api/graphs/{gid}/export")
     async def graph_export(gid: int, node_ids: str = ""):
         return {"code": 0, "data": service.graph_export(gid, node_ids)}
+
+    # ===== V2 工作台：AI 命令生成 / 预览确认执行 / 审计 =====
+    @router.post("/api/graphs/{gid}/ai-command")
+    async def graph_ai_command(gid: int, b: AiCommandIn):
+        return {"code": 0, "data": service.ai_command(gid, b)}
+
+    @router.post("/api/graphs/{gid}/execute")
+    async def graph_execute(gid: int, b: ExecuteIn):
+        return {"code": 0, "data": service.execute(gid, b)}
+
+    @router.get("/api/graphs/{gid}/command-audit")
+    async def graph_command_audit(gid: int, limit: int = 100):
+        return {"code": 0, "data": service.command_audit_list(gid, limit)}
 
     return _mount_v2_alias(router, "/api/graphs")

@@ -5,6 +5,7 @@ import re
 
 from fastapi import HTTPException
 
+from app.dto.graph_dto import NodeIn, EdgeIn
 from app.mapper import graph_mapper as storage
 from app.service.graph_service import GraphService
 
@@ -528,3 +529,307 @@ class GraphServiceImpl(GraphService):
             "nodes": ns, "edges": es, "nodeCount": len(ns), "edgeCount": len(es),
             "nodeCsv": node_csv, "edgeCsv": edge_csv, "format": "json+csv",
         }
+
+    # ==================================================================
+    # V2 编辑器：AI 命令生成 / 安全执行（预览 + 确认）/ 执行审计
+    # ==================================================================
+    @staticmethod
+    def _unquote(s):
+        return (s or "").strip().strip("「」『』“”\"'‘’` ").strip()
+
+    @staticmethod
+    def _pick(text, patterns):
+        """按给定正则列表抽取第一个非空捕获组（多组时优先靠后的组，便于跳过引号组）"""
+        for p in patterns:
+            m = re.search(p, text, re.I)
+            if not m:
+                continue
+            for gi in range(m.re.groups, 0, -1):
+                v = GraphServiceImpl._unquote(m.group(gi))
+                if v:
+                    return v
+        return ""
+
+    @staticmethod
+    def _cy_str(v):
+        return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+    @staticmethod
+    def _sql_str(v):
+        return "'" + str(v).replace("'", "''") + "'"
+
+    @staticmethod
+    def _risk_of(ctype):
+        return {"delete_node": "medium", "delete_edge": "medium",
+                "execute_raw": "high", "unknown": "high"}.get(ctype, "low")
+
+    def _entity_id_by_name(self, gid, name):
+        if not name:
+            return 0
+        r = storage.one("SELECT id FROM tb_graph_entity WHERE graph_id=? AND name=? ORDER BY id LIMIT 1", (gid, name))
+        return r["id"] if r else 0
+
+    def _node_id_by_name(self, gid, name):
+        if not name:
+            return 0
+        r = storage.one("SELECT id FROM tb_graph_node WHERE graph_id=? AND name=? ORDER BY id LIMIT 1", (gid, name))
+        return r["id"] if r else 0
+
+    @staticmethod
+    def _rel_parts(t):
+        """从中文关系描述中抽取（起点, 终点, 关系类型），先剥掉开头的“新增/删除关系”动词"""
+        rt = re.sub(r"^(?:新增|创建|添加|建立|连接|删除|移除|删掉)\s*(?:一个|个)?\s*(?:的)?\s*(?:关系|边)\s*[:：为]?\s*", "", t)
+        m = re.search(r"(.+?)\s*(?:到|至|指向|->|→)\s*(.+?)\s*(?:的)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:关系|边)?\s*$", rt, re.I)
+        if m:
+            return GraphServiceImpl._unquote(m.group(1)), GraphServiceImpl._unquote(m.group(2)), m.group(3)
+        m = re.search(r"(?:新增|创建|添加|建立)\s*(?:关系|边)\s*[:：为]?\s*(\S+)\s+([A-Za-z_][A-Za-z0-9_]*)\s+(\S+)", t, re.I)
+        if m:
+            return GraphServiceImpl._unquote(m.group(1)), GraphServiceImpl._unquote(m.group(3)), m.group(2)
+        return "", "", ""
+
+    def _cmd_result(self, ctype, cypher, sql, preview, params, intent, is_neo, supported=True):
+        stmt = cypher if is_neo else sql
+        note = ("Neo4j：确认后将真实执行该 Cypher（受编辑权限守卫保护）" if is_neo else
+                "PostgreSQL：确认后走结构化 CRUD 安全写入；SQL 仅作预览，不直接执行")
+        return {"command_type": ctype, "cypher": cypher, "sql": sql, "statement": stmt,
+                "preview": preview, "risk": self._risk_of(ctype), "params": params,
+                "intent": intent, "mode": "graph", "supported": supported, "note": note}
+
+    def ai_command(self, gid, b):
+        """自然语言意图 → 生成操作命令（只生成不执行，前端预览+确认后再调 execute）"""
+        g = self._get_graph(gid)
+        intent = (b.intent or "").strip()
+        if not intent:
+            raise HTTPException(400, "请描述想要执行的操作")
+        t = intent
+        label = "Graph_%d" % gid
+        is_neo = g["db_type"] == "neo4j"
+
+        name_pats = [
+            # “叫/名为 XXX 的节点”：结构助词“的”必须参与匹配，否则非贪婪量词会提前截断
+            r"(?:名为|叫做|叫|名称[为是]?)\s*([^，,。；;\s]+?)\s*的\s*(?:节点|实体)",
+            r"(?:名为|叫做|叫|名称[为是]?)\s*([^，,。；;\s]+)",
+            r"节点\s*[:：为是]?\s*([^，,。；;\s]+)",
+            r"(?:新增|创建|添加|新建|删除|移除|删掉)\s*(?:一个|个)?\s*([^，,。；;\s]+?)\s*(?:的\s*)?(?:节点|实体)",
+            r"(['\"])([^'\"]+)['\"]",
+        ]
+        # ---------- 新增节点 ----------
+        # 含新增类动词 + 含“节点/实体” + 不含“关系/边”即按新增节点处理；
+        # 不要求“节点”紧跟动词，可识别“新增一个叫测试节点的节点”这类带修饰语的意图
+        has_create = bool(re.search(r"(?:新增|创建|添加|新建|加一个|加个)", t))
+        has_node_word = bool(re.search(r"节点|实体", t))
+        has_rel_word = bool(re.search(r"关系|边", t))
+        if has_create and has_node_word and not has_rel_word:
+            name = self._pick(t, name_pats)
+            typ = self._pick(t, [
+                r"(?:类型|类别|label)\s*[:：为是]?\s*([^，,。；;\s]+)",
+                r"([^，,。；;\s]+?)\s*(?:类型|类别)",
+            ])
+            name = name or typ or "新节点"
+            eid = self._entity_id_by_name(gid, typ)
+            props = {"type": typ} if typ else {}
+            pj = json.dumps(props, ensure_ascii=False)
+            cy = "CREATE (n:%s {name:%s, props:%s, entity_id:%d}) RETURN id(n) AS id" % (
+                label, self._cy_str(name), self._cy_str(pj), eid)
+            sq = "INSERT INTO tb_graph_node(graph_id, entity_id, name, props) VALUES(%d, %d, %s, %s)" % (
+                gid, eid, self._sql_str(name), self._sql_str(pj))
+            return self._cmd_result("create_node", cy, sq,
+                "将新增节点「%s」%s" % (name, ("，类型「%s」" % typ) if typ else ""),
+                {"name": name, "type": typ, "entity_id": eid, "props": props}, intent, is_neo)
+
+        # ---------- 删除节点 ----------
+        if re.search(r"(?:删除|移除|删掉|去掉)\s*(?:一个|个)?\s*(?:的)?\s*(?:节点|实体)", t):
+            name = self._pick(t, name_pats)
+            nid_m = re.search(r"(?:id|ID)\s*[:：=]?\s*(\d+)", t)
+            nid = int(nid_m.group(1)) if nid_m else self._node_id_by_name(gid, name)
+            cy = "MATCH (n:%s) WHERE id(n)=%d DETACH DELETE n" % (label, nid)
+            sq = "DELETE FROM tb_graph_node WHERE graph_id=%d AND id=%d" % (gid, nid)
+            return self._cmd_result("delete_node", cy, sq,
+                "将删除节点%s（id=%d）及其关联关系" % (("「%s」" % name) if name else "", nid),
+                {"id": nid, "name": name}, intent, is_neo)
+
+        # ---------- 修改属性 ----------
+        if re.search(r"(?:改属性|修改属性|设置属性|更新属性|属性|改成|改为|设为|设置)", t):
+            name = self._pick(t, [
+                r"把\s*([^，,。；;\s]+?)\s*的",
+                r"节点\s*[:：为是]?\s*([^，,。；;\s]+)",
+            ] + name_pats)
+            prop = self._pick(t, [
+                r"(?:属性|字段)\s*([^，,。；;\s=：:]+)\s*[:：=]",
+                r"把[^，,。；;]+?的\s*([^，,。；;\s]+?)\s*(?:改成|改为|设为)",
+            ])
+            val = self._pick(t, [
+                r"(?:改成|改为|设为|设置[为]?)\s*([^，,。；;\s]+)",
+                r"[:：=]\s*([^，,。；;\s]+)",
+            ])
+            if prop and val:
+                nid = self._node_id_by_name(gid, name)
+                props = {prop: val}
+                pj = json.dumps(props, ensure_ascii=False)
+                cy = "MATCH (n:%s) WHERE id(n)=%d SET n.props = %s" % (label, nid, self._cy_str(pj))
+                sq = "UPDATE tb_graph_node SET props=%s WHERE graph_id=%d AND id=%d" % (
+                    self._sql_str(pj), gid, nid)
+                return self._cmd_result("update_node", cy, sq,
+                    "将节点%s 的属性「%s」设为「%s」" % (("「%s」" % name) if name else "", prop, val),
+                    {"id": nid, "name": name, "props": props}, intent, is_neo)
+
+        # ---------- 新增关系 ----------
+        if re.search(r"(?:新增|创建|添加|建立|连接)\s*(?:一个|个)?\s*(?:的)?\s*(?:关系|边)", t):
+            sname, tname, rel = self._rel_parts(t)
+            idm = re.findall(r"(?:id|ID)\s*[:：=]?\s*(\d+)", t)
+            sid = int(idm[0]) if len(idm) > 0 else self._node_id_by_name(gid, sname)
+            tid = int(idm[1]) if len(idm) > 1 else self._node_id_by_name(gid, tname)
+            rel = rel or "related_to"
+            cy = ("MATCH (a:%s) WHERE id(a)=%d MATCH (b:%s) WHERE id(b)=%d "
+                  "CREATE (a)-[r:%s]->(b) RETURN id(r) AS id" % (label, sid, label, tid, rel))
+            sq = ("INSERT INTO tb_graph_edge(graph_id, source_id, target_id, rel_type, props) "
+                  "VALUES(%d, %d, %d, %s, '{}')" % (gid, sid, tid, self._sql_str(rel)))
+            return self._cmd_result("create_edge", cy, sq,
+                "将新增关系：%s -[%s]-> %s" % (sname or ("#%d" % sid), rel, tname or ("#%d" % tid)),
+                {"source_id": sid, "target_id": tid, "rel_type": rel, "props": {}}, intent, is_neo)
+
+        # ---------- 删除关系 ----------
+        if re.search(r"(?:删除|移除|删掉)\s*(?:一个|个)?\s*(?:的)?\s*(?:关系|边)", t):
+            sname, tname, rel = self._rel_parts(t)
+            idm = re.findall(r"(?:id|ID)\s*[:：=]?\s*(\d+)", t)
+            sid = int(idm[0]) if len(idm) > 0 else self._node_id_by_name(gid, sname)
+            tid = int(idm[1]) if len(idm) > 1 else self._node_id_by_name(gid, tname)
+            eid_m = re.search(r"(?:关系|边)\s*(?:id|ID)?\s*[:：=]?\s*(\d+)", t)
+            eid = int(eid_m.group(1)) if eid_m else 0
+            if not eid:
+                e = storage.one("SELECT id FROM tb_graph_edge WHERE graph_id=? AND source_id=? AND target_id=? "
+                                "AND (?='' OR rel_type=?) ORDER BY id LIMIT 1",
+                                (gid, sid, tid, rel or "", rel or ""))
+                eid = e["id"] if e else 0
+            cy = "MATCH (a:%s)-[r:%s]->(b:%s) WHERE id(a)=%d AND id(b)=%d DELETE r" % (
+                label, rel or "related_to", label, sid, tid)
+            sq = "DELETE FROM tb_graph_edge WHERE graph_id=%d AND id=%d" % (gid, eid)
+            return self._cmd_result("delete_edge", cy, sq,
+                "将删除关系%s（id=%d）" % (("「%s」" % rel) if rel else "", eid),
+                {"id": eid, "source_id": sid, "target_id": tid, "rel_type": rel}, intent, is_neo)
+
+        # ---------- 查询 ----------
+        if re.search(r"查询|查找|搜索|列出|显示|有哪些|看一下", t):
+            kw = self._pick(t, [
+                r"(?:查询|查找|搜索|列出|显示|看一下)\s*(?:所有|全部)?\s*([^，,。；;]+)",
+            ])
+            cy = ("MATCH (n:%s) WHERE n.name CONTAINS %s RETURN n LIMIT 10" % (label, self._cy_str(kw))
+                  if kw else "MATCH (n:%s) RETURN n LIMIT 10" % label)
+            sq = ("SELECT id, name, entity_id, props FROM tb_graph_node WHERE graph_id=%d "
+                  "AND name LIKE %s LIMIT 10" % (gid, self._sql_str("%" + kw + "%")))
+            return self._cmd_result("query", cy, sq,
+                "将按关键词「%s」检索节点（只读，不产生写入）" % (kw or "全部"),
+                {"keyword": kw}, intent, is_neo)
+
+        # ---------- 未识别 ----------
+        return self._cmd_result("unknown", "", "",
+            "未识别该自然语言意图。示例：新增节点 张三 类型 员工 / 删除节点 张三 / "
+            "新增关系 张三 到 研发部 的 works_in / 查询 员工",
+            {}, intent, is_neo, supported=False)
+
+    @staticmethod
+    def _assert_safe(stmt):
+        """执行前安全网关：拦截 DDL/全表删除/多语句，删除必须带 WHERE"""
+        s = re.sub(r"/\*[\s\S]*?\*/", " ", stmt or "")
+        s = re.sub(r"//[^\n]*", " ", s)
+        up = s.upper()
+        if re.search(r"\b(DROP|TRUNCATE|ALTER\s+TABLE|CREATE\s+TABLE|GRANT|REVOKE)\b|\bCALL\s+DB\.", up):
+            raise HTTPException(400, "命令包含危险语句（DDL / 权限变更 / db 过程），已拒绝执行")
+        if re.search(r"\b(DELETE|DETACH\s+DELETE)\b", up) and "WHERE" not in up:
+            raise HTTPException(400, "删除语句必须带 WHERE 条件，已拒绝执行")
+        if len([x for x in re.split(r";", s) if x.strip()]) > 1:
+            raise HTTPException(400, "一次只允许执行一条语句，已拒绝执行")
+
+    def _execute_structured(self, gid, g, ctype, params):
+        """PG 模式：AI 命令走既有节点/边 CRUD（内部已 save_version 记审计）"""
+        p = params or {}
+        if ctype == "create_node":
+            d = NodeIn(entity_id=int(p.get("entity_id") or 0), name=str(p.get("name") or "新节点"),
+                       props=json.dumps(p.get("props") or {}, ensure_ascii=False))
+            r = self.node_create(gid, d)
+            return {"executed": True, "simulated": False, "backend": "postgresql",
+                    "summary": "已新增节点「%s」" % d.name, "data": r}
+        if ctype == "update_node":
+            nid = int(p.get("id") or 0)
+            old = storage.one("SELECT * FROM tb_graph_node WHERE graph_id=? AND id=?", (gid, nid))
+            if not old:
+                raise HTTPException(404, "节点不存在")
+            name = str(p.get("name") or old["name"])
+            eid = int(p.get("entity_id") or old.get("entity_id") or 0)
+            props = p.get("props")
+            if props is None:
+                try:
+                    props = json.loads(old.get("props") or "{}")
+                except Exception:
+                    props = {}
+            r = self.node_update(gid, nid, NodeIn(
+                entity_id=eid, name=name, props=json.dumps(props, ensure_ascii=False)))
+            return {"executed": True, "simulated": False, "backend": "postgresql",
+                    "summary": "已更新节点「%s」" % name, "data": r}
+        if ctype == "delete_node":
+            self.node_delete(gid, int(p.get("id") or 0))
+            return {"executed": True, "simulated": False, "backend": "postgresql",
+                    "summary": "已删除节点 #%d" % int(p.get("id") or 0)}
+        if ctype == "create_edge":
+            d = EdgeIn(source_id=int(p.get("source_id") or 0), target_id=int(p.get("target_id") or 0),
+                       rel_type=str(p.get("rel_type") or "关联"),
+                       props=json.dumps(p.get("props") or {}, ensure_ascii=False))
+            r = self.edge_create(gid, d)
+            return {"executed": True, "simulated": False, "backend": "postgresql",
+                    "summary": "已新增关系「%s」" % d.rel_type, "data": r}
+        if ctype == "delete_edge":
+            self.edge_delete(gid, int(p.get("id") or 0))
+            return {"executed": True, "simulated": False, "backend": "postgresql",
+                    "summary": "已删除关系 #%d" % int(p.get("id") or 0)}
+        if ctype == "query":
+            return {"executed": False, "simulated": False, "backend": "postgresql",
+                    "summary": "AI 解析为只读查询，未产生写入",
+                    "data": self.graph_query(gid, str(p.get("keyword") or ""))}
+        raise HTTPException(400, "不支持的命令类型：" + ctype)
+
+    def execute(self, gid, b):
+        """预览确认后执行：安全网关 + 写守卫 + 版本快照 + 命令审计"""
+        g = self._require_editable(gid)
+        if not b.confirmed:
+            raise HTTPException(400, "请先确认执行（confirmed=true）")
+        stmt = (b.command or "").strip()
+        if not stmt:
+            raise HTTPException(400, "待执行语句不能为空")
+        self._assert_safe(stmt)
+        source = (b.source or "manual").lower()
+        ctype = (b.command_type or "").strip()
+        params = b.params or {}
+        is_neo = g["db_type"] == "neo4j"
+
+        if source == "ai" and ctype and ctype != "unknown":
+            if is_neo:
+                j = storage.neo4j_exec(self._gcfg(g), stmt, params or None)
+                data = j.get("results") or []
+                rows = (data[0].get("data", []) if data else [])
+                result = {"executed": True, "simulated": False, "backend": "neo4j",
+                          "summary": "Neo4j 命令已执行，返回 %d 行" % len(rows), "rows": len(rows)}
+                storage.save_version(gid, "execute_ai", "%s：%s" % (ctype, stmt[:80]))
+            else:
+                # 结构化 CRUD 内部已 save_version
+                result = self._execute_structured(gid, g, ctype, params)
+        else:
+            if is_neo:
+                j = storage.neo4j_exec(self._gcfg(g), stmt)
+                data = j.get("results") or []
+                rows = (data[0].get("data", []) if data else [])
+                result = {"executed": True, "simulated": False, "backend": "neo4j",
+                          "summary": "Cypher 已执行，返回 %d 行" % len(rows), "rows": len(rows)}
+            else:
+                result = {"executed": False, "simulated": True, "backend": "postgresql",
+                          "summary": "PostgreSQL 模式仅模拟执行，未真实写入",
+                          "note": "写入请使用编辑模式或 AI 命令（结构化 CRUD）"}
+            storage.save_version(gid, "execute_manual", "手动语句（%s）" % ("Neo4j" if is_neo else "PG 模拟"))
+
+        result["command_type"] = ctype or "execute_raw"
+        result["source"] = source
+        storage.command_audit(gid, source, ctype or "execute_raw", stmt, params, result)
+        return result
+
+    def command_audit_list(self, gid, limit=100):
+        self._get_graph(gid)
+        return storage.command_audit_list(gid, limit)

@@ -49,3 +49,17 @@ export async function graphNeighbors(gid, nid, depth = 1) { return api(gpath(`/a
 export async function graphQuery(gid, cypher) { return api(gpath(`/api/graphs/v2/${gid}/query`), { method: 'POST', body: { cypher } }) }
 export async function graphStats(gid) { return api(gpath(`/api/graphs/v2/${gid}/stats`)) }
 export async function graphExport(gid, nodeIds = []) { return api(gpath(`/api/graphs/v2/${gid}/export?node_ids=${encodeURIComponent((nodeIds || []).join(','))}`)) }
+
+/** ===== V2 编辑器：节点/关系 CRUD + AI 命令生成 + 预览确认执行 ===== */
+export async function graphNodeCreate(gid, body) { return api(gpath(`/api/graphs/v2/${gid}/nodes`), { method: 'POST', body }) }
+export async function graphNodeUpdate(gid, nid, body) { return api(gpath(`/api/graphs/v2/${gid}/nodes/${nid}`), { method: 'PUT', body }) }
+export async function graphNodeDelete(gid, nid) { return api(gpath(`/api/graphs/v2/${gid}/nodes/${nid}`), { method: 'DELETE' }) }
+export async function graphEdgeCreate(gid, body) { return api(gpath(`/api/graphs/v2/${gid}/edges`), { method: 'POST', body }) }
+export async function graphEdgeUpdate(gid, eid, body) { return api(gpath(`/api/graphs/v2/${gid}/edges/${eid}`), { method: 'PUT', body }) }
+export async function graphEdgeDelete(gid, eid) { return api(gpath(`/api/graphs/v2/${gid}/edges/${eid}`), { method: 'DELETE' }) }
+/** 自然语言 → 生成命令（只生成不执行） */
+export async function graphAiCommand(gid, intent, mode = 'graph') { return api(gpath(`/api/graphs/v2/${gid}/ai-command`), { method: 'POST', body: { intent, mode } }) }
+/** 预览确认后执行；source: manual | ai */
+export async function graphExecute(gid, body) { return api(gpath(`/api/graphs/v2/${gid}/execute`), { method: 'POST', body }) }
+/** 命令执行审计（只读） */
+export async function graphCommandAudit(gid, limit = 100) { return api(gpath(`/api/graphs/v2/${gid}/command-audit?limit=${limit}`)) }

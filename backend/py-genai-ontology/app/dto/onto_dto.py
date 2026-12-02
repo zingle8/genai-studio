@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """本体知识服务请求模型（DTO 层，迁移自 app/main.py）"""
+from typing import List
+
 from pydantic import BaseModel
 
 
@@ -55,6 +57,7 @@ class ReasonIn(BaseModel):
 
 
 class ConstraintIn(BaseModel):
+    ontologyId: int = 0            # 更新 / 删除时定位所属本体
     name: str
     ctype: str = "Cardinality"     # Cardinality / Dependency / Disjoint / Value Range
     expr: str = ""
@@ -73,3 +76,63 @@ class RuleIn(BaseModel):
 
 class VersionCommitIn(BaseModel):
     note: str = ""                 # 提交说明 / 变更摘要
+
+
+# ===== V2 编辑能力：事件 / 个体 / 时间 / 阶段 / 定义 / AI 命令 =====
+class EventIn(BaseModel):
+    name: str
+    kind: str = "属性变化"
+    description: str = ""
+    rule_ref: str = ""
+    severity: str = "info"         # info / ok / warn
+    occurred_at: str = ""          # 空则取当前时间
+
+
+class IndividualIn(BaseModel):
+    iri: str
+    type_name: str = ""
+    props: str = ""
+    note: str = ""
+
+
+class TimelineIn(BaseModel):
+    name: str
+    ttype: str = "Instant"         # Instant / Interval
+    rel: str = ""
+    owner: str = ""
+    pos: int = 0
+    width: int = 10
+
+
+class StageItem(BaseModel):
+    stage_key: str
+    name: str = ""
+    description: str = ""
+    deliverables: str = ""
+    status: str = "未开始"
+
+
+class StagesIn(BaseModel):
+    stages: List[StageItem]
+
+
+class DefItem(BaseModel):
+    def_key: str
+    title: str = ""
+    content: str = ""
+    points: str = ""               # 要点，每行一条
+
+
+class DefsIn(BaseModel):
+    defs: List[DefItem]
+
+
+class AiCommandIn(BaseModel):
+    intent: str
+    mode: str = "onto"             # onto / graph
+
+
+class ExecuteIn(BaseModel):
+    command: str
+    confirmed: bool = False
+    source: str = "manual"         # manual / ai

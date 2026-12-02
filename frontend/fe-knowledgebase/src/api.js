@@ -102,3 +102,23 @@ export function kbHits(kid) { return reqKb(`/api/kb/v2/${kid}/hits`) }
 /* 检索 */
 export function kbSearch(kid, q, topK = 5) { return reqKb(`/api/kb/v2/${kid}/search?q=${encodeURIComponent(q)}&top_k=${topK}`) }
 export function kbSemanticSearch(kid, q, topK = 5) { return reqKb(`/api/kb/v2/${kid}/semantic_search?q=${encodeURIComponent(q)}&top_k=${topK}`) }
+
+/* 黄金答案库：单条 / Excel 批量 / 列表 / 编辑 / 删除 */
+export function answerList(kid, page = 1, size = 10) { return reqKb(`/api/kb/v2/${kid}/answers?page=${page}&size=${size}`) }
+export function answerCreate(kid, data) { return postJson(`/api/kb/v2/${kid}/answers`, data) }
+export function answerUpdate(kid, aid, data) { return putJson(`/api/kb/v2/${kid}/answers/${aid}`, data) }
+export function answerDelete(kid, aid) { return delReq(`/api/kb/v2/${kid}/answers/${aid}`) }
+export function answerBatch(kid, file) {
+  const token = localStorage.getItem('genai_token') || ''
+  const fd = new FormData()
+  if (file) fd.append('file', file)
+  return fetch(withBase(`/api/kb/v2/${kid}/answers/batch`), {
+    method: 'POST',
+    headers: token ? { Authorization: token } : {},
+    body: fd
+  }).then(r => r.json()).then(r => {
+    if (r && r.detail !== undefined && r.code === undefined) throw new Error(String(r.detail))
+    if (r && r.code !== undefined && r.code !== 0) throw new Error(r.message || r.detail || '批量上传失败')
+    return r && r.data !== undefined ? r.data : r
+  })
+}

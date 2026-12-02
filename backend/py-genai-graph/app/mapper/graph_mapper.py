@@ -175,6 +175,41 @@ def json_dump(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+# ===== V2 编辑器：命令生成/执行审计表 =====
+_COMMAND_AUDIT_SQL = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'sql', 'command_audit.sql'))
+
+
+def ensure_command_audit_table():
+    """幂等执行 sql/command_audit.sql；文件缺失时以内嵌 DDL 兜底"""
+    try:
+        with open(_COMMAND_AUDIT_SQL, encoding='utf-8') as f:
+            script = f.read()
+    except OSError:
+        script = """
+        CREATE TABLE IF NOT EXISTS tb_graph_command_audit(
+          id SERIAL PRIMARY KEY, graph_id INTEGER NOT NULL,
+          source TEXT DEFAULT 'manual', command_type TEXT DEFAULT '',
+          statement TEXT DEFAULT '', params JSONB DEFAULT '{}'::jsonb,
+          result JSONB DEFAULT '{}'::jsonb, operator TEXT DEFAULT 'system',
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS idx_graph_cmd_audit ON tb_graph_command_audit(graph_id, id DESC);
+        """
+    execute_script(DSN, script)
+
+
+def command_audit(gid, source, command_type, statement, params, result):
+    """记录一次命令生成/执行（AI 预览与确认执行均可埋点）"""
+    run("INSERT INTO tb_graph_command_audit(graph_id, source, command_type, statement, params, result, operator) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (gid, source or "manual", command_type or "", (statement or "")[:2000],
+         json_dump(params or {}), json_dump(result or {}), current_operator()))
+
+
+def command_audit_list(gid, limit=100):
+    return rows("SELECT id, graph_id, source, command_type, statement, result, operator, created_at "
+                "FROM tb_graph_command_audit WHERE graph_id=? ORDER BY id DESC LIMIT ?", (gid, limit))
+
+
 # ===== Neo4j（HTTP API，免驱动） =====
 def neo4j_exec(cfg, cypher, params=None):
     """执行 Cypher（经 7474 HTTP 事务端点）"""
@@ -270,4 +305,5 @@ init_db()
 migrate_source_module()
 migrate_ensure_space()
 ensure_scene_table()
+ensure_command_audit_table()
 seed_demo()

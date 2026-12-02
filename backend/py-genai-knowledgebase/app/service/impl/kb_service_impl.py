@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """知识库业务实现（service/impl）：空间/库/文档/检索的编排与多存储后端路由（es/pg）"""
+import json
+
 from fastapi import HTTPException
 
 from app.config.settings import settings
@@ -16,9 +18,10 @@ class KbServiceImpl(KbService):
                 {"value": "es", "label": "Elasticsearch"},
                 {"value": "pg", "label": "PostgreSQL"}],
             "kbTypes": [
-                {"value": "golden_answer", "label": "Golden Answer（标准答案库）"},
+                {"value": "golden_answer", "label": "黄金答案库（标准问答）"},
+                {"value": "file", "label": "文件知识库（按扩展名自动解析）"},
                 {"value": "qa", "label": "QA 问答对"},
-                {"value": "doc", "label": "文档知识"},
+                {"value": "doc", "label": "文档知识库（兼容）"},
                 {"value": "faq", "label": "FAQ"}],
             "chunkModes": [
                 {"value": "paragraph", "label": "按段落"},
@@ -103,11 +106,18 @@ class KbServiceImpl(KbService):
         if b.db_type not in ("es", "pg"):
             raise HTTPException(400, "存储仅支持 Elasticsearch / PostgreSQL")
 
+    @staticmethod
+    def _require_kb_type(b) -> None:
+        """知识库类型校验：file 为新增，doc/qa/faq 保留兼容"""
+        if b.kb_type not in ("golden_answer", "file", "doc", "qa", "faq"):
+            raise HTTPException(400, "kb_type 仅支持 golden_answer / file / doc / qa / faq")
+
     def kb_create(self, b) -> dict:
         if not b.name.strip():
             raise HTTPException(400, "name 不能为空")
         self._require_space(b.space_id)
         self._require_db_type(b)
+        self._require_kb_type(b)
         if b.db_type == "es" and not storage.es_ping(storage.jload(b.db_config, {})):
             raise HTTPException(400, "ES 连接失败，请检查地址/凭据")
         if b.db_type == "pg" and not storage.pg_ping(storage.jload(b.db_config, {})):
@@ -130,6 +140,7 @@ class KbServiceImpl(KbService):
             raise HTTPException(404, "知识库不存在")
         self._require_space(b.space_id)
         self._require_db_type(b)
+        self._require_kb_type(b)
         storage.run(
             "UPDATE tb_kb SET name=?, description=?, space_id=?, db_type=?, db_config=?, kb_type=?, chunk_mode=?, chunk_len=?, embedding_model=?, reranker_model=? WHERE id=?",
             (b.name.strip(), b.description, b.space_id, b.db_type, b.db_config, b.kb_type,
@@ -149,27 +160,29 @@ class KbServiceImpl(KbService):
                     pass
 
     # ===== 文档 =====
-    def doc_add(self, kid: int, name: str, text: str, file_bytes: bytes | None) -> dict:
+    def doc_add(self, kid: int, name: str, text: str, file_bytes: bytes | None, filename: str = "") -> dict:
         kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
         if not kb:
             raise HTTPException(404, "知识库不存在")
-        if file_bytes is not None:
-            try:
-                text = file_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                text = file_bytes.decode("utf-8", errors="ignore")
+        # 按扩展名解析：txt/md/json/html/csv/excel/pdf；无法解析时降级纯文本并给出说明
+        text, parse_type, parse_note = storage.parse_upload(filename or name, file_bytes, text)
         if not text.strip():
-            raise HTTPException(400, "文档内容为空")
+            raise HTTPException(400, "文档内容为空（文件解析后无有效文本）")
         chunks = storage.split_text(text, kb.get("chunk_mode") or "paragraph", kb.get("chunk_len") or 500)
+        metadata = {"parse_type": parse_type}
+        if parse_note:
+            metadata["parse_note"] = parse_note
         did = storage.run(
-            "INSERT INTO tb_kb_doc(kb_id, name, source, size, chunks, status) VALUES(?,?,?,?,?, 'ready')",
-            (kid, name, "upload", len(text), len(chunks)))
+            "INSERT INTO tb_kb_doc(kb_id, name, source, size, chunks, status, metadata) VALUES(?,?,?,?,?, 'ready', ?)",
+            (kid, name, "upload", len(text), len(chunks), json.dumps(metadata, ensure_ascii=False)))
         try:
             backend = storage.insert_chunks(kb, kid, did, name, chunks)
         except Exception as e:
             storage.run("DELETE FROM tb_kb_doc WHERE id=?", (did,))
             raise HTTPException(400, f"分块写入 {kb.get('db_type')} 失败：{e}")
-        return {"id": did, "name": name, "chunks": len(chunks), "size": len(text), "backend": kb.get("db_type")}
+        return {"id": did, "name": name, "chunks": len(chunks), "size": len(text),
+                "backend": kb.get("db_type"), "parse_type": parse_type,
+                "parse_note": parse_note, "parse_backend": backend}
 
     def doc_list(self, kid: int, page: int = 1, size: int = 10) -> dict:
         """文档列表（分页），并富化 空间ID/空间名、知识库ID/知识库名 字段"""
@@ -227,7 +240,11 @@ class KbServiceImpl(KbService):
             try:
                 return storage.search_chunks(kb, kid, q, top_k)
             except Exception as e:
-                raise HTTPException(400, f"{t} 检索失败：{e}")
+                # 后端不可用时降级到内置 MySQL 分块，保证问答/文档仍可检索
+                try:
+                    return storage.search_chunks({"db_type": "mysql"}, kid, q, top_k)
+                except Exception:
+                    raise HTTPException(400, f"{t} 检索失败：{e}")
         # 内置：多词关键词打分
         terms = [x for x in q.replace("，", " ").replace("。", " ").split() if x] or [q.strip()]
         chunks = storage.rows("SELECT id, doc_id, idx, content FROM tb_kb_chunk WHERE kb_id=?", (kid,))
@@ -409,3 +426,83 @@ class KbServiceImpl(KbService):
     def hits(self, kid: int) -> dict:
         self._require_kb(kid)
         return storage.hits(kid)
+
+    # ===== v2 增量能力：黄金答案库（每条问答独立文档 + 分块）=====
+    def _insert_answer_doc(self, kb, kid, question, reason, answer):
+        """一条问答 = 独立文档 + 分块 + tb_kb_answer 记录"""
+        text = "问题：%s\n原因/参考文档：%s\n回复：%s" % (question, reason, answer)
+        chunks = storage.split_text(text, kb.get("chunk_mode") or "paragraph", kb.get("chunk_len") or 500)
+        doc_name = question[:200] or "未命名问答"
+        meta = {"source": "answer", "question": question, "reason": reason, "answer": answer}
+        did = storage.run(
+            "INSERT INTO tb_kb_doc(kb_id,name,source,size,chunks,status,metadata) VALUES(?,?,?,?,?, 'ready', ?)",
+            (kid, doc_name, "answer", len(text), len(chunks), json.dumps(meta, ensure_ascii=False)))
+        try:
+            storage.insert_answer_chunks(kb, kid, did, doc_name, chunks, question, answer)
+        except Exception as e:
+            storage.run("DELETE FROM tb_kb_doc WHERE id=?", (did,))
+            raise RuntimeError("问答分块写入失败：%s" % e)
+        return storage.answer_create(kid, did, question, reason, answer)
+
+    def answer_create(self, kid, b) -> dict:
+        kb = self._require_kb(kid)
+        question, answer = (b.question or "").strip(), (b.answer or "").strip()
+        if not question or not answer:
+            raise HTTPException(400, "问题和回复（答案）不能为空")
+        return self._insert_answer_doc(kb, kid, question, (b.reason or "").strip(), answer)
+
+    def answer_batch(self, kid, raw, filename) -> dict:
+        kb = self._require_kb(kid)
+        rows_, parse_type, note = storage.parse_answer_rows(filename or "batch.csv", raw)
+        success, failed, errors = 0, 0, []
+        for i, r in enumerate(rows_, 1):
+            q, a = str(r.get("question") or "").strip(), str(r.get("answer") or "").strip()
+            if not q or not a:
+                failed += 1
+                errors.append("第 %d 条：问题或回复为空" % i)
+                continue
+            try:
+                self._insert_answer_doc(kb, kid, q, str(r.get("reason") or "").strip(), a)
+                success += 1
+            except Exception as e:
+                failed += 1
+                errors.append("第 %d 条：%s" % (i, str(e)[:120]))
+        return {"total": len(rows_), "success": success, "failed": failed,
+                "errors": errors[:20], "parse_type": parse_type, "parse_note": note}
+
+    def answer_list(self, kid, page=1, size=10) -> dict:
+        self._require_kb(kid)
+        return storage.answer_list(kid, page, size)
+
+    def answer_update(self, kid, aid, b) -> dict:
+        kb = self._require_kb(kid)
+        old = storage.answer_get(kid, aid)
+        if not old:
+            raise HTTPException(404, "问答不存在")
+        question, answer = (b.question or "").strip(), (b.answer or "").strip()
+        if not question or not answer:
+            raise HTTPException(400, "问题和回复（答案）不能为空")
+        reason = (b.reason or "").strip()
+        updated = storage.answer_update(kid, aid, question, reason, answer)
+        # 同步更新文档与分块，保证检索召回的是最新问答
+        text = "问题：%s\n原因/参考文档：%s\n回复：%s" % (question, reason, answer)
+        chunks = storage.split_text(text, kb.get("chunk_mode") or "paragraph", kb.get("chunk_len") or 500)
+        doc_name = question[:200] or "未命名问答"
+        meta = {"source": "answer", "question": question, "reason": reason, "answer": answer}
+        storage.run("UPDATE tb_kb_doc SET name=?, size=?, chunks=?, metadata=? WHERE id=? AND kb_id=?",
+                    (doc_name, len(text), len(chunks), json.dumps(meta, ensure_ascii=False), old["docId"], kid))
+        storage.refresh_answer_chunks(kb, kid, old["docId"], doc_name, chunks, question, answer)
+        return updated
+
+    def answer_delete(self, kid, aid) -> None:
+        old = storage.answer_get(kid, aid)
+        if not old:
+            raise HTTPException(404, "问答不存在")
+        kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if kb and old.get("docId"):
+            try:
+                storage.delete_doc_chunks(kb, kid, old["docId"])
+            except Exception:
+                pass  # 后端不可用不阻断问答删除
+            storage.run("DELETE FROM tb_kb_doc WHERE id=? AND kb_id=?", (old["docId"], kid))
+        storage.answer_delete(kid, aid)

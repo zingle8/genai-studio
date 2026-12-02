@@ -66,6 +66,15 @@
           <div v-if="!spaceGraphs.length" class="v2-empty-sm">该空间暂无图谱，可点上方「新建」</div>
         </div>
 
+        <template v-if="editMode">
+          <div class="v2-panel-title">编辑工具 <span class="v2-hint">{{ backendLabel }}</span></div>
+          <div class="v2-edit-btns">
+            <button class="v2-btn sm" @click="openNodeForm(null)">＋ 节点</button>
+            <button class="v2-btn sm" @click="openEdgeForm(null)">＋ 关系</button>
+          </div>
+          <div class="v2-note">编辑模式下点击节点 / 边可编辑或删除；所有写入会生成版本快照并记录审计。</div>
+        </template>
+
         <div class="v2-panel-title">侧边栏抽屉</div>
         <div class="v2-drawer-row">
           <span class="v2-mini-tag">Perspective</span>
@@ -123,6 +132,11 @@
                 <span class="v2-hint">{{ visibleNodes.length }} 节点 / {{ visibleEdges.length }} 边</span>
               </div>
               <div class="v2-spacer"></div>
+              <div class="v2-float gap">
+                <button class="v2-btn sm" :class="{ 'edit-on': editMode }"
+                        :disabled="!curGraph || curGraph.editable === false"
+                        @click="toggleEditMode">{{ editMode ? '✓ 编辑模式' : '✎ 编辑模式' }}</button>
+              </div>
               <div class="v2-float gap">
                 <button class="v2-icon" title="缩小" @click="zoomOut">−</button>
                 <span class="v2-zoomval">{{ Math.round(zoom * 100) }}%</span>
@@ -216,17 +230,43 @@
               <button class="v2-btn sm" @click="expandNeighbors">展开邻居</button>
               <button class="v2-btn sm" @click="hideSelected">隐藏该节点</button>
             </div>
+            <div v-if="editMode" class="v2-btn-row">
+              <button class="v2-btn sm primary" @click="openNodeForm(selectedNode)">编辑节点</button>
+              <button class="v2-btn sm danger" @click="delNode(selectedNode)">删除节点</button>
+            </div>
             <div v-if="pathInfo" class="v2-notice">
               <b>最短路径 · {{ pathInfo.hops }} 跳</b><br />
               <template v-if="pathInfo.found">{{ pathNames }}</template>
               <template v-else>两节点之间无可达路径</template>
             </div>
           </template>
-          <div v-else class="v2-empty-sm" style="padding:24px 0">点击图中的节点，查看属性、关系并执行操作</div>
+          <template v-else-if="selectedEdge">
+            <div class="v2-insp-head">
+              <span class="v2-mini-tag accent">关系</span>
+              <b>{{ selectedEdge.rel }}</b>
+              <span class="v2-mini-tag gray">#{{ selectedEdge.id }}</span>
+            </div>
+            <div class="v2-kv">
+              <div><span>起点</span><span>{{ edgeSourceName }}</span></div>
+              <div><span>终点</span><span>{{ edgeTargetName }}</span></div>
+              <div><span>关系类型</span><span>{{ selectedEdge.rel }}</span></div>
+            </div>
+            <div v-if="editMode" class="v2-btn-row">
+              <button class="v2-btn sm primary" @click="openEdgeForm(selectedEdge)">编辑关系</button>
+              <button class="v2-btn sm danger" @click="delEdge(selectedEdge)">删除关系</button>
+            </div>
+          </template>
+          <div v-else class="v2-empty-sm" style="padding:24px 0">点击图中的节点或边查看详情；开启编辑模式后可增删改</div>
         </div>
 
-        <div class="v2-panel-title border">查询结果 <span class="v2-hint">{{ queryBackend }}</span></div>
-        <div class="v2-query-result">
+        <div class="v2-panel-title border">
+          <div class="v2-tabs mini">
+            <button :class="{ on: rightTab === 'query' }" @click="rightTab = 'query'">查询结果</button>
+            <button :class="{ on: rightTab === 'cmd' }" @click="rightTab = 'cmd'">命令执行</button>
+          </div>
+          <span class="v2-hint">{{ rightTab === 'query' ? queryBackend : backendLabel }}</span>
+        </div>
+        <div v-show="rightTab === 'query'" class="v2-query-result">
           <template v-if="queryResult">
             <div class="v2-qmeta"><span class="v2-mini-tag green">执行成功</span><span class="v2-hint">{{ queryResult.count }} 行 · {{ queryResult.backend }}</span></div>
             <div class="v2-qtable-wrap">
@@ -246,6 +286,63 @@
 RETURN n, r, m LIMIT 10
 
 // 顶部输入实体名或 Cypher，点击「查询」执行</pre>
+        </div>
+
+        <div v-show="rightTab === 'cmd'" class="v2-cmd-panel">
+          <div class="v2-cmd-tip">
+            <b>{{ backendLabel }}</b>{{ curGraph && curGraph.db_type === 'neo4j' ? '：可写 Cypher，确认后真实执行。' : '：SQL 仅作预览，写入请用编辑模式或 AI 命令（结构化 CRUD）。' }}
+            <button class="v2-link" @click="showAudit">审计记录</button>
+          </div>
+          <pre v-if="auditText" class="v2-code v2-audit">{{ auditText }}</pre>
+
+          <label class="v2-cmd-label">手动语句（Cypher / SQL）</label>
+          <textarea v-model="cmdText" class="v2-cmd-area" rows="4"
+                    placeholder="MATCH (n:Graph_1) RETURN n LIMIT 10"></textarea>
+          <div class="v2-btn-row">
+            <button class="v2-btn sm" :disabled="!cmdText.trim() || busy.cmd" @click="previewManual">
+              {{ busy.cmd ? '检查中…' : '预览命令' }}</button>
+            <button class="v2-btn sm" @click="cmdText = ''; cmdPreview = null; cmdResult = null">清空</button>
+          </div>
+
+          <div class="v2-cmd-sep"></div>
+
+          <label class="v2-cmd-label">AI 生成命令（自然语言）</label>
+          <input v-model="aiIntent" class="v2-input" placeholder="如：新增节点 张三 类型 员工"
+                 @keydown.enter="genAiCommand" />
+          <div class="v2-btn-row">
+            <button class="v2-btn sm primary" :disabled="!aiIntent.trim() || busy.ai" @click="genAiCommand">
+              {{ busy.ai ? '生成中…' : '✦ AI 生成命令' }}</button>
+          </div>
+          <div class="v2-ai-examples">
+            <span v-for="ex in aiExamples" :key="ex" class="v2-chip" @click="aiIntent = ex; genAiCommand()">{{ ex }}</span>
+          </div>
+
+          <div v-if="cmdPreview" class="v2-preview">
+            <div class="v2-preview-head">
+              <b>{{ cmdPreview.command_type }}</b>
+              <span class="v2-mini-tag" :class="riskClass(cmdPreview.risk)">风险 {{ cmdPreview.risk }}</span>
+              <span class="v2-hint">{{ cmdPreview.source === 'ai' ? 'AI 生成' : '手动输入' }}</span>
+            </div>
+            <div class="v2-preview-desc">{{ cmdPreview.preview }}</div>
+            <pre class="v2-code">{{ cmdPreview.statement }}</pre>
+            <div v-if="cmdPreview.note" class="v2-qnote">{{ cmdPreview.note }}</div>
+            <div class="v2-btn-row">
+              <button class="v2-btn sm primary" :disabled="busy.exec || !cmdPreview.statement" @click="runExecute">
+                {{ busy.exec ? '执行中…' : '确认执行' }}</button>
+              <button class="v2-btn sm" @click="cmdPreview = null">取消</button>
+            </div>
+          </div>
+
+          <div v-if="cmdResult" class="v2-cmd-result">
+            <div class="v2-qmeta">
+              <span class="v2-mini-tag" :class="cmdResult.simulated ? 'gray' : 'green'">
+                {{ cmdResult.simulated ? '模拟执行' : '已执行' }}</span>
+              <span class="v2-hint">{{ cmdResult.backend }} · {{ cmdResult.command_type }}</span>
+            </div>
+            <div class="v2-preview-desc">{{ cmdResult.summary }}</div>
+            <div v-if="cmdResult.note" class="v2-qnote">{{ cmdResult.note }}</div>
+            <pre v-if="cmdResult.data" class="v2-code">{{ cmdResultText }}</pre>
+          </div>
         </div>
       </aside>
     </div>
@@ -311,6 +408,62 @@ RETURN n, r, m LIMIT 10
         </div>
       </div>
     </div>
+
+    <!-- 节点新建 / 编辑弹窗 -->
+    <div v-if="nodeModal" class="v2-mask" @click.self="nodeModal = false">
+      <div class="v2-modal">
+        <div class="v2-modal-head">
+          <b>{{ nodeMode === 'edit' ? '编辑节点' : '新建节点' }}</b>
+          <button class="v2-x" @click="nodeModal = false">×</button>
+        </div>
+        <div class="v2-modal-body">
+          <label>实体类型</label>
+          <select v-model.number="nodeForm.entity_id" class="v2-select">
+            <option :value="0">— 无类型 —</option>
+            <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }}</option>
+          </select>
+          <label>节点名称</label>
+          <input v-model="nodeForm.name" class="v2-input" placeholder="如：张三" @keydown.enter="submitNodeForm" />
+          <label>属性（JSON 对象）</label>
+          <textarea v-model="nodeForm.props" class="v2-input v2-textarea" rows="5"
+                    placeholder='{"负责人":"张三","confidence":0.9}'></textarea>
+          <div class="v2-hint">留空或填 {} 表示无属性；属性会展示在 Inspector 中。</div>
+        </div>
+        <div class="v2-modal-foot">
+          <button class="v2-btn" @click="nodeModal = false">取消</button>
+          <button class="v2-btn primary" :disabled="saving" @click="submitNodeForm">{{ saving ? '保存中…' : '保存' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 关系新建 / 编辑弹窗 -->
+    <div v-if="edgeModal" class="v2-mask" @click.self="edgeModal = false">
+      <div class="v2-modal">
+        <div class="v2-modal-head">
+          <b>{{ edgeMode === 'edit' ? '编辑关系' : '新建关系' }}</b>
+          <button class="v2-x" @click="edgeModal = false">×</button>
+        </div>
+        <div class="v2-modal-body">
+          <label>起点节点</label>
+          <select v-model="edgeForm.source_id" class="v2-select">
+            <option v-for="n in allNodes" :key="n.id" :value="n.id">{{ n.name }}（#{{ n.id }}）</option>
+          </select>
+          <label>关系类型</label>
+          <input v-model="edgeForm.rel_type" class="v2-input" placeholder="works_in / belongs_to" @keydown.enter="submitEdgeForm" />
+          <label>终点节点</label>
+          <select v-model="edgeForm.target_id" class="v2-select">
+            <option v-for="n in allNodes" :key="n.id" :value="n.id">{{ n.name }}（#{{ n.id }}）</option>
+          </select>
+          <label>属性（JSON 对象）</label>
+          <textarea v-model="edgeForm.props" class="v2-input v2-textarea" rows="3" placeholder='{}'></textarea>
+          <div class="v2-hint">Neo4j 后端不支持修改/删除已有关系类型，请删除后重建。</div>
+        </div>
+        <div class="v2-modal-foot">
+          <button class="v2-btn" @click="edgeModal = false">取消</button>
+          <button class="v2-btn primary" :disabled="saving" @click="submitEdgeForm">{{ saving ? '保存中…' : '保存' }}</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -320,6 +473,9 @@ import {
   graphSpaces, graphList, graphCreate, graphUpdate, graphDelete,
   graphNodes, graphEdges, graphEntities, graphScenes, graphSceneCreate, graphSceneDelete,
   graphShortestPath, graphNeighbors, graphQuery, graphStats, graphExport,
+  graphNodeCreate, graphNodeUpdate, graphNodeDelete,
+  graphEdgeCreate, graphEdgeUpdate, graphEdgeDelete,
+  graphAiCommand, graphExecute, graphCommandAudit,
 } from '../api'
 
 const PALETTE = ['#0d9488', '#e08a0c', '#2563eb', '#dc4a63', '#7c3aed', '#64748b', '#0891b2', '#be123c']
@@ -353,7 +509,31 @@ const queryText = ref('')
 const queryResult = ref(null)
 const queryBackend = ref('Cypher / nGQL')
 const lastLatency = ref(0)
-const busy = reactive({ query: false })
+const busy = reactive({ query: false, ai: false, cmd: false, exec: false })
+
+// ===== 编辑能力：UI 编辑 / 命令执行 =====
+const editMode = ref(false)
+const rightTab = ref('query')
+const selectedEdge = ref(null)
+const cmdText = ref('')
+const aiIntent = ref('')
+const cmdPreview = ref(null)   // { command_type, statement, preview, risk, params, source, note }
+const cmdResult = ref(null)
+const auditText = ref('')
+const aiExamples = [
+  '新增节点 张三 类型 员工',
+  '删除节点 张三',
+  '把张三的title改成架构师',
+  '新增关系 张三 到 研发部 的 works_in',
+  '删除关系 张三 到 研发部 的 works_in',
+  '查询 员工',
+]
+const nodeModal = ref(false)
+const nodeMode = ref('new')
+const nodeForm = reactive({ id: null, entity_id: 0, name: '', props: '{}' })
+const edgeModal = ref(false)
+const edgeMode = ref('new')
+const edgeForm = reactive({ id: null, source_id: '', rel_type: '', target_id: '', props: '{}' })
 
 const selected = ref(null)
 const pathInfo = ref(null)
@@ -477,6 +657,18 @@ const pathNames = computed(() => ((pathInfo.value && pathInfo.value.nodes) || []
   .map(n => n.name || (nodeById.value[String(n.id)] || {}).name || n.id).join(' → '))
 const layoutName = computed(() => (layouts.find(l => l.key === layout.value) || {}).name || '力导向')
 const sceneTitle = computed(() => pathInfo.value && pathInfo.value.found ? '最短路径子图' : (curGraph.value ? curGraph.value.name : '当前图谱'))
+const edgeSourceName = computed(() => {
+  const e = selectedEdge.value
+  return e ? ((nodeById.value[e.source_id] || {}).name || e.source_id) : ''
+})
+const edgeTargetName = computed(() => {
+  const e = selectedEdge.value
+  return e ? ((nodeById.value[e.target_id] || {}).name || e.target_id) : ''
+})
+const cmdResultText = computed(() => {
+  if (!cmdResult.value || !cmdResult.value.data) return ''
+  try { return JSON.stringify(cmdResult.value.data, null, 2).slice(0, 3000) } catch { return String(cmdResult.value.data) }
+})
 
 // ===== 画布与布局 =====
 function seeded(i) { const x = Math.sin(i * 12.9898 + 3.17) * 43758.5453; return x - Math.floor(x) }
@@ -606,6 +798,7 @@ function toast(msg) {
 function onNodeClick(n, ev) {
   if (ev && ev.shiftKey && selected.value && selected.value !== n.id) { findPath(selected.value, n.id); return }
   selected.value = n.id
+  selectedEdge.value = null
   pathInfo.value = null
 }
 function onNodeClickById(id, ev) {
@@ -615,6 +808,7 @@ function onNodeClickById(id, ev) {
 function onEdgeClick(e) {
   const a = (nodeById.value[e.source_id] || {}).name || e.source_id
   const b = (nodeById.value[e.target_id] || {}).name || e.target_id
+  if (editMode.value) { selected.value = null; pathInfo.value = null; selectedEdge.value = e; return }
   toast(`关系 ${e.rel}：${a} → ${b}`)
 }
 async function findPath(a, b) {
@@ -760,7 +954,7 @@ async function loadGraph() {
     stats.value = rst.code === 0 ? rst.data : null
     scenes.value = rsc.code === 0 ? (rsc.data || []) : []
     lastLatency.value = Math.round(performance.now() - t0)
-    selected.value = null; pathInfo.value = null; queryResult.value = null
+    selected.value = null; selectedEdge.value = null; pathInfo.value = null; queryResult.value = null
     Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
     Object.keys(hiddenNodes).forEach(k => delete hiddenNodes[k])
     zoom.value = 1; pan.x = 0; pan.y = 0
@@ -824,6 +1018,186 @@ async function removeGraph() {
     graphId.value = spaceGraphs.value.length ? spaceGraphs.value[0].id : 0
     await loadGraph()
   } catch (e) { error.value = '删除失败：' + e.message }
+}
+
+// ===== 编辑模式：节点 / 关系 UI 增删改 =====
+function toggleEditMode() {
+  if (!curGraph.value || curGraph.value.editable === false) { toast('当前图谱只读，无法编辑'); return }
+  editMode.value = !editMode.value
+  selectedEdge.value = null
+  toast(editMode.value ? '已进入编辑模式：点击节点/边可编辑或删除' : '已退出编辑模式')
+}
+
+function parseProps(text) {
+  const raw = (text || '').trim() || '{}'
+  try {
+    const v = JSON.parse(raw)
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('不是 JSON 对象')
+    return raw
+  } catch (e) { throw new Error('属性必须是合法 JSON 对象：' + e.message) }
+}
+
+function openNodeForm(node) {
+  if (!graphId.value) { toast('请先选择图谱'); return }
+  nodeMode.value = node ? 'edit' : 'new'
+  nodeForm.id = node ? node.id : null
+  nodeForm.entity_id = node ? Number(node.entity_id || 0) : 0
+  nodeForm.name = node ? node.name : ''
+  nodeForm.props = JSON.stringify(node ? (node.propsObj || {}) : {}, null, 2)
+  nodeModal.value = true
+}
+
+async function submitNodeForm() {
+  if (!nodeForm.name.trim()) { toast('请输入节点名称'); return }
+  let props
+  try { props = parseProps(nodeForm.props) } catch (e) { toast(e.message); return }
+  saving.value = true
+  try {
+    const body = { entity_id: Number(nodeForm.entity_id || 0), name: nodeForm.name.trim(), props }
+    const r = nodeMode.value === 'edit'
+      ? await graphNodeUpdate(graphId.value, nodeForm.id, body)
+      : await graphNodeCreate(graphId.value, body)
+    if (r.code !== 0) throw new Error(r.detail || '保存失败')
+    nodeModal.value = false
+    toast(nodeMode.value === 'edit' ? '节点已更新' : '节点已创建')
+    const rs = await graphList(); if (rs.code === 0) graphs.value = rs.data || []
+    await loadGraph()
+  } catch (e) { error.value = '节点保存失败：' + e.message }
+  finally { saving.value = false }
+}
+
+async function delNode(node) {
+  if (!node) return
+  if (!window.confirm(`确定删除节点「${node.name}」？其关联关系也会一并删除。`)) return
+  try {
+    const r = await graphNodeDelete(graphId.value, node.id)
+    if (r.code !== 0) throw new Error(r.detail || '删除失败')
+    toast('节点已删除')
+    const rs = await graphList(); if (rs.code === 0) graphs.value = rs.data || []
+    await loadGraph()
+  } catch (e) { error.value = '删除节点失败：' + e.message }
+}
+
+function openEdgeForm(edge) {
+  if (!graphId.value) { toast('请先选择图谱'); return }
+  edgeMode.value = edge ? 'edit' : 'new'
+  let p = {}
+  if (edge) { try { p = typeof edge.props === 'string' ? JSON.parse(edge.props || '{}') : (edge.props || {}) } catch { p = {} } }
+  edgeForm.id = edge ? edge.id : null
+  edgeForm.source_id = edge ? edge.source_id : (selected.value || (allNodes.value[0] && allNodes.value[0].id) || '')
+  edgeForm.target_id = edge ? edge.target_id : ''
+  edgeForm.rel_type = edge ? edge.rel : ''
+  edgeForm.props = JSON.stringify(p, null, 2)
+  edgeModal.value = true
+}
+
+async function submitEdgeForm() {
+  if (!edgeForm.source_id || !edgeForm.target_id) { toast('请选择起点和终点节点'); return }
+  if (!edgeForm.rel_type.trim()) { toast('请输入关系类型'); return }
+  let props
+  try { props = parseProps(edgeForm.props) } catch (e) { toast(e.message); return }
+  saving.value = true
+  try {
+    const body = {
+      source_id: edgeForm.source_id, target_id: edgeForm.target_id,
+      rel_type: edgeForm.rel_type.trim(), props,
+    }
+    const r = edgeMode.value === 'edit'
+      ? await graphEdgeUpdate(graphId.value, edgeForm.id, body)
+      : await graphEdgeCreate(graphId.value, body)
+    if (r.code !== 0) throw new Error(r.detail || '保存失败')
+    edgeModal.value = false
+    toast(edgeMode.value === 'edit' ? '关系已更新' : '关系已创建')
+    await loadGraph()
+  } catch (e) { error.value = '关系保存失败：' + e.message }
+  finally { saving.value = false }
+}
+
+async function delEdge(edge) {
+  if (!edge) return
+  if (!window.confirm(`确定删除关系「${edge.rel}」？`)) return
+  try {
+    const r = await graphEdgeDelete(graphId.value, edge.id)
+    if (r.code !== 0) throw new Error(r.detail || '删除失败')
+    toast('关系已删除')
+    await loadGraph()
+  } catch (e) { error.value = '删除关系失败：' + e.message }
+}
+
+// ===== 命令执行：手动预览 + AI 生成 + 确认执行 =====
+function riskClass(risk) {
+  return risk === 'high' ? 'risk-high' : (risk === 'medium' ? 'risk-medium' : 'risk-low')
+}
+
+function previewManual() {
+  const stmt = cmdText.value.trim()
+  if (!stmt) { toast('请输入待执行的语句'); return }
+  busy.cmd = true
+  try {
+    const up = stmt.toUpperCase()
+    const dangerous = /\b(DROP|TRUNCATE|ALTER\s+TABLE|CREATE\s+TABLE|GRANT|REVOKE)\b/.test(up)
+    const noWhere = /\b(DELETE|DETACH\s+DELETE)\b/.test(up) && !/\bWHERE\b/.test(up)
+    let risk = dangerous || noWhere ? 'high'
+      : (/\b(DELETE|DETACH\s+DELETE|SET|UPDATE|INSERT|CREATE|MERGE|REMOVE)\b/.test(up) ? 'medium' : 'low')
+    cmdPreview.value = {
+      command_type: 'execute_raw', statement: stmt, source: 'manual',
+      preview: '手动语句将在确认后交由后端安全网关检查并执行', risk, params: {},
+      note: curGraph.value && curGraph.value.db_type === 'neo4j'
+        ? 'Neo4j：确认后真实执行该 Cypher' : 'PostgreSQL：仅模拟执行，不会真实写入',
+    }
+    cmdResult.value = null
+  } finally { busy.cmd = false }
+}
+
+async function genAiCommand() {
+  const intent = aiIntent.value.trim()
+  if (!intent) { toast('请输入自然语言意图'); return }
+  if (!graphId.value) { toast('请先选择图谱'); return }
+  busy.ai = true; error.value = ''
+  try {
+    const r = await graphAiCommand(graphId.value, intent, 'graph')
+    if (r.code !== 0) throw new Error(r.detail || '生成失败')
+    const d = r.data || {}
+    cmdPreview.value = {
+      command_type: d.command_type || 'unknown', statement: d.statement || '',
+      cypher: d.cypher || '', sql: d.sql || '', preview: d.preview || '',
+      risk: d.risk || 'low', params: d.params || {}, source: 'ai', note: d.note || '',
+      supported: d.supported !== false,
+    }
+    cmdResult.value = null
+    if (d.supported === false) toast('未识别意图，可参考示例改写或手动输入语句')
+  } catch (e) { error.value = 'AI 生成命令失败：' + e.message }
+  finally { busy.ai = false }
+}
+
+async function runExecute() {
+  const p = cmdPreview.value
+  if (!p || !p.statement) { toast('没有可执行的语句'); return }
+  busy.exec = true; error.value = ''
+  try {
+    const r = await graphExecute(graphId.value, {
+      command: p.statement, confirmed: true, source: p.source,
+      command_type: p.command_type === 'execute_raw' ? '' : p.command_type,
+      params: p.params || {},
+    })
+    if (r.code !== 0) throw new Error(r.detail || '执行失败')
+    cmdResult.value = r.data || {}
+    toast(cmdResult.value.simulated ? '已模拟执行（未真实写入）' : '命令执行成功')
+    await loadGraph()
+  } catch (e) { error.value = '执行命令失败：' + e.message }
+  finally { busy.exec = false }
+}
+
+async function showAudit() {
+  if (!graphId.value) return
+  try {
+    const r = await graphCommandAudit(graphId.value, 20)
+    if (r.code !== 0) throw new Error(r.detail || '加载失败')
+    const rows = r.data || []
+    auditText.value = rows.length
+      ? rows.map(x => `#${x.id} ${x.created_at || ''} ${x.source}/${x.command_type} ${x.operator || 'system'}\n  ${(x.statement || '').slice(0, 120)}`).join('\n')
+      : '暂无命令执行记录'
+  } catch (e) { toast('审计记录加载失败：' + e.message) }
 }
 
 // ===== 场景 =====
@@ -965,6 +1339,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
   padding: 0 10px; font-size: 12.5px; outline: none; background: #fff; color: var(--ink);
 }
 .v2-input:focus { border-color: var(--kg); box-shadow: 0 0 0 3px var(--kg-soft) }
+.v2-textarea { height: auto; padding: 8px 10px; resize: vertical; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.5 }
 .v2-btn {
   height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--line);
   background: #fff; color: var(--ink); font-size: 12.5px; font-weight: 500; white-space: nowrap;
@@ -977,6 +1352,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
 .v2-btn.danger:hover { background: #fdecee; border-color: #f6b8c2 }
 .v2-btn.sm { height: 26px; padding: 0 9px; font-size: 11.5px }
 .v2-btn:disabled { opacity: .45; cursor: not-allowed }
+.v2-btn.edit-on { background: #fff7ed; border-color: #e0671b; color: #9a3412; font-weight: 600 }
 .v2-select {
   height: 32px; border: 1px solid var(--line); border-radius: 6px; background: #fff;
   color: var(--ink); font-size: 12.5px; padding: 0 8px; outline: none; max-width: 210px;
@@ -986,6 +1362,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
 .v2-tabs { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex-shrink: 0 }
 .v2-tabs button { height: 30px; padding: 0 14px; font-size: 12.5px; color: var(--text-secondary, #6b7280); background: #fff }
 .v2-tabs button.on { background: var(--kg); color: #fff; font-weight: 600 }
+.v2-tabs.mini button { height: 24px; padding: 0 10px; font-size: 11px }
 
 /* 上下文栏 */
 .v2-ctx {
@@ -1045,6 +1422,9 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
 .v2-mini-tag.accent { background: var(--kg-soft); color: var(--kg-dark) }
 .v2-mini-tag.green { background: #e8f7f1; color: #059669 }
 .v2-mini-tag.gray { background: #f1f5f9; color: #64748b }
+.v2-mini-tag.risk-low { background: #e8f7f1; color: #059669 }
+.v2-mini-tag.risk-medium { background: #fff7ed; color: #c2410c }
+.v2-mini-tag.risk-high { background: #fdecee; color: #b91c1c }
 
 /* 场景列表 */
 .v2-scenes { padding: 0 8px; max-height: 120px; overflow-y: auto }
@@ -1073,6 +1453,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
 .v2-layout-ico { width: 16px; text-align: center; color: var(--kg) }
 .v2-note { margin: 4px 10px 14px; padding: 8px 10px; background: #f7fafe; border-radius: 6px; font-size: 10.5px; color: #64748b; line-height: 1.6 }
 .v2-note b { color: var(--ink) }
+.v2-edit-btns { display: flex; gap: 6px; padding: 0 12px 4px }
 
 /* 中栏画布 */
 .v2-center { min-width: 0; min-height: 0; display: flex; background: #fbfcfe }
@@ -1169,6 +1550,31 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
 .v2-qtable td { padding: 5px 7px; border-bottom: 1px solid var(--line2); white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis }
 .v2-qnote { margin-top: 7px; font-size: 10px; color: var(--faint); line-height: 1.5 }
 .v2-code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; line-height: 1.7; color: #64748b; background: #f7fafe; border-radius: 6px; padding: 10px; white-space: pre-wrap }
+
+/* 命令执行面板 */
+.v2-cmd-panel { padding: 10px 12px; overflow-y: auto; flex: 1; min-height: 0 }
+.v2-cmd-tip {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 7px 9px; margin-bottom: 10px; background: #f7fafe; border-radius: 6px;
+  font-size: 10.5px; color: #64748b; line-height: 1.5;
+}
+.v2-cmd-tip b { color: var(--kg-dark) }
+.v2-audit { margin: 0 0 10px; max-height: 130px; overflow: auto; color: #475569 }
+.v2-cmd-label { display: block; font-size: 11px; font-weight: 600; color: #475569; margin-bottom: 5px }
+.v2-cmd-area {
+  width: 100%; min-height: 72px; border: 1px solid var(--line); border-radius: 6px;
+  padding: 8px 10px; font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px; line-height: 1.6; color: var(--ink); outline: none; resize: vertical; background: #fff;
+}
+.v2-cmd-area:focus { border-color: var(--kg); box-shadow: 0 0 0 3px var(--kg-soft) }
+.v2-cmd-sep { height: 1px; background: var(--line); margin: 12px 0 }
+.v2-ai-examples { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px }
+.v2-preview { margin-top: 10px; border: 1px solid #c9e7e0; border-radius: 7px; padding: 9px; background: #fbfefd }
+.v2-preview-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.v2-preview-head b { font-size: 11.5px; color: var(--kg-dark) }
+.v2-preview-desc { font-size: 11px; color: #475569; margin: 7px 0; line-height: 1.5 }
+.v2-preview .v2-code { max-height: 150px; overflow: auto }
+.v2-cmd-result { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line) }
 
 /* 状态栏 */
 .v2-status {

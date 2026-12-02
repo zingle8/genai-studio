@@ -95,6 +95,7 @@
       <!-- 文档管理工具栏 -->
       <div v-if="tab === 'docs'" class="kbv2-toolbar">
         <input class="kbv2-input search" v-model="docQ" placeholder="搜索文档名 / 标签…">
+        <button v-if="isGoldenKb" class="kbv2-btn sm" style="border-color:#e5a8c6;color:#be185d" @click="openAnswerModal">★ 黄金问答管理</button>
         <button v-for="f in docFilters" :key="f[0]" class="kbv2-fchip" :class="{ on: docFilter === f[0] }" @click="docFilter = f[0]">{{ f[1] }}</button>
         <span class="kbv2-grow"></span>
         <span class="kbv2-faint">显示 {{ filteredDocs.length }} / {{ allDocs.length }} 篇</span>
@@ -351,6 +352,14 @@
         </template>
       </div>
 
+      <template v-if="isGoldenKb">
+        <div class="kbv2-sec-h">黄金答案库 <span class="hint">Golden Answer</span></div>
+        <div class="kbv2-sec-b">
+          <div class="kbv2-notice inset">每条问答独立成文档与分块，录入后即可被检索召回。共 {{ answerTotal }} 条问答。</div>
+          <div class="kbv2-row" style="margin-top:8px"><button class="kbv2-btn primary block" @click="openAnswerModal">黄金问答管理</button></div>
+        </div>
+      </template>
+
       <div class="kbv2-sec-h">索引与分段设置</div>
       <div class="kbv2-sec-b">
         <div class="kbv2-field"><label>分段模式</label>
@@ -406,6 +415,11 @@
         <div class="kbv2-field"><label>知识库名称</label><input class="kbv2-input" v-model="kbForm.name" placeholder="如：睡眠健康知识库"></div>
         <div class="kbv2-field"><label>描述</label><textarea class="kbv2-textarea" v-model="kbForm.description"></textarea></div>
         <template v-if="kbModal === 'new'">
+          <div class="kbv2-field"><label>知识库类型</label><select class="kbv2-select" v-model="kbForm.kb_type">
+            <option value="golden_answer">黄金答案库（单条 / Excel 批量录入问答）</option>
+            <option value="file">文件知识库（txt/json/html/excel/pdf 自动解析）</option>
+            <option value="doc">文档知识库（兼容）</option>
+          </select><div class="kbv2-form-help">类型决定入库与解析方式；创建后可在文档 Tab 使用专属管理入口。</div></div>
           <div class="kbv2-field"><label>存储类型</label><select class="kbv2-select" v-model="kbForm.db_type"><option value="pg">PostgreSQL</option><option value="es">Elasticsearch</option></select></div>
           <div class="kbv2-field"><label>连接配置（JSON）</label><textarea class="kbv2-textarea" v-model="kbForm.db_config"></textarea><div class="kbv2-form-help">创建时会校验连接可用性；PG 需 host/port/user/password/dbname，ES 需 url/user/password。</div></div>
         </template>
@@ -468,9 +482,63 @@
         <div class="kbv2-field"><label>文档名称</label><input class="kbv2-input" v-model="uploadForm.name" placeholder="留空则使用文件名"></div>
         <div class="kbv2-field"><label>选择文件（可选）</label><input type="file" @change="onFileChange"></div>
         <div class="kbv2-field"><label>或直接粘贴文本</label><textarea class="kbv2-textarea" v-model="uploadForm.text" placeholder="不使用文件时，文本内容必填"></textarea></div>
+        <div v-if="isFileKb" class="kbv2-notice inset">文件知识库：支持 txt / json / html / excel / pdf 自动解析为文本；缺依赖时优雅降级并在结果中标注解析方式。</div>
         <div class="kbv2-notice inset">入库后按知识库的切分方式自动分段并向量化；可在「分块明细」中查看与编辑。</div>
       </div>
       <div class="kbv2-modal-f"><span class="kbv2-grow"></span><button class="kbv2-btn" @click="uploadModal = null">取消</button><button class="kbv2-btn primary" @click="submitUpload">上传并入库</button></div>
+    </div>
+  </div>
+
+  <!-- ================= 弹窗：黄金问答管理 ================= -->
+  <div v-if="answerModal" class="kbv2-mask" @click.self="closeAnswerModal">
+    <div class="kbv2-modal wide" style="max-height:88vh;display:flex;flex-direction:column">
+      <div class="kbv2-modal-h">
+        <b>黄金问答管理 · {{ kb && kb.name }}</b><span class="kbv2-grow"></span>
+        <button class="kbv2-btn sm ghost" @click="closeAnswerModal">×</button>
+      </div>
+      <div class="kbv2-modal-b" style="overflow:auto;flex:1">
+        <div class="kbv2-sec-h flat">单条录入 <span v-if="answerForm.editingId" class="kbv2-chip pink">编辑中 #{{ answerForm.editingId }}</span></div>
+        <div class="kbv2-field"><label>问题</label><input class="kbv2-input" v-model="answerForm.question" placeholder="如：睡眠不好应该如何调整？"></div>
+        <div class="kbv2-field"><label>原因 / 参考文档</label><textarea class="kbv2-textarea" v-model="answerForm.reason" placeholder="选填，作为检索上下文一并入库"></textarea></div>
+        <div class="kbv2-field"><label>回复（答案）</label><textarea class="kbv2-textarea" v-model="answerForm.answer" placeholder="标准回复内容"></textarea></div>
+        <div class="kbv2-row">
+          <button class="kbv2-btn primary" @click="saveAnswer">{{ answerForm.editingId ? '保存修改' : '＋ 单条录入' }}</button>
+          <button v-if="answerForm.editingId" class="kbv2-btn" @click="resetAnswerForm">取消编辑</button>
+          <span class="kbv2-grow"></span><span class="kbv2-faint tiny">每条问答独立成文档 + 分块，可直接检索</span>
+        </div>
+
+        <div class="kbv2-sec-h flat" style="margin-top:16px">Excel / CSV 批量上传</div>
+        <div class="kbv2-row wrap gap4">
+          <input type="file" accept=".xlsx,.xls,.csv,.txt,.json" @change="onAnswerFileChange">
+          <button class="kbv2-btn" @click="downloadAnswerTemplate">下载 CSV 模板</button>
+          <button class="kbv2-btn primary" :disabled="!answerFile" @click="uploadAnswerBatch">批量上传</button>
+          <span class="kbv2-faint tiny">列：问题 / 原因或参考文档 / 回复</span>
+        </div>
+        <div v-if="answerBatchNote" class="kbv2-notice inset">{{ answerBatchNote }}</div>
+
+        <div class="kbv2-sec-h flat" style="margin-top:16px">已录入问答（{{ answerTotal }} 条）</div>
+        <div v-if="!answers.length" class="kbv2-empty small">暂无问答，先在上方录入单条或批量上传。</div>
+        <table v-else class="kbv2-table">
+          <thead><tr><th style="width:40px">#</th><th>问题</th><th>原因 / 参考文档</th><th>回复（答案）</th><th style="width:118px">创建时间</th><th style="width:92px"></th></tr></thead>
+          <tbody>
+            <tr v-for="(a, i) in answers" :key="a.id">
+              <td class="mono">{{ (answerPage - 1) * answerSize + i + 1 }}</td>
+              <td><b>{{ a.question }}</b></td>
+              <td class="faint">{{ clip(a.reason, 56) || '—' }}</td>
+              <td>{{ clip(a.answer, 72) }}</td>
+              <td class="faint">{{ fmt(a.createdAt) }}</td>
+              <td><button class="kbv2-btn sm ghost" @click="editAnswer(a)">编辑</button><button class="kbv2-btn sm ghost" @click="removeAnswer(a)">删除</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="kbv2-pager">
+          <button class="kbv2-btn sm" :disabled="answerPage <= 1" @click="answerPage--; loadAnswers()">上一页</button>
+          <span class="kbv2-faint">{{ answerPage }} / {{ answerPageCount }}</span>
+          <button class="kbv2-btn sm" :disabled="answerPage >= answerPageCount" @click="answerPage++; loadAnswers()">下一页</button>
+          <span class="kbv2-grow"></span><span class="kbv2-faint">每页 {{ answerSize }} 条</span>
+        </div>
+      </div>
+      <div class="kbv2-modal-f"><span class="kbv2-grow"></span><button class="kbv2-btn" @click="closeAnswerModal">关闭</button></div>
     </div>
   </div>
 
@@ -585,7 +653,7 @@ const settings = ref({ chunkMode: 'general', chunkSize: 512, overlap: 50, emb: '
 const spaceModal = ref(null)
 const spaceForm = ref({ name: '', description: '', color: '#db2777' })
 const kbModal = ref(null)
-const kbForm = ref({ name: '', description: '', db_type: 'pg', db_config: '{"host":"localhost","port":5432,"user":"postgres","password":"","dbname":"postgres"}' })
+const kbForm = ref({ name: '', description: '', db_type: 'pg', db_config: '{"host":"localhost","port":5432,"user":"postgres","password":"","dbname":"postgres"}', kb_type: 'doc' })
 const uploadModal = ref(false)
 const uploadForm = ref({ name: '', text: '', file: null })
 const metaEditModal = ref(null)
@@ -594,6 +662,16 @@ const versionForm = ref({ version: '', remark: '' })
 const docMenu = ref(null)
 const metaKey = ref('sens')
 const metaVal = ref('内部')
+
+/* 黄金答案库 */
+const answerModal = ref(false)
+const answers = ref([])
+const answerTotal = ref(0)
+const answerPage = ref(1)
+const answerSize = ref(10)
+const answerForm = ref({ question: '', reason: '', answer: '', editingId: 0 })
+const answerFile = ref(null)
+const answerBatchNote = ref('')
 
 /* ---------------- 工具 ---------------- */
 function toast(msg, type = 'info') {
@@ -721,6 +799,10 @@ const trendPoints = computed(() => {
   const n = Math.max(1, v.length - 1)
   return v.map((x, i) => `${18 + i * (340 / n)},${80 - x / trendMax.value * 62}`).join(' ')
 })
+
+const isGoldenKb = computed(() => !!kb.value && kb.value.kb_type === 'golden_answer')
+const isFileKb = computed(() => !!kb.value && kb.value.kb_type === 'file')
+const answerPageCount = computed(() => Math.max(1, Math.ceil(answerTotal.value / answerSize.value)))
 
 /* ---------------- 数据加载 ---------------- */
 async function loadSpaces() {
@@ -972,8 +1054,8 @@ async function deleteSpace() {
 function openKbModal(mode) {
   kbModal.value = mode
   kbForm.value = mode === 'new'
-    ? { name: '', description: '', db_type: 'pg', db_config: '{"host":"localhost","port":5432,"user":"postgres","password":"","dbname":"postgres"}' }
-    : { name: (kb.value && kb.value.name) || '', description: (kb.value && kb.value.description) || '', db_type: (kb.value && kb.value.db_type) || 'pg', db_config: (kb.value && kb.value.db_config) || '' }
+    ? { name: '', description: '', db_type: 'pg', db_config: '{"host":"localhost","port":5432,"user":"postgres","password":"","dbname":"postgres"}', kb_type: 'doc' }
+    : { name: (kb.value && kb.value.name) || '', description: (kb.value && kb.value.description) || '', db_type: (kb.value && kb.value.db_type) || 'pg', db_config: (kb.value && kb.value.db_config) || '', kb_type: (kb.value && kb.value.kb_type) || 'doc' }
 }
 async function submitKb() {
   if (kbModal.value === 'delete') {
@@ -992,9 +1074,12 @@ async function submitKb() {
     r = await safe(() => api.kbCreate({
       name: kbForm.value.name.trim(), description: kbForm.value.description, space_id: spaceId.value,
       db_type: kbForm.value.db_type, db_config: kbForm.value.db_config,
-      kb_type: 'doc', chunk_mode: 'paragraph', chunk_len: 512, embedding_model: 'bge-m3', reranker_model: ''
+      kb_type: kbForm.value.kb_type || 'doc', chunk_mode: 'paragraph', chunk_len: 512, embedding_model: 'bge-m3', reranker_model: ''
     }), '新建知识库失败（请检查存储连接配置）')
-    if (r) { toast('知识库已创建'); await loadKbs(); kbId.value = r.id; kbModal.value = null }
+    if (r) {
+      toast(r.kb_type === 'golden_answer' ? '黄金答案库已创建，可在「黄金问答管理」中录入问答' : '知识库已创建')
+      await loadKbs(); kbId.value = r.id; kbModal.value = null
+    }
   } else {
     const payload = {
       name: kbForm.value.name.trim(), description: kbForm.value.description, space_id: spaceId.value,
@@ -1014,7 +1099,74 @@ async function submitUpload() {
   if (!name) return toast('请填写文档名称或选择文件', 'error')
   if (!uploadForm.value.file && !uploadForm.value.text.trim()) return toast('请选择文件或填写文本内容', 'error')
   const r = await safe(() => api.kbDocUpload(kbId.value, name, uploadForm.value.text, uploadForm.value.file), '上传失败')
-  if (r) { toast('文档已上传并入库，共 ' + (r.chunks || 0) + ' 个分段'); uploadModal.value = false; await reloadContent() }
+  if (r) {
+    const pt = r.parse_type ? '（解析方式：' + r.parse_type + '）' : ''
+    toast('文档已上传并入库，共 ' + (r.chunks || 0) + ' 个分段' + pt + (r.parse_note ? '；' + r.parse_note : ''))
+    uploadModal.value = false; await reloadContent()
+  }
+}
+
+/* ---------------- 黄金答案库 ---------------- */
+function openAnswerModal() {
+  answerModal.value = true; answerPage.value = 1; answerBatchNote.value = ''
+  resetAnswerForm(); loadAnswers()
+}
+function closeAnswerModal() { answerModal.value = false }
+function resetAnswerForm() { answerForm.value = { question: '', reason: '', answer: '', editingId: 0 } }
+async function loadAnswers() {
+  const r = await safe(() => api.answerList(kbId.value, answerPage.value, answerSize.value), '加载问答失败')
+  if (r) { answers.value = r.list || []; answerTotal.value = r.total || 0 }
+}
+async function saveAnswer() {
+  const f = answerForm.value
+  if (!f.question.trim() || !f.answer.trim()) return toast('请填写问题和回复（答案）', 'error')
+  const payload = { question: f.question.trim(), reason: f.reason, answer: f.answer }
+  const editing = f.editingId
+  const r = await safe(() => editing
+    ? api.answerUpdate(kbId.value, editing, payload)
+    : api.answerCreate(kbId.value, payload), editing ? '更新问答失败' : '录入问答失败')
+  if (r !== null) {
+    toast(editing ? '问答已更新并重新切分入库' : '问答已录入并入库')
+    resetAnswerForm(); answerPage.value = 1
+    await loadAnswers(); await reloadContent()
+  }
+}
+function editAnswer(a) {
+  answerForm.value = { question: a.question || '', reason: a.reason || '', answer: a.answer || '', editingId: a.id }
+  toast('已载入问答 #' + a.id + '，修改后点击「保存修改」')
+}
+async function removeAnswer(a) {
+  if (!window.confirm('确认删除问答「' + clip(a.question, 30) + '」？其文档与分块会一并删除。')) return
+  const r = await safe(() => api.answerDelete(kbId.value, a.id), '删除问答失败')
+  if (r !== null) {
+    toast('问答已删除')
+    if (answerForm.value.editingId === a.id) resetAnswerForm()
+    await loadAnswers(); await reloadContent()
+  }
+}
+function onAnswerFileChange(e) {
+  answerFile.value = (e.target.files && e.target.files[0]) || null
+  answerBatchNote.value = ''
+}
+function downloadAnswerTemplate() {
+  const csv = '\ufeff问题,原因或参考文档,回复\n示例：睡眠不好怎么办？,参考《睡眠健康指南》,建议保持规律作息并避免睡前使用电子设备。\n'
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+  const a = document.createElement('a')
+  a.href = url; a.download = '黄金问答模板.csv'
+  document.body.appendChild(a); a.click(); document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+  toast('CSV 模板已下载')
+}
+async function uploadAnswerBatch() {
+  if (!answerFile.value) return toast('请选择 Excel / CSV 文件', 'error')
+  const r = await safe(() => api.answerBatch(kbId.value, answerFile.value), '批量上传失败')
+  if (r) {
+    answerBatchNote.value = '共解析 ' + (r.total || 0) + ' 条，成功 ' + (r.success || 0) + ' 条，失败 ' + (r.failed || 0) + ' 条' +
+      (r.parse_note ? '；' + r.parse_note : '') + ((r.errors || []).length ? '；' + r.errors.slice(0, 3).join(' / ') : '')
+    toast('批量上传完成：成功 ' + (r.success || 0) + ' 条，失败 ' + (r.failed || 0) + ' 条')
+    answerFile.value = null; answerPage.value = 1
+    await loadAnswers(); await reloadContent()
+  }
 }
 async function syncAll() {
   await reloadContent()
@@ -1030,6 +1182,7 @@ watch(spaceId, async () => {
 watch(kbId, async () => {
   chunks.value = []; loadedChunkDocId.value = 0; selectedDocId.value = 0
   tab.value = 'docs'; checked.value = []
+  answerModal.value = false; answers.value = []; answerTotal.value = 0
   await reloadContent()
 })
 onMounted(async () => {

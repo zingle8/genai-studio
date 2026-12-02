@@ -554,11 +554,12 @@ def save_version(oid, op, note=""):
 
 
 def init_v2_schema():
-    """启动 ensure：执行 sql/v2_modules.sql，幂等创建 V2 模块扩展表/字段（兼容存量库）"""
-    path = os.path.join(os.path.dirname(__file__), '..', '..', 'sql', 'v2_modules.sql')
-    if os.path.exists(path):
-        with open(path, encoding='utf-8') as f:
-            execute_script(DSN, f.read())
+    """启动 ensure：执行 sql/ 下的 V2 幂等建表脚本（兼容存量库）"""
+    for name in ('v2_modules.sql', 'v2_edit.sql'):
+        path = os.path.join(os.path.dirname(__file__), '..', '..', 'sql', name)
+        if os.path.exists(path):
+            with open(path, encoding='utf-8') as f:
+                execute_script(DSN, f.read())
 
 
 init_db()

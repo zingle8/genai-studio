@@ -16,6 +16,9 @@
         <select class="ov2-select" v-model="reasoner" @change="onReasonerChange" title="切换推理机">
           <option v-for="r in reasoners" :key="r" :value="r">{{ r }}</option>
         </select>
+        <button class="ov2-btn" :class="{'ov2-btn-primary': editMode}" @click="toggleEditMode" title="开启后可新增/编辑/删除组成要素与阶段定义">
+          ✎ {{ editMode ? '编辑模式：开' : '编辑模式' }}
+        </button>
         <button class="ov2-btn" :disabled="!oid || loading" @click="runConsistency">一致性校验</button>
       </div>
       <div class="ov2-top-actions">
@@ -166,6 +169,32 @@
           </template>
         </div>
 
+        <!-- ===== PROCESS 阶段定义与交付工作区 ===== -->
+        <div v-if="cur" class="ov2-stage-work">
+          <div class="ov2-row ov2-mb">
+            <b>阶段 {{ step + 1 }}：{{ currentStage.name || process[step]?.name }} · 定义与交付</b>
+            <span class="ov2-sp"></span>
+            <button v-if="editMode && !stageEditing" class="ov2-btn ov2-btn-sm" @click="editStage">编辑阶段</button>
+          </div>
+          <template v-if="stageEditing">
+            <div class="ov2-field"><label>阶段名称</label><input class="ov2-input" v-model="stageDraft.name" /></div>
+            <div class="ov2-field"><label>阶段说明</label><textarea class="ov2-textarea" rows="2" v-model="stageDraft.description"></textarea></div>
+            <div class="ov2-field"><label>交付物（每行一项）</label><textarea class="ov2-textarea" rows="2" v-model="stageDraft.deliverables"></textarea></div>
+            <div class="ov2-row ov2-mt">
+              <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="loading" @click="saveStage">保存阶段</button>
+              <button class="ov2-btn ov2-btn-sm" @click="stageEditing = false">取消</button>
+            </div>
+          </template>
+          <template v-else>
+            <div class="ov2-kv">
+              <div>阶段目标</div><div>{{ currentStage.description || currentStage.desc || '—' }}</div>
+              <div>交付物</div><div>{{ currentStage.deliverables || '—' }}</div>
+              <div>状态</div><div><span class="ov2-chip" :class="currentStage.status === '已完成' ? 'ov2-chip-green' : 'ov2-chip-orange'">{{ currentStage.status || '未开始' }}</span></div>
+            </div>
+          </template>
+          <div class="ov2-notice ov2-mt" style="border-left-color:#ea580c"><b>本阶段任务提示</b>：{{ stageTips[step] }}</div>
+        </div>
+
         <div v-if="!cur && !errorMsg" class="ov2-stage ov2-state">
           <div class="ov2-spinner"></div><div>正在加载本体数据…</div>
         </div>
@@ -178,6 +207,66 @@
           <div>当前空间「{{ currentSpace.name }}」暂无可用本体，请在左侧选择或到旧版页面新建本体。</div>
         </div>
         <div v-else class="ov2-stage">
+          <!-- ===== 组成要素定义卡片（编辑模式可改，存 defs API） ===== -->
+          <div class="ov2-def-card">
+            <div class="ov2-row ov2-mb">
+              <b>组成要素定义 · {{ currentModuleName }}</b>
+              <span class="ov2-chip" :class="modules.find(m => m.key === module)?.group === '扩展' ? 'ov2-chip-orange' : ''">{{ modules.find(m => m.key === module)?.group || '经典' }}</span>
+              <span class="ov2-sp"></span>
+              <button v-if="editMode" class="ov2-btn ov2-btn-sm" @click="editDef">编辑定义</button>
+            </div>
+            <template v-if="defEditing && editMode">
+              <div class="ov2-field"><label>标题</label><input class="ov2-input" v-model="defDraft.title" /></div>
+              <div class="ov2-field"><label>说明</label><textarea class="ov2-textarea" rows="2" v-model="defDraft.content"></textarea></div>
+              <div class="ov2-field"><label>要点（每行一条）</label><textarea class="ov2-textarea" rows="2" v-model="defDraft.points"></textarea></div>
+              <div class="ov2-row ov2-mt">
+                <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="loading" @click="saveDef">保存定义</button>
+                <button class="ov2-btn ov2-btn-sm" @click="defEditing = false">取消</button>
+              </div>
+            </template>
+            <template v-else>
+              <div class="ov2-def-title">{{ currentDef?.title || currentModuleName }}</div>
+              <div class="ov2-def-content">{{ currentDef?.content || '暂无定义，开启编辑模式后可补充。' }}</div>
+              <div v-if="defPoints.length" class="ov2-row ov2-wrap ov2-mt">
+                <span v-for="(p, i) in defPoints" :key="i" class="ov2-chip">{{ p }}</span>
+              </div>
+            </template>
+          </div>
+
+          <!-- ===== 编辑模式：通用新增 / 编辑 / 删除 ===== -->
+          <div v-if="editMode && entityEditable" class="ov2-entity-bar">
+            <div class="ov2-row ov2-mb">
+              <b>编辑工作区 · {{ currentModuleName }}</b><span class="ov2-sp"></span>
+              <button class="ov2-btn ov2-btn-sm ov2-btn-primary" @click="openEntity('create')">＋ 新增</button>
+              <button class="ov2-btn ov2-btn-sm" :disabled="!currentEntity" @click="openEntity('edit')">编辑选中</button>
+              <button class="ov2-btn ov2-btn-sm ov2-btn-ghost ov2-danger" :disabled="!currentEntity" @click="deleteEntity">删除</button>
+            </div>
+            <div v-if="entityFormOpen" class="ov2-entity-form">
+              <div class="ov2-row ov2-mb">
+                <b>{{ entityFormTitle }}</b><span class="ov2-sp"></span>
+                <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="loading" @click="saveEntity">保存</button>
+                <button class="ov2-btn ov2-btn-sm" @click="entityFormOpen = false">取消</button>
+              </div>
+              <div class="ov2-entity-grid">
+                <div v-for="f in entityFields" :key="f.key" class="ov2-field">
+                  <label>{{ f.label }}</label>
+                  <select v-if="f.type === 'select'" class="ov2-select ov2-w-full" v-model="entityDraft[f.key]">
+                    <option v-for="op in f.options" :key="op" :value="op">{{ op }}</option>
+                  </select>
+                  <textarea v-else-if="f.type === 'textarea'" class="ov2-textarea" rows="2" v-model="entityDraft[f.key]"></textarea>
+                  <input v-else class="ov2-input" :type="f.type === 'number' ? 'number' : 'text'" v-model="entityDraft[f.key]" />
+                </div>
+              </div>
+            </div>
+          </div>
+          <div v-if="editMode && (module === 'functions' || module === 'axioms')" class="ov2-notice ov2-mb" style="border-left-color:#ea580c">
+            <b>派生视图只读</b>：{{ module === 'functions' ? '函数术语由启用的 SWRL 规则派生' : '公理由类层级与关系定义派生' }}，
+            <button class="ov2-btn ov2-btn-sm" @click="gotoDerived(module === 'functions' ? 'rules' : 'classes')">前往{{ module === 'functions' ? '规则' : '类' }}定义编辑 →</button>
+          </div>
+          <div v-if="editMode && module === 'versions'" class="ov2-notice ov2-mb" style="border-left-color:#ea580c">
+            <b>版本由管道生成</b>：请通过顶栏「提交版本 / 发布」或本页版本管道操作。
+          </div>
+
           <!-- ===== 01 实体类 ===== -->
           <section v-if="module === 'classes'" class="ov2-module">
             <div class="ov2-toolbar">
@@ -482,6 +571,33 @@
           </button>
         </div>
 
+        <!-- ===== 命令执行面板：手动语句 + AI 自然语言 → 预览 → 确认执行 ===== -->
+        <div class="ov2-panel-h">命令执行 <span class="ov2-hint">Command Console</span></div>
+        <div class="ov2-panel-b">
+          <div class="ov2-row ov2-mb">
+            <button class="ov2-btn ov2-btn-sm" :class="{primary: cmdMode === 'manual'}" @click="switchCmdMode('manual')">手动语句</button>
+            <button class="ov2-btn ov2-btn-sm" :class="{primary: cmdMode === 'ai'}" @click="switchCmdMode('ai')">AI 自然语言</button>
+          </div>
+          <div class="ov2-field">
+            <label>{{ cmdMode === 'ai' ? '描述你想做的操作' : '命令 / SQL / 图语句（危险写库语句将被拦截）' }}</label>
+            <textarea v-if="cmdMode === 'ai'" class="ov2-textarea" v-model="aiIntent" rows="3" placeholder="例如：新增类 Customer 继承 Person"></textarea>
+            <textarea v-else class="ov2-textarea" v-model="cmdText" rows="3" placeholder="ADD CLASS Customer AS Person"></textarea>
+          </div>
+          <button class="ov2-btn ov2-btn-sm ov2-full ov2-mt" :disabled="cmdBusy || !oid" @click="previewCommand">
+            {{ cmdBusy ? '处理中…' : (cmdMode === 'ai' ? '生成命令预览' : '预览 / 校验语句') }}
+          </button>
+          <div v-if="cmdPreview" class="ov2-cmd-preview ov2-mt">
+            <div class="ov2-cmd-t">命令预览 · 请确认后执行</div>
+            <div class="ov2-mono ov2-cmd-code">{{ cmdPreview.command || cmdText }}</div>
+            <div v-if="cmdPreview.preview" class="ov2-cmd-line">{{ cmdPreview.preview }}</div>
+            <div class="ov2-cmd-line">风险：<span class="ov2-chip" :class="cmdPreview.risk === 'high' ? 'ov2-chip-orange' : ''">{{ cmdPreview.risk || 'low' }}</span></div>
+            <button class="ov2-btn ov2-btn-sm ov2-btn-primary ov2-full ov2-mt" :disabled="cmdBusy" @click="executeCommand">确认执行</button>
+          </div>
+          <div v-if="cmdResult" class="ov2-notice ov2-mt" :style="{borderLeftColor: cmdResult.ok ? '#0f8a5f' : '#e34d59'}">
+            <b>{{ cmdResult.ok ? '执行成功' : (cmdResult.blocked ? '已拦截' : '执行结果') }}</b>：{{ cmdResult.message }}
+          </div>
+        </div>
+
         <div class="ov2-panel-h">组成要素覆盖度</div>
         <div class="ov2-panel-b">
           <div v-for="c in coverage" :key="c[0]" class="ov2-cov"><span class="ov2-cov-n">{{ c[0] }}</span>
@@ -550,7 +666,7 @@ const modules = [
   { key: 'time', n: '10', name: '时间 Time', group: '扩展' },
   { key: 'versions', n: '11', name: '版本 Versions', group: '扩展' },
 ]
-const process = [
+const process = ref([
   ['领域分析', '术语 / 关系抽取 · 复用上层本体'],
   ['概念建模', '定类 · 层级 · 属性 · 约束'],
   ['形式化实现', 'OWL 2 / TTL 序列化'],
@@ -558,7 +674,62 @@ const process = [
   ['推理验证', '一致性 · 分类 · 实例检测'],
   ['版本发布', 'diff · 测试环境 · 回滚'],
   ['系统集成', '实例同步 · Agent / KG 对接'],
-].map(([name, desc]) => ({ name, desc }))
+].map(([name, desc]) => ({ name, desc })))
+const STAGE_KEYS = ['domain_analysis', 'concept_modeling', 'formal_impl', 'rules_functions',
+  'reasoning_verify', 'version_release', 'system_integration']
+const stageTips = [
+  '梳理领域术语、业务边界与建模目标，列出可复用的上层本体与已有词表。',
+  '确定核心概念清单与类层级，标注关键属性、关系及基数约束。',
+  '选择 OWL 2 构造函数，确定 IRI / 命名空间规范并序列化为 Turtle。',
+  '把业务 if-then 规则转写为 SWRL；复杂计算封装为外部 API 函数术语。',
+  '运行推理机检查一致性、导出隐含子类，并用示例个体做实例检测。',
+  '对比版本 diff，提交测试环境回归，通过后发布生产环境并记录公告。',
+  '配置本体到物理数据的映射，同步知识图谱实例并对接 Agent 下游应用。',
+]
+const REL_FIELDS = [
+  { key: 'name', label: '名称', type: 'text' },
+  { key: 'subjClass', label: '主体类 / Domain', type: 'text' },
+  { key: 'objClass', label: '客体类 / Range', type: 'text' },
+  { key: 'cardinality', label: '基数', type: 'select', options: ['one', 'many'] },
+  { key: 'comment', label: '说明', type: 'textarea' },
+]
+const FIELD_MAP = {
+  classes: [
+    { key: 'name', label: '类名', type: 'text' },
+    { key: 'parentName', label: '父类', type: 'text' },
+    { key: 'comment', label: '说明', type: 'textarea' },
+  ],
+  props: REL_FIELDS,
+  relations: REL_FIELDS,
+  constraints: [
+    { key: 'name', label: '约束名', type: 'text' },
+    { key: 'ctype', label: '类型', type: 'select', options: ['Cardinality', 'Dependency', 'Disjoint', 'Value Range'] },
+    { key: 'expr', label: '形式化表达式', type: 'textarea' },
+    { key: 'severity', label: 'Severity', type: 'select', options: ['Violation', 'Warning'] },
+  ],
+  events: [
+    { key: 'name', label: '事件名称', type: 'text' },
+    { key: 'kind', label: '事件类型', type: 'text' },
+    { key: 'description', label: '变化内容', type: 'textarea' },
+    { key: 'rule_ref', label: '触发规则', type: 'text' },
+    { key: 'severity', label: '级别', type: 'select', options: ['info', 'ok', 'warn'] },
+    { key: 'occurred_at', label: '发生时间', type: 'text' },
+  ],
+  individuals: [
+    { key: 'iri', label: 'IRI', type: 'text' },
+    { key: 'type_name', label: '类型（TBox）', type: 'text' },
+    { key: 'props', label: '属性值', type: 'textarea' },
+    { key: 'note', label: '说明', type: 'textarea' },
+  ],
+  time: [
+    { key: 'name', label: '时间点 / 区间', type: 'text' },
+    { key: 'ttype', label: '类型', type: 'select', options: ['Instant', 'Interval'] },
+    { key: 'rel', label: 'Allen 关系', type: 'text' },
+    { key: 'owner', label: '关联对象', type: 'text' },
+    { key: 'pos', label: '轴位置 %', type: 'number' },
+    { key: 'width', label: '区间宽度', type: 'number' },
+  ],
+}
 const layouts = [['force', '力导向'], ['grid', '网格'], ['hierarchy', '层次']]
 const reasoners = ['HermiT', 'Pellet', 'FaCT++']
 const axiomFilters = [['all', '全部'], ['asserted', 'asserted'], ['inferred', 'inferred']]
@@ -578,6 +749,14 @@ const constraints = ref([]), rules = ref([]), events = ref([]), individuals = re
 const versionDiff = ref([]), log = ref([]), loading = ref(false), reasoning = ref(false), errorMsg = ref('')
 const toastMsg = ref(''), editRuleId = ref(0), ruleDraft = ref('')
 const loadedModules = reactive({})
+/* 编辑能力状态 */
+const editMode = ref(false)
+const defs = ref([]), defEditing = ref(false), defDraft = reactive({ title: '', content: '', points: '' })
+const stages = ref([]), stageEditing = ref(false), stageDraft = reactive({ name: '', description: '', deliverables: '', status: '未开始' })
+const entityEditable = computed(() => ['classes', 'props', 'relations', 'constraints', 'events', 'individuals', 'time'].includes(module.value))
+const entityFormOpen = ref(false), entityMode = ref('create'), entityDraft = reactive({})
+const cmdMode = ref('manual'), cmdText = ref(''), aiIntent = ref(''), cmdPreview = ref(null)
+const cmdResult = ref(null), cmdBusy = ref(false)
 let toastTimer = null
 
 function toast(msg) { toastMsg.value = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastMsg.value = '' }, 2800) }
@@ -592,6 +771,21 @@ function logClass(line) {
   return ''
 }
 const currentModuleName = computed(() => modules.find(m => m.key === module.value)?.name || '')
+const currentDef = computed(() => defs.value.find(d => d.def_key === module.value) || null)
+const defPoints = computed(() => (currentDef.value?.points || '').split('\n').map(s => s.trim()).filter(Boolean))
+const currentStage = computed(() => stages.value[step.value] || process.value[step.value] || { name: '', desc: '' })
+const entityFields = computed(() => FIELD_MAP[module.value] || [])
+const entityFormTitle = computed(() => (entityMode.value === 'create' ? '＋ 新增' : '编辑') + currentModuleName.value)
+const currentEntity = computed(() => {
+  const m = module.value
+  if (m === 'classes') return full.value.classes.find(c => c.name === selected.value) || null
+  if (m === 'props' || m === 'relations') return full.value.rels.find(r => r.name === selected.value) || null
+  if (m === 'constraints') return constraints.value.find(c => c.name === selected.value) || null
+  if (m === 'events') return events.value.find(e => e.event_code === selectedEvent.value) || events.value[0] || null
+  if (m === 'individuals') return individuals.value.find(n => n.iri === selected.value) || null
+  if (m === 'time') return timeline.value.find(n => n.owner === selected.value || n.name === selected.value) || null
+  return null
+})
 const currentSpace = computed(() => spaces.value.find(s => s.id === ctxSpace.value) || spaces.value[0] || { name: '未选择空间', color: '#ea580c' })
 const filteredOntos = computed(() => ontos.value.filter(o => o.space_id === (ctxSpace.value || cur.value?.space_id || 0)))
 const classByName = computed(() => Object.fromEntries(full.value.classes.map(c => [c.name, c])))
@@ -634,7 +828,10 @@ async function selectOnto(o) {
     selected.value = r.data.classes[0]?.name || ''
     reasonResult.value = null; shaclResult.value = null; ruleCheck.value = null; individualResult.value = null
     versionDiff.value = []
+    defEditing.value = false; stageEditing.value = false; entityFormOpen.value = false
+    cmdPreview.value = null; cmdResult.value = null
     Object.keys(loadedModules).forEach(k => delete loadedModules[k])
+    await Promise.all([loadDefs(), loadStages()])
     pushLog('载入 ontology/' + (cur.value?.namespace || cur.value?.name || o.name), 'INFO')
     pushLog('OWL 2 DL · ' + r.data.classes.length + ' classes · ' + r.data.rels.length + ' relations', 'INFO')
     await loadModuleData(module.value)
@@ -678,6 +875,218 @@ async function loadVersions() {
     versions.value = r.data
     if (versions.value.length) await pickVersion(versions.value[0])
   }
+}
+async function loadDefs() {
+  const r = await api('/api/onto/v2/' + oid.value + '/defs')
+  if (r.code === 0) defs.value = r.data
+}
+async function loadStages() {
+  const r = await api('/api/onto/v2/' + oid.value + '/stages')
+  if (r.code === 0 && r.data?.length) {
+    stages.value = r.data
+    process.value = r.data.map(s => ({ name: s.name, desc: s.description }))
+  }
+}
+
+/* ===== 编辑模式：模块定义 / 阶段定义 / 通用 CRUD ===== */
+function toggleEditMode() {
+  editMode.value = !editMode.value
+  if (!editMode.value) { defEditing.value = false; stageEditing.value = false; entityFormOpen.value = false }
+  pushLog('编辑模式已' + (editMode.value ? '开启' : '关闭'), 'INFO')
+  toast(editMode.value ? '编辑模式已开启：可编辑定义、阶段与各组成要素' : '已退出编辑模式（只读浏览）')
+}
+function editDef() {
+  const d = currentDef.value || {}
+  defDraft.title = d.title || currentModuleName.value
+  defDraft.content = d.content || ''
+  defDraft.points = d.points || ''
+  defEditing.value = true
+}
+async function saveDef() {
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/defs', { method: 'PUT',
+      body: { defs: [{ def_key: module.value, title: defDraft.title, content: defDraft.content, points: defDraft.points }] } })
+    if (r.code !== 0) throw new Error(r.message || '保存失败')
+    defs.value = r.data; defEditing.value = false
+    pushLog('保存组成要素定义：' + module.value, 'OK')
+    toast('定义已保存')
+  }, '保存定义')
+}
+function editStage() {
+  const s = currentStage.value || {}
+  stageDraft.name = s.name || ''
+  stageDraft.description = s.description || s.desc || ''
+  stageDraft.deliverables = s.deliverables || ''
+  stageDraft.status = s.status || '未开始'
+  stageEditing.value = true
+}
+async function saveStage() {
+  await run(async () => {
+    const payload = STAGE_KEYS.map((key, i) => ({
+      stage_key: key,
+      name: i === step.value ? stageDraft.name : (stages.value[i]?.name || process.value[i]?.name || ''),
+      description: i === step.value ? stageDraft.description : (stages.value[i]?.description || ''),
+      deliverables: i === step.value ? stageDraft.deliverables : (stages.value[i]?.deliverables || ''),
+      status: i === step.value ? (stageDraft.status || '进行中') : (stages.value[i]?.status || '未开始'),
+    }))
+    const r = await api('/api/onto/v2/' + oid.value + '/stages', { method: 'POST', body: { stages: payload } })
+    if (r.code !== 0) throw new Error(r.message || '保存失败')
+    stages.value = r.data
+    process.value = r.data.map(s => ({ name: s.name, desc: s.description }))
+    stageEditing.value = false
+    pushLog('保存阶段 ' + (step.value + 1) + ' 定义与交付物', 'OK')
+    toast('阶段定义已保存')
+  }, '保存阶段')
+}
+function openEntity(mode) {
+  entityMode.value = mode
+  const src = mode === 'edit' ? currentEntity.value : null
+  const draft = {}
+  entityFields.value.forEach(f => {
+    let v = src ? (src[f.key] ?? '') : ''
+    if (f.type === 'number') v = Number(v || 0)
+    draft[f.key] = v
+  })
+  if (mode === 'edit' && module.value === 'constraints' && src) draft.ok = !!src.ok
+  Object.keys(entityDraft).forEach(k => delete entityDraft[k])
+  Object.assign(entityDraft, draft)
+  entityFormOpen.value = true
+}
+function entityPayload() {
+  const d = entityDraft
+  switch (module.value) {
+    case 'classes':
+      return { ontologyId: oid.value, name: d.name || '', parentName: d.parentName || '', comment: d.comment || '' }
+    case 'props':
+    case 'relations':
+      return { ontologyId: oid.value, name: d.name || '', subjClass: d.subjClass || '', objClass: d.objClass || '',
+        cardinality: d.cardinality || 'many', nullable: true, inheritsFrom: '', comment: d.comment || '' }
+    case 'constraints':
+      return { ontologyId: oid.value, name: d.name || '', ctype: d.ctype || 'Cardinality', expr: d.expr || '',
+        severity: d.severity || 'Violation', ok: d.ok !== false }
+    case 'events':
+      return { name: d.name || '', kind: d.kind || '属性变化', description: d.description || '',
+        rule_ref: d.rule_ref || '', severity: d.severity || 'info', occurred_at: d.occurred_at || '' }
+    case 'individuals':
+      return { iri: d.iri || '', type_name: d.type_name || '', props: d.props || '', note: d.note || '' }
+    case 'time':
+      return { name: d.name || '', ttype: d.ttype || 'Instant', rel: d.rel || '', owner: d.owner || '',
+        pos: Number(d.pos || 0), width: Number(d.width || 10) }
+    default:
+      return d
+  }
+}
+function entityEndpoint() {
+  const m = module.value
+  if (m === 'classes') return '/api/onto/v2/classes'
+  if (m === 'props' || m === 'relations') return '/api/onto/v2/rels'
+  if (m === 'constraints') return '/api/onto/v2/constraints'
+  return '/api/onto/v2/' + oid.value + '/' + ({ events: 'events', individuals: 'individuals', time: 'timeline' }[m])
+}
+async function reloadAfterEdit() {
+  const r = await api('/api/onto/v2/' + oid.value + '/full')
+  if (r.code === 0) { cur.value = r.data.ontology; full.value = r.data }
+  Object.keys(loadedModules).forEach(k => delete loadedModules[k])
+  await loadModuleData(module.value)
+}
+async function saveEntity() {
+  await run(async () => {
+    const m = module.value
+    const src = entityMode.value === 'edit' ? currentEntity.value : null
+    const base = entityEndpoint()
+    const body = entityPayload()
+    const url = src?.id ? base + '/' + src.id : base
+    const method = src?.id ? 'PUT' : 'POST'
+    const r = await api(url, { method, body })
+    if (r.code !== 0) throw new Error(r.message || '保存失败')
+    entityFormOpen.value = false
+    await reloadAfterEdit()
+    pushLog((src ? '更新' : '新增') + currentModuleName.value + '：' + (body.name || body.iri || ''), 'OK')
+    toast((src ? '已更新' : '已新增') + currentModuleName.value)
+  }, '保存元素')
+}
+async function deleteEntity() {
+  const e = currentEntity.value
+  if (!e) return toast('请先在左侧 / 列表中选择一个元素')
+  if (!confirm('确认删除「' + (e.name || e.iri || e.event_code || e.id) + '」？此操作会同步记录版本快照。')) return
+  await run(async () => {
+    const m = module.value
+    let url
+    if (m === 'classes') url = '/api/onto/v2/classes/' + e.id
+    else if (m === 'props' || m === 'relations') url = '/api/onto/v2/rels/' + e.id
+    else if (m === 'constraints') url = '/api/onto/v2/constraints/' + e.id + '?oid=' + oid.value
+    else if (m === 'events') url = '/api/onto/v2/' + oid.value + '/events/' + e.id
+    else if (m === 'individuals') url = '/api/onto/v2/' + oid.value + '/individuals/' + e.id
+    else url = '/api/onto/v2/' + oid.value + '/timeline/' + e.id
+    const r = await api(url, { method: 'DELETE' })
+    if (r.code !== 0) throw new Error(r.message || '删除失败')
+    await reloadAfterEdit()
+    pushLog('删除' + currentModuleName.value + '：' + (e.name || e.iri || e.id), 'WARN')
+    toast('已删除')
+  }, '删除元素')
+}
+function gotoDerived(target) {
+  module.value = target
+  loadModuleData(target)
+  toast('已跳转到' + (target === 'rules' ? '规则' : '类') + '工作区，可通过间接方式编辑派生视图')
+}
+
+/* ===== 命令面板 ===== */
+function switchCmdMode(m) {
+  cmdMode.value = m
+  cmdPreview.value = null
+  cmdResult.value = null
+}
+async function previewCommand() {
+  if (!oid.value) return toast('请先选择本体')
+  cmdBusy.value = true
+  await run(async () => {
+    if (cmdMode.value === 'ai') {
+      if (!aiIntent.value.trim()) throw new Error('请输入自然语言意图')
+      const r = await api('/api/onto/v2/ai-command', { method: 'POST', body: { intent: aiIntent.value, mode: 'onto' } })
+      if (r.code !== 0) throw new Error(r.message || '生成失败')
+      cmdPreview.value = r.data
+      cmdText.value = r.data.command
+      pushLog('AI 命令预览：' + r.data.command, 'INFER')
+      toast('命令已生成，请核对预览后点击「确认执行」')
+    } else {
+      if (!cmdText.value.trim()) throw new Error('请输入命令语句')
+      const r = await api('/api/onto/v2/' + oid.value + '/execute', { method: 'POST',
+        body: { command: cmdText.value, confirmed: false, source: 'manual' } })
+      cmdResult.value = r.data
+      if (r.data?.need_confirm) { cmdPreview.value = r.data; toast('预览完成，请确认后执行') }
+      else if (r.data?.blocked) { pushLog('危险语句拦截：' + r.data.message, 'ERROR'); toast('危险语句已拦截') }
+      else if (r.data?.ok) { pushLog('命令执行：' + r.data.message, 'OK'); toast(r.data.message); await reloadAfterCommand() }
+      else toast(r.data?.message || '命令未识别')
+    }
+  }, '命令预览')
+  cmdBusy.value = false
+}
+async function executeCommand() {
+  const cmd = cmdMode.value === 'ai' ? (cmdPreview.value?.command || cmdText.value) : cmdText.value
+  if (!cmd) return toast('请先生成并预览命令')
+  cmdBusy.value = true
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/execute', { method: 'POST',
+      body: { command: cmd, confirmed: true, source: cmdMode.value } })
+    cmdResult.value = r.data
+    if (r.data?.ok) {
+      pushLog('命令执行成功：' + r.data.message, 'OK')
+      toast(r.data.message)
+      await reloadAfterCommand()
+    } else {
+      pushLog('命令执行失败：' + (r.data?.message || ''), 'WARN')
+      toast(r.data?.message || '执行失败')
+    }
+  }, '执行命令')
+  cmdBusy.value = false
+}
+async function reloadAfterCommand() {
+  const r = await api('/api/onto/v2/' + oid.value + '/full')
+  if (r.code === 0) { cur.value = r.data.ontology; full.value = r.data }
+  Object.keys(loadedModules).forEach(k => delete loadedModules[k])
+  await loadModuleData(module.value)
+  await loadEvents()
 }
 
 function switchModule(k) {
@@ -1239,6 +1648,29 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
 .ov2-log-ok { color: #0f8a5f; }
 .ov2-log-inf { color: #7c3aed; }
 .ov2-log-warn { color: #c2410c; }
+
+/* 阶段工作区 / 模块定义 / 编辑表单 */
+.ov2-stage-work { flex: 0 0 auto; max-height: 172px; overflow-y: auto; padding: 9px 12px; background: #fff;
+  border-bottom: 1px solid var(--border); }
+.ov2-def-card { flex: 0 0 auto; margin-bottom: 9px; padding: 9px 11px; border: 1px solid #f2dcbf; border-left: 3px solid #ea580c;
+  border-radius: 7px; background: #fffaf4; }
+.ov2-def-title { font-size: 11.5px; font-weight: 700; color: #9a3412; }
+.ov2-def-content { font-size: 10.5px; color: var(--text-secondary); line-height: 1.65; margin-top: 3px; }
+.ov2-entity-bar { flex: 0 0 auto; margin-bottom: 9px; padding: 8px 10px; border: 1px dashed #f6cfb2;
+  border-radius: 7px; background: #fffdfb; }
+.ov2-entity-form { border-top: 1px dashed #f6cfb2; padding-top: 8px; margin-top: 6px; }
+.ov2-entity-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.ov2-input { width: 100%; border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px;
+  font-size: 11px; background: #fff; color: var(--text-primary); }
+.ov2-w-full { width: 100%; }
+.ov2-btn.primary { background: #fff0e4; border-color: #ea580c; color: #c2410c; font-weight: 700; }
+
+/* 命令面板 */
+.ov2-cmd-preview { border: 1px solid #f6cfb2; border-radius: 6px; padding: 7px 9px; background: #fffaf4; }
+.ov2-cmd-t { font-size: 10px; font-weight: 700; color: #c2410c; margin-bottom: 4px; }
+.ov2-cmd-code { font-size: 10px; color: #7c4a1d; background: #fff; border: 1px dashed #f2dcbf; border-radius: 4px;
+  padding: 5px 6px; word-break: break-all; line-height: 1.5; }
+.ov2-cmd-line { font-size: 10px; color: var(--text-secondary); margin-top: 5px; line-height: 1.5; }
 
 /* 状态栏 / toast */
 .ov2-status { height: 28px; flex: 0 0 28px; display: flex; align-items: center; gap: 16px; padding: 0 12px;

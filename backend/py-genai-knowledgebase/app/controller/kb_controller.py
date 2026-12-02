@@ -6,7 +6,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.dto.kb_dto import (
     KbIn, PingIn, SpaceIn, SpaceUpdateIn, DocStatusIn, DocMetadataIn,
-    ChunkUpdateIn, ChunkStatusIn, VersionIn,
+    ChunkUpdateIn, ChunkStatusIn, VersionIn, AnswerIn,
 )
 
 
@@ -99,7 +99,8 @@ def create_routers(service):
     async def doc_add(kid: int, name: str = Form(...), text: str = Form(""),
                       file: Optional[UploadFile] = File(None)):
         raw = await file.read() if file is not None else None
-        return {"code": 0, "data": service.doc_add(kid, name, text, raw)}
+        fname = (file.filename if file is not None else "") or name
+        return {"code": 0, "data": service.doc_add(kid, name, text, raw, fname)}
 
     @router.get("/api/kb/{kid}/docs")
     async def doc_list(kid: int, page: int = 1, size: int = 10):
@@ -143,6 +144,31 @@ def create_routers(service):
     @router.delete("/api/kb/{kid}/docs/{did}")
     async def doc_delete(kid: int, did: int):
         service.doc_delete(kid, did)
+        return {"code": 0, "data": "deleted"}
+
+    # ===== 黄金答案库（golden_answer）=====
+    @router.post("/api/kb/{kid}/answers")
+    async def answer_add(kid: int, b: AnswerIn):
+        """单条录入问答：落独立文档 + 分块，可被检索"""
+        return {"code": 0, "data": service.answer_create(kid, b)}
+
+    @router.post("/api/kb/{kid}/answers/batch")
+    async def answer_batch_upload(kid: int, file: UploadFile = File(...)):
+        """Excel / CSV 批量录入问答（openpyxl 优先，缺库可用 CSV/文本兜底）"""
+        raw = await file.read()
+        return {"code": 0, "data": service.answer_batch(kid, raw, file.filename or "")}
+
+    @router.get("/api/kb/{kid}/answers")
+    async def answer_list(kid: int, page: int = 1, size: int = 20):
+        return {"code": 0, "data": service.answer_list(kid, page, size)}
+
+    @router.put("/api/kb/{kid}/answers/{aid}")
+    async def answer_update(kid: int, aid: int, b: AnswerIn):
+        return {"code": 0, "data": service.answer_update(kid, aid, b)}
+
+    @router.delete("/api/kb/{kid}/answers/{aid}")
+    async def answer_delete(kid: int, aid: int):
+        service.answer_delete(kid, aid)
         return {"code": 0, "data": "deleted"}
 
     # ===== 版本与命中 =====

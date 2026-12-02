@@ -48,3 +48,25 @@ class SceneIn(BaseModel):
 class QueryIn(BaseModel):
     """V2 Cypher 查询：neo4j 直连执行，postgresql 走轻量 MATCH 解析"""
     cypher: str
+
+
+class AiCommandIn(BaseModel):
+    """V2 编辑器：自然语言意图 → 生成操作命令（只生成不执行）"""
+    intent: str
+    mode: str = "graph"          # graph=图谱编辑；预留 ontology 等模式
+
+
+class ExecuteIn(BaseModel):
+    """V2 编辑器：预览确认后执行命令
+
+    command      : 待执行语句（由 ai-command 返回的 cypher/sql，或手输语句）
+    confirmed    : 必须为 true 才会真正执行
+    source       : manual=手动语句 | ai=AI 生成命令
+    command_type : AI 命令类型（create_node/delete_node/...）；手动可留空
+    params       : AI 命令解析出的结构化参数（PG 模式走 CRUD）
+    """
+    command: str
+    confirmed: bool = False
+    source: str = "manual"
+    command_type: str = ""
+    params: dict = {}

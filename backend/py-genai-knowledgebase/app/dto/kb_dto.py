@@ -55,3 +55,10 @@ class ChunkStatusIn(BaseModel):
 class VersionIn(BaseModel):
     version: str = ""
     remark: str = ""
+
+# ===== 黄金答案库 v2 请求模型 =====
+class AnswerIn(BaseModel):
+    question: str = ""
+    reason: str = ""       # 原因 / 参考文档
+    answer: str = ""       # 回复（答案）
+

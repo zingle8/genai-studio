@@ -102,3 +102,13 @@ class GraphService(abc.ABC):
 
     @abc.abstractmethod
     def graph_export(self, gid: int, node_ids: str) -> dict: ...
+
+    # ===== V2 编辑器：AI 命令生成 / 安全执行 / 执行审计 =====
+    @abc.abstractmethod
+    def ai_command(self, gid: int, b) -> dict: ...
+
+    @abc.abstractmethod
+    def execute(self, gid: int, b) -> dict: ...
+
+    @abc.abstractmethod
+    def command_audit_list(self, gid: int, limit: int = 100) -> list: ...

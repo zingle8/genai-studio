@@ -17,6 +17,8 @@ from fastapi import HTTPException
 
 from app.common.onto_checker import check_ontology
 from app.common.onto_parser import parse_ttl, parse_yaml, to_ttl, to_yaml
+from app.dto.onto_dto import (ClassIn, ConstraintIn, EventIn, IndividualIn, ReasonIn,
+                              RelIn, RuleIn, TimelineIn)
 from app.mapper import onto_mapper as db
 
 # ========== 数据源与图数据 ==========
@@ -471,6 +473,50 @@ DEFAULT_VERSIONS = [
     ("v2.1", "生产环境", "已归档", "初版 TBox · 13 类 / 9 属性", "2026-10-28 09:41:00"),
 ]
 
+# 7 阶段工作区默认内容：(stage_key, name, description, deliverables, status)
+DEFAULT_STAGES = [
+    ("domain_analysis", "领域分析", "梳理业务领域边界、角色与术语，明确本体服务对象与复用来源。",
+     "领域描述 / 术语表 / 建模目标 / 复用本体清单", "未开始"),
+    ("concept_modeling", "概念建模", "识别核心概念与层级，确定类、属性、关系及基数的概念层定义。",
+     "核心概念清单 / 类层次草图 / 属性与关系草案", "进行中"),
+    ("formal_impl", "形式化实现", "将概念模型序列化为 OWL 2 DL / Turtle，落实命名空间与 IRI 规则。",
+     "TTL / OWL 文件 / 命名空间规范 / 导入校验报告", "未开始"),
+    ("rules_functions", "规则与函数", "把业务 if-then 规则转写为 SWRL，复杂计算封装为外部函数术语。",
+     "SWRL 规则集 / 函数术语清单 / 规则优先级", "未开始"),
+    ("reasoning_verify", "推理验证", "运行推理机做一致性检查、隐含子类分类与个体实例检测。",
+     "一致性报告 / inferred 层级 / SHACL 校验结果", "未开始"),
+    ("version_release", "版本发布", "对变更做 diff、提交测试环境、回归通过后发布生产环境。",
+     "版本 diff / 测试环境验证记录 / 发布公告", "未开始"),
+    ("system_integration", "系统集成", "将本体与知识图谱实例、Agent 及下游应用对接并持续监控。",
+     "映射配置 / 实例同步方案 / 对接验收记录", "未开始"),
+]
+
+# 11 组成要素默认定义：(def_key, title, content, points)
+DEFAULT_DEFS = [
+    ("classes", "实体类 Classes", "类是具有相同本质属性的个体集合，是 TBox 的核心建模单元，通过 SubClassOf 构成层级。",
+     "类名唯一且语义明确\n父类决定继承的属性与关系\nowl:Thing 为顶层类"),
+    ("props", "属性 Attributes", "属性描述类与值之间的关系，分对象属性（类→类）与数据属性（类→xsd 数据类型）。",
+     "Domain 限定可用类\nRange 限定取值范围\n基数与空值约束支撑校验"),
+    ("relations", "关系 Relations", "关系本身可携带方向与逻辑特征（传递/对称/函数性），知识图谱中的边是其实例。",
+     "区分结构关系与业务语义关系\n声明基数与可空性\n关系不等同于数据库外键"),
+    ("functions", "函数术语 Functions", "函数术语由若干关系复合而成，可在陈述中替代一个具体项；复杂计算走外部 API 函数。",
+     "由启用规则派生\n表达复合结构\nSWRL 不足时封装外部函数"),
+    ("constraints", "依赖约束 Restrictions", "约束描述断言被接受前必须成立的条件，OWL 表达语义，SHACL 负责实例层校验。",
+     "Cardinality 基数约束\nDependency 依赖约束\nDisjoint / Value Range 互斥与值域"),
+    ("rules", "规则 Rules", "规则是 if-then（前因 → 后果）形式的逻辑推论，停用只影响推理而不删除定义。",
+     "SWRL 表达式需可解析\n优先级决定冲突取舍\n变更规则后重跑推理"),
+    ("axioms", "公理 Axioms", "公理是构成领域理论的逻辑断言，asserted 由建模者声明，inferred 由推理机导出。",
+     "SubClassOf 子类公理\nDomain / Range 公理\n过滤不改变公理总数"),
+    ("events", "事件 Events", "事件指属性或关系的变化，带时间、触发规则与影响对象，连接静态 TBox 与动态业务过程。",
+     "记录变化前后内容\n关联触发规则\n按时间排序形成事件流"),
+    ("individuals", "个体 Individuals", "本体层只放用于实例检测的示例个体，真实业务实体属于知识图谱层。",
+     "用于 ABox 检测示例\n校验类型与属性定义\n真实实体前往知识图谱"),
+    ("time", "时间 Time", "工程扩展：用 Instant / Interval 与 Allen 区间关系描述变化，规则与版本需有生效期。",
+     "区分时间点与区间\nAllen 13 种区间关系\n按当时有效的规则解释历史"),
+    ("versions", "版本 Versions", "本体变更像代码一样走版本管道，每步可审计、可回滚。",
+     "提交 → 测试环境 → 生产发布\ndiff 记录变更明细\n回滚前自动保存快照"),
+]
+
 
 def _now():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -510,6 +556,16 @@ def _ensure_v2_seed(oid):
             no = (db.one("SELECT COALESCE(MAX(version_no),0) m FROM tb_onto_version WHERE ontology_id=?", (oid,)) or {}).get("m") or 0
             db.run("INSERT INTO tb_onto_version(ontology_id,version_no,op,note,snapshot,created_at,label,env,state,commit_note) "
                    "VALUES(?,?,?,?,?,?,?,?,?,?)", (oid, no + 1, "commit_version", note, snap, created, label, env, state, note))
+    if not db.one("SELECT id FROM tb_onto_stage WHERE ontology_id=? LIMIT 1", (oid,)):
+        for i, (key, name, desc, deliverables, status) in enumerate(DEFAULT_STAGES):
+            db.run("INSERT INTO tb_onto_stage(ontology_id,stage_key,name,description,deliverables,status,sort_order) "
+                   "VALUES(?,?,?,?,?,?,?) ON CONFLICT(ontology_id,stage_key) DO NOTHING",
+                   (oid, key, name, desc, deliverables, status, i))
+    if not db.one("SELECT id FROM tb_onto_def WHERE ontology_id=? LIMIT 1", (oid,)):
+        for key, title, content, points in DEFAULT_DEFS:
+            db.run("INSERT INTO tb_onto_def(ontology_id,def_key,title,content,points) "
+                   "VALUES(?,?,?,?,?) ON CONFLICT(ontology_id,def_key) DO NOTHING",
+                   (oid, key, title, content, points))
 
 
 # ---------- 推理控制台 ----------
@@ -832,3 +888,401 @@ def version_diff(oid, vid):
         diff = [s.strip() for s in re.split(r"[；;]", v["commit_note"]) if s.strip()]
     return {"version": label, "state": v.get("state") or "", "env": v.get("env") or "",
             "diff": diff, "message": "与当前工作副本一致" if not diff else "发现 %d 项变更" % len(diff)}
+
+
+# ========== V2 编辑能力：约束 / 事件 / 个体 / 时间 完整 CRUD ==========
+def constraint_update(oid, cid, body):
+    row = db.one("SELECT * FROM tb_onto_constraint WHERE id=? AND ontology_id=?", (cid, oid))
+    if not row:
+        raise HTTPException(404, "约束不存在")
+    db.run("UPDATE tb_onto_constraint SET name=?, ctype=?, expr=?, severity=?, ok=? WHERE id=?",
+           (body.name or row["name"], body.ctype or row["ctype"], body.expr or "",
+            body.severity or row["severity"], 1 if body.ok else 0, cid))
+    db.audit("constraint", oid, body.name or row["name"], "update_constraint", body.expr or "")
+    _event(oid, "ConstraintUpdated", "约束变更", "修改约束 " + (body.name or row["name"]), severity="info")
+    return db.one("SELECT * FROM tb_onto_constraint WHERE id=?", (cid,))
+
+
+def constraint_delete(oid, cid):
+    row = db.one("SELECT * FROM tb_onto_constraint WHERE id=? AND ontology_id=?", (cid, oid))
+    if not row:
+        raise HTTPException(404, "约束不存在")
+    db.run("DELETE FROM tb_onto_constraint WHERE id=?", (cid,))
+    db.audit("constraint", oid, row["name"], "delete_constraint", "")
+    _event(oid, "ConstraintDeleted", "约束变更", "删除约束 " + row["name"], severity="warn")
+    return {"deleted": cid}
+
+
+def event_add(oid, body):
+    _ensure_v2_seed(oid)
+    if not (body.name or "").strip():
+        raise HTTPException(400, "事件名称不能为空")
+    code = "e" + datetime.now().strftime("%Y%m%d%H%M%S%f")
+    occurred = body.occurred_at or _now()
+    db.run("INSERT INTO tb_onto_event(ontology_id,event_code,name,kind,description,rule_ref,severity,occurred_at) "
+           "VALUES(?,?,?,?,?,?,?,?)",
+           (oid, code, body.name.strip(), body.kind or "属性变化", body.description or "",
+            body.rule_ref or "", body.severity or "info", occurred))
+    db.audit("event", oid, body.name, "create_event", body.description or "")
+    return db.one("SELECT * FROM tb_onto_event WHERE event_code=?", (code,))
+
+
+def event_update(oid, eid, body):
+    row = db.one("SELECT * FROM tb_onto_event WHERE id=? AND ontology_id=?", (eid, oid))
+    if not row:
+        raise HTTPException(404, "事件不存在")
+    db.run("UPDATE tb_onto_event SET name=?, kind=?, description=?, rule_ref=?, severity=?, occurred_at=? WHERE id=?",
+           (body.name or row["name"], body.kind or row["kind"], body.description or "",
+            body.rule_ref or "", body.severity or row["severity"], body.occurred_at or row["occurred_at"], eid))
+    db.audit("event", oid, body.name or row["name"], "update_event", "")
+    return db.one("SELECT * FROM tb_onto_event WHERE id=?", (eid,))
+
+
+def event_delete(oid, eid):
+    row = db.one("SELECT * FROM tb_onto_event WHERE id=? AND ontology_id=?", (eid, oid))
+    if not row:
+        raise HTTPException(404, "事件不存在")
+    db.run("DELETE FROM tb_onto_event WHERE id=?", (eid,))
+    db.audit("event", oid, row["name"], "delete_event", "")
+    return {"deleted": eid}
+
+
+def individual_add(oid, body):
+    _ensure_v2_seed(oid)
+    if not (body.iri or "").strip():
+        raise HTTPException(400, "个体 IRI 不能为空")
+    if db.one("SELECT id FROM tb_onto_individual WHERE ontology_id=? AND iri=?", (oid, body.iri.strip())):
+        raise HTTPException(400, "该 IRI 的个体已存在")
+    db.run("INSERT INTO tb_onto_individual(ontology_id,iri,type_name,props,check_result,note) VALUES(?,?,?,?,?,?)",
+           (oid, body.iri.strip(), body.type_name or "", body.props or "", "待校验", body.note or ""))
+    db.audit("individual", oid, body.iri, "create_individual", body.type_name or "")
+    return db.one("SELECT * FROM tb_onto_individual WHERE ontology_id=? AND iri=?", (oid, body.iri.strip()))
+
+
+def individual_update(oid, iid, body):
+    row = db.one("SELECT * FROM tb_onto_individual WHERE id=? AND ontology_id=?", (iid, oid))
+    if not row:
+        raise HTTPException(404, "个体不存在")
+    dup = db.one("SELECT id FROM tb_onto_individual WHERE ontology_id=? AND iri=? AND id<>?",
+                 (oid, body.iri or row["iri"], iid))
+    if dup:
+        raise HTTPException(400, "该 IRI 的个体已存在")
+    db.run("UPDATE tb_onto_individual SET iri=?, type_name=?, props=?, note=?, check_result=? WHERE id=?",
+           (body.iri or row["iri"], body.type_name or "", body.props or "", body.note or "", "待校验", iid))
+    db.audit("individual", oid, body.iri or row["iri"], "update_individual", "")
+    return db.one("SELECT * FROM tb_onto_individual WHERE id=?", (iid,))
+
+
+def individual_delete(oid, iid):
+    row = db.one("SELECT * FROM tb_onto_individual WHERE id=? AND ontology_id=?", (iid, oid))
+    if not row:
+        raise HTTPException(404, "个体不存在")
+    db.run("DELETE FROM tb_onto_individual WHERE id=?", (iid,))
+    db.audit("individual", oid, row["iri"], "delete_individual", "")
+    return {"deleted": iid}
+
+
+def timeline_add(oid, body):
+    _ensure_v2_seed(oid)
+    if not (body.name or "").strip():
+        raise HTTPException(400, "时间点 / 区间名称不能为空")
+    db.run("INSERT INTO tb_onto_temporal(ontology_id,name,ttype,rel,owner,pos,width) VALUES(?,?,?,?,?,?,?)",
+           (oid, body.name.strip(), body.ttype or "Instant", body.rel or "", body.owner or "",
+            int(body.pos or 0), int(body.width or 10)))
+    db.audit("temporal", oid, body.name, "create_temporal", body.rel or "")
+    return db.rows("SELECT * FROM tb_onto_temporal WHERE ontology_id=? ORDER BY pos, id DESC", (oid,))
+
+
+def timeline_update(oid, tid, body):
+    row = db.one("SELECT * FROM tb_onto_temporal WHERE id=? AND ontology_id=?", (tid, oid))
+    if not row:
+        raise HTTPException(404, "时间实体不存在")
+    db.run("UPDATE tb_onto_temporal SET name=?, ttype=?, rel=?, owner=?, pos=?, width=? WHERE id=?",
+           (body.name or row["name"], body.ttype or row["ttype"], body.rel or "",
+            body.owner or "", int(body.pos if body.pos is not None else (row["pos"] or 0)),
+            int(body.width if body.width is not None else (row["width"] or 10)), tid))
+    db.audit("temporal", oid, body.name or row["name"], "update_temporal", "")
+    return db.one("SELECT * FROM tb_onto_temporal WHERE id=?", (tid,))
+
+
+def timeline_delete(oid, tid):
+    row = db.one("SELECT * FROM tb_onto_temporal WHERE id=? AND ontology_id=?", (tid, oid))
+    if not row:
+        raise HTTPException(404, "时间实体不存在")
+    db.run("DELETE FROM tb_onto_temporal WHERE id=?", (tid,))
+    db.audit("temporal", oid, row["name"], "delete_temporal", "")
+    return {"deleted": tid}
+
+
+# ========== V2 编辑能力：阶段定义 / 模块定义 ==========
+def stage_list(oid):
+    _ensure_v2_seed(oid)
+    return db.rows("SELECT * FROM tb_onto_stage WHERE ontology_id=? ORDER BY sort_order, id", (oid,))
+
+
+def stage_save(oid, body):
+    _ensure_v2_seed(oid)
+    for i, s in enumerate(body.stages):
+        if not s.stage_key:
+            continue
+        db.run("INSERT INTO tb_onto_stage(ontology_id,stage_key,name,description,deliverables,status,sort_order,updated_at) "
+               "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(ontology_id,stage_key) DO UPDATE SET "
+               "name=excluded.name, description=excluded.description, deliverables=excluded.deliverables, "
+               "status=excluded.status, sort_order=excluded.sort_order, updated_at=excluded.updated_at",
+               (oid, s.stage_key, s.name or "", s.description or "", s.deliverables or "",
+                s.status or "未开始", i, _now()))
+    db.audit("stage", oid, "process", "save_stages", "%d 个阶段" % len(body.stages))
+    return stage_list(oid)
+
+
+def def_list(oid):
+    _ensure_v2_seed(oid)
+    return db.rows("SELECT * FROM tb_onto_def WHERE ontology_id=? ORDER BY def_key", (oid,))
+
+
+def def_save(oid, body):
+    _ensure_v2_seed(oid)
+    for d in body.defs:
+        if not d.def_key:
+            continue
+        db.run("INSERT INTO tb_onto_def(ontology_id,def_key,title,content,points,updated_at) VALUES(?,?,?,?,?,?) "
+               "ON CONFLICT(ontology_id,def_key) DO UPDATE SET title=excluded.title, "
+               "content=excluded.content, points=excluded.points, updated_at=excluded.updated_at",
+               (oid, d.def_key, d.title or "", d.content or "", d.points or "", _now()))
+    db.audit("def", oid, "modules", "save_defs", "%d 项定义" % len(body.defs))
+    return def_list(oid)
+
+
+# ========== V2 编辑能力：AI 命令生成 / 预览执行 ==========
+# 中文意图里的量词/指示词与实体类别后缀，抽取名称时统一清洗
+_QUANTIFIER = (r"一个|一条|一项|一种|一类|某个|某一|某种|新建的|新增的|创建的|添加的|"
+               r"定义的|新的|该|此|这个|那个|指定的|从|由|自")
+_Q = r"(?:(?:" + _QUANTIFIER + r")\s*)?"
+_NAME_PREFIX_RE = re.compile(r"^(?:(?:" + _QUANTIFIER + r")\s*)+")
+_NAME_SUFFIX_RE = re.compile(r"(?:类|实体|类型|概念|对象|节点)\s*$")
+# 抽取跨子句时容易混入后续动作词，按这些高信号词截断
+_CLAUSE_RE = re.compile(r"继承|父类|子类|extends|新增|添加|创建|新建|定义|属性|关系|规则|约束|事件|类型|值域|范围|到|至")
+
+
+def _clean_name(value):
+    """去掉量词前缀（一个/某个/新建的…）、类别后缀（类/实体…）与跨子句尾巴，返回规范名称。"""
+    v = str(value or "").strip().strip("\"'`:：,，。;；")
+    for _ in range(5):
+        before = v
+        v = _NAME_PREFIX_RE.sub("", v).strip()
+        v = _CLAUSE_RE.sub("", v, count=1).strip() if _CLAUSE_RE.match(v) else v
+        m = _CLAUSE_RE.search(v)
+        if m and m.start() > 0:
+            v = v[:m.start()].strip()
+        m = _NAME_SUFFIX_RE.search(v)
+        if m and m.start() > 0:
+            v = v[:m.start()].strip()
+        if v == before:
+            break
+    return v
+
+
+def _pick(text, patterns):
+    for pat in patterns:
+        m = re.search(pat, text)
+        if m:
+            return _clean_name(m.group(1))
+    return ""
+
+
+def ai_command(body):
+    """按规则解析中文意图，只生成命令与预览，不执行任何写操作。"""
+    raw = (body.intent or "").strip()
+    if not raw:
+        raise HTTPException(400, "自然语言意图不能为空")
+    text = raw.replace("，", ",").replace("：", ":")
+    name_pat = r"([\w\u4e00-\u9fa5]+)"
+    typ, command, preview, risk, params = "unknown", raw, "未识别的意图，请改用示例句式。", "low", {}
+
+    delete_class = bool(re.search(r"(删除|移除|去掉).{0,6}(?:类|实体)|delete.{0,6}class", text, re.I))
+    add_class = bool(re.search(r"(新增|添加|创建|建立|新建|定义).{0,6}(?:类|实体)|add.{0,6}class|create.{0,6}class", text, re.I))
+    add_prop = bool(re.search(r"(属性|property|slot)", text, re.I))
+    add_rel = bool(re.search(r"(关系|relation|relationship)", text, re.I))
+    add_rule = bool(re.search(r"(规则|rule|swrl)", text, re.I))
+    add_constraint = bool(re.search(r"(约束|constraint|shacl)", text, re.I))
+    add_event = bool(re.search(r"(事件|event)", text, re.I))
+    validate = bool(re.search(r"(校验|检查|一致性|validate|check)", text, re.I))
+    reason = bool(re.search(r"(推理|推断|reason|infer)", text, re.I))
+
+    if delete_class:
+        cls = _pick(text, [r"(?:删除|移除|去掉)\s*(?:类|CLASS)\s*[:：]?\s*" + _Q + name_pat,
+                           r"DELETE\s+CLASS\s+" + _Q + name_pat,
+                           r"(?:删除|移除)\s*" + _Q + name_pat + r"\s*(?:类|实体)?"])
+        command = "REMOVE CLASS " + (cls or "ClassName")
+        preview = "将删除类「%s」及其相关关系定义（高风险，需确认）" % (cls or "ClassName")
+        risk, typ, params = "high", "delete_class", {"name": cls}
+    elif add_class and not (add_prop or add_rel or add_rule or add_constraint or add_event):
+        lazy_name = r"([\w\u4e00-\u9fa5]+?)"
+        cls = _pick(text, [r"(?:类|CLASS)\s*(?:叫做|叫|名为|name\s*[:=]?|[:：])\s*" + _Q + name_pat,
+                           r"(?:ADD|CREATE)\s+CLASS\s+" + _Q + name_pat,
+                           r"(?:新增|添加|创建|建立|新建|定义)\s*" + _Q + lazy_name +
+                           r"\s*(?:类|实体)(?=\s|$|[,，]|继承|父类|extends|AS|的)",
+                           r"(?:新增|添加|创建|建立|新建|定义)\s*(?:一个|某个)?\s*(?:类|CLASS)\s+" + _Q + name_pat])
+        parent = _pick(text, [r"(?:继承|extends|父类|parent|AS)\s*" + _Q + name_pat])
+        command = "ADD CLASS " + (cls or "ClassName") + ((" AS " + parent) if parent else "")
+        preview = "将新增类「%s」%s" % (cls or "ClassName", ("，父类为「%s」" % parent) if parent else "")
+        risk, typ, params = "medium", "create_class", {"name": cls, "parent": parent}
+    elif add_prop:
+        prop = _pick(text, [r"(?:属性|property)\s*[:：]?\s*" + _Q + name_pat,
+                            r"(?:添加|新增|加)\s*" + _Q + name_pat + r"\s*属性"])
+        owner = _pick(text, [r"(?:在|于|为|ON|on)\s*" + _Q + r"([\w\u4e00-\u9fa5]+?)\s*(?:类|上|添加|新增|加)",
+                             r"(?:类)\s*" + _Q + name_pat])
+        rng = _pick(text, [r"(?:类型|范围|值域|RANGE|TO)\s*(?:为\s*)?(?:xsd:)?\s*" + _Q + "(" + name_pat + r")",
+                           r"为\s*(?:xsd:)?\s*" + _Q + "(" + name_pat + r")"])
+        command = "ADD PROPERTY " + (prop or "prop") + " ON " + (owner or "ClassName") + ((" TO " + rng) if rng else "")
+        preview = "将为类「%s」新增属性「%s」%s" % (owner or "ClassName", prop or "prop", ("，值域 " + rng) if rng else "")
+        risk, typ, params = "medium", "create_property", {"name": prop, "owner": owner, "range": rng}
+    elif add_rel:
+        rel = _pick(text, [r"(?:关系|relation|relationship)\s*[:：]?\s*" + _Q + name_pat,
+                           r"(?:添加|新增|加)\s*" + _Q + name_pat + r"\s*关系"])
+        ends = re.findall(_Q + name_pat + r"\s*(?:->|→|至|到)\s*" + _Q + name_pat, text)
+        subj, obj = (tuple(map(_clean_name, ends[0])) if ends else ("", ""))
+        command = "ADD RELATION " + (rel or "rel") + " FROM " + (subj or "Subject") + " TO " + (obj or "Object")
+        preview = "将新增关系「%s」：%s → %s" % (rel or "rel", subj or "Subject", obj or "Object")
+        risk, typ, params = "medium", "create_relation", {"name": rel, "subj": subj, "obj": obj}
+    elif add_rule:
+        nm = _pick(text, [r"(?:规则|rule)\s*[:：]?\s*" + _Q + name_pat])
+        body_txt = re.split(r"\s*[:：]\s*", text, maxsplit=1)
+        expr = body_txt[1] if len(body_txt) > 1 else raw
+        expr = re.sub(r"^(?:如果|若|IF)\s*", "", expr, flags=re.I)
+        expr = re.sub(r"\s*(?:则|那么|THEN)\s*", " → ", expr, flags=re.I)
+        command = "ADD RULE " + (nm or "r") + ": " + expr
+        preview = "将新增 SWRL 规则「%s」：%s" % (nm or "r", expr[:80])
+        risk, typ, params = "medium", "create_rule", {"name": nm, "swrl": expr}
+    elif add_constraint:
+        nm = _pick(text, [r"(?:约束|constraint)\s*[:：]?\s*" + _Q + name_pat])
+        expr = re.split(r"\s*[:：]\s*", text, maxsplit=1)
+        expr = expr[1] if len(expr) > 1 else raw
+        command = "ADD CONSTRAINT " + (nm or "c") + ": " + expr
+        preview = "将新增约束「%s」：%s" % (nm or "c", expr[:80])
+        risk, typ, params = "medium", "create_constraint", {"name": nm, "expr": expr}
+    elif add_event:
+        nm = _pick(text, [r"(?:事件|event)\s*[:：]?\s*" + _Q + name_pat])
+        command = "ADD EVENT " + (nm or "Event")
+        preview = "将新增事件「%s」" % (nm or "Event")
+        risk, typ, params = "medium", "create_event", {"name": nm}
+    elif reason:
+        command, typ, preview = "REASON", "reason", "将运行推理机进行一致性检查、分类与实例检测"
+    elif validate:
+        command, typ, preview = "VALIDATE", "validate", "将运行一致性校验与 SHACL 约束校验"
+    else:
+        preview = "可使用：新增类 X / 删除类 X / 为 C 添加属性 p / 新增关系 r A→B / 加规则 r: IF…THEN… / 校验 / 推理"
+
+    return {"command_type": typ, "command": command, "preview": preview, "risk": risk,
+            "params": params, "mode": body.mode or "onto"}
+
+
+_DANGEROUS_SQL = re.compile(
+    r"\b(DROP|TRUNCATE|GRANT|REVOKE|ALTER\s+TABLE|DELETE\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET)\b", re.I)
+
+
+def _parse_command(cmd):
+    """把预览命令解析回结构化动作；不支持的语句返回 None。"""
+    m = re.match(r"ADD\s+CLASS\s+(\S+)(?:\s+AS\s+(\S+))?$", cmd, re.I)
+    if m:
+        return {"type": "create_class", "name": m.group(1), "parent": m.group(2) or "", "mutating": True}
+    m = re.match(r"(?:REMOVE|DELETE)\s+CLASS\s+(\S+)$", cmd, re.I)
+    if m:
+        return {"type": "delete_class", "name": m.group(1), "mutating": True}
+    m = re.match(r"ADD\s+PROPERTY\s+(\S+)\s+ON\s+(\S+)(?:\s+(?:TO|RANGE)\s+(\S+))?$", cmd, re.I)
+    if m:
+        return {"type": "create_property", "name": m.group(1), "owner": m.group(2),
+                "range": m.group(3) or "", "mutating": True}
+    m = re.match(r"ADD\s+RELATION\s+(\S+)\s+FROM\s+(\S+)\s+TO\s+(\S+)$", cmd, re.I)
+    if m:
+        return {"type": "create_relation", "name": m.group(1), "subj": m.group(2),
+                "obj": m.group(3), "mutating": True}
+    m = re.match(r"ADD\s+RULE\s+(\S+)\s*[:：]\s*(.+)$", cmd, re.I | re.S)
+    if m:
+        return {"type": "create_rule", "name": m.group(1), "swrl": m.group(2), "mutating": True}
+    m = re.match(r"ADD\s+CONSTRAINT\s+(\S+)\s*[:：]\s*(.+)$", cmd, re.I | re.S)
+    if m:
+        return {"type": "create_constraint", "name": m.group(1), "expr": m.group(2), "mutating": True}
+    m = re.match(r"ADD\s+EVENT\s+(.+)$", cmd, re.I)
+    if m:
+        return {"type": "create_event", "name": m.group(1), "mutating": True}
+    if re.match(r"^(?:VALIDATE|CHECK|校验|一致性检查)$", cmd, re.I):
+        return {"type": "validate", "mutating": False}
+    if re.match(r"^(?:REASON|INFER|推理)$", cmd, re.I):
+        return {"type": "reason", "mutating": False}
+    if re.match(r"^(?:SHOW|SELECT|MATCH|查询)\b", cmd, re.I):
+        return {"type": "snapshot", "mutating": False}
+    return None
+
+
+def execute(oid, body):
+    """执行预览命令：危险语句拦截 + 写操作二次确认 + 调用既有 service 方法。"""
+    cmd = (body.command or "").strip()
+    source = body.source or "manual"
+    if not cmd:
+        raise HTTPException(400, "命令不能为空")
+
+    if _DANGEROUS_SQL.search(cmd) or re.search(r"(删库|清空(?:所有|全部)|全量删除)", cmd):
+        _event(oid, "CommandBlocked", "命令执行", "危险语句已拦截：" + cmd[:80], severity="warn")
+        return {"ok": False, "blocked": True, "command": cmd, "source": source,
+                "message": "危险语句已拦截：不允许 DROP / TRUNCATE / DELETE FROM / INSERT INTO / UPDATE SET 等直接写库操作"}
+
+    parsed = _parse_command(cmd)
+    if not parsed:
+        return {"ok": False, "command": cmd, "source": source,
+                "message": "未识别命令。支持：ADD CLASS / REMOVE CLASS / ADD PROPERTY / ADD RELATION / "
+                           "ADD RULE / ADD CONSTRAINT / ADD EVENT / VALIDATE / REASON / SHOW"}
+
+    typ = parsed["type"]
+    preview = "执行 " + typ + "：" + cmd[:100]
+    if parsed["mutating"] and not body.confirmed:
+        return {"ok": False, "need_confirm": True, "command_type": typ, "preview": preview,
+                "command": cmd, "source": source,
+                "message": "该命令会修改本体，请确认后再次提交执行"}
+
+    data, msg = {}, ""
+    if typ == "create_class":
+        class_add(ClassIn(ontologyId=oid, name=parsed["name"], parentName=parsed.get("parent") or "",
+                          comment="由%s命令创建" % source))
+        msg = "已新增类 " + parsed["name"]
+    elif typ == "delete_class":
+        row = db.one("SELECT id FROM tb_onto_class WHERE ontology_id=? AND name=?", (oid, parsed["name"]))
+        if not row:
+            raise HTTPException(404, "类不存在：" + parsed["name"])
+        class_delete(row["id"])
+        msg = "已删除类 " + parsed["name"]
+    elif typ == "create_property":
+        rel_add(RelIn(ontologyId=oid, name=parsed["name"], subjClass=parsed["owner"],
+                      objClass=parsed.get("range") or "xsd:string", cardinality="many", nullable=True,
+                      comment="由%s命令创建的属性" % source))
+        msg = "已新增属性 " + parsed["name"]
+    elif typ == "create_relation":
+        rel_add(RelIn(ontologyId=oid, name=parsed["name"], subjClass=parsed["subj"],
+                      objClass=parsed["obj"], comment="由%s命令创建的关系" % source))
+        msg = "已新增关系 " + parsed["name"]
+    elif typ == "create_rule":
+        rules = rule_add(oid, RuleIn(rule_code=parsed["name"], name=parsed["name"],
+                                     swrl=parsed["swrl"], priority="P2", enabled=False))
+        data["rules"] = rules
+        msg = "已新增规则 " + parsed["name"] + "（默认停用，可在规则工作区编辑）"
+    elif typ == "create_constraint":
+        data["constraints"] = constraint_add(oid, ConstraintIn(name=parsed["name"], expr=parsed["expr"]))
+        msg = "已新增约束 " + parsed["name"]
+    elif typ == "create_event":
+        data["event"] = event_add(oid, EventIn(name=parsed["name"], description="由%s命令创建" % source))
+        msg = "已新增事件 " + parsed["name"]
+    elif typ == "validate":
+        data["shacl"] = constraint_validate(oid)
+        data["checks"] = check(oid)
+        msg = "校验完成"
+    elif typ == "reason":
+        data["reason"] = onto_reason(ReasonIn(onto_id=oid))
+        msg = "推理完成"
+    elif typ == "snapshot":
+        data = {"ontology": db.one("SELECT name, namespace FROM tb_ontology WHERE id=?", (oid,)),
+                "classes": db.rows("SELECT name, parent_name FROM tb_onto_class WHERE ontology_id=? ORDER BY id", (oid,)),
+                "rels": db.rows("SELECT name, subj_class, obj_class FROM tb_onto_rel WHERE ontology_id=? ORDER BY id", (oid,))}
+        msg = "只读查询：" + str(len(data["classes"])) + " 类 / " + str(len(data["rels"])) + " 关系"
+
+    _event(oid, "CommandExecuted", "命令执行", msg + "（来源 " + source + "）", severity="ok")
+    return {"ok": True, "command_type": typ, "command": cmd, "source": source, "message": msg, "data": data}

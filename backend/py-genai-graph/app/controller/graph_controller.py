@@ -88,8 +88,9 @@ def create_routers(service):
         return {"code": 0, "data": service.entity_model(gid)}
 
     @router.get("/api/graphs/{gid}/data-browser")
-    async def data_browser(gid: int, type: str = "", q: str = "", page: int = 1, size: int = 20):
-        return {"code": 0, "data": service.data_browser(gid, type, q, page, size)}
+    async def data_browser(gid: int, type: str = "", q: str = "", rel: str = "", status: str = "",
+                          page: int = 1, size: int = 20):
+        return {"code": 0, "data": service.data_browser(gid, type, q, rel, status, page, size)}
 
     # ===== 节点 & 属性 =====
     @router.get("/api/graphs/{gid}/nodes")

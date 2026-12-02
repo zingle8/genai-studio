@@ -227,7 +227,27 @@ class GraphServiceImpl(GraphService):
         }
 
     # ===== 数据节点关系浏览：过滤 / 搜索 / 分页 / 三元组 =====
-    def data_browser(self, gid, type="", q="", page=1, size=20):
+    # 可过滤维度：实体类(type) / 关系类型(rel) / 状态(status) / 关键字(q)
+    # 状态取自节点 props 的常见状态键（状态/status/state/阶段/phase/状态描述）
+    STATUS_KEYS = ("状态", "status", "state", "阶段", "phase", "当前状态", "状态描述")
+
+    def _node_status(self, node):
+        """取节点的状态值（props 内常见状态键），无则空串"""
+        props = node.get("props")
+        if isinstance(props, str):
+            try:
+                props = json.loads(props or "{}")
+            except Exception:
+                props = {}
+        if not isinstance(props, dict):
+            return ""
+        for k in self.STATUS_KEYS:
+            v = props.get(k)
+            if v not in (None, "", []):
+                return str(v)
+        return ""
+
+    def data_browser(self, gid, type="", q="", rel="", status="", page=1, size=20):
         g = self._get_graph(gid)
         nodes, edges = self._graph_data(g, gid)
         ents = storage.rows("SELECT * FROM tb_graph_entity WHERE graph_id=? ORDER BY id", (gid,))
@@ -240,11 +260,19 @@ class GraphServiceImpl(GraphService):
             hit = next((e for e in ents if e["name"] == tv), None)
             want = str(hit["id"]) if hit else "__none__"
         kw = str(q or "").strip().lower()
+        relv = str(rel or "").strip()
+        stv = str(status or "").strip()
         deg = {}
         for ed in edges:
             s, t = str(ed["source_id"]), str(ed["target_id"])
             deg[s] = deg.get(s, 0) + 1
             deg[t] = deg.get(t, 0) + 1
+        # 全量状态值（供前端下拉选项）
+        all_status = []
+        for n in nodes:
+            sv = self._node_status(n)
+            if sv and sv not in all_status:
+                all_status.append(sv)
         matched = []
         for n in nodes:
             eid = str(n.get("entity_id") or 0)
@@ -255,11 +283,24 @@ class GraphServiceImpl(GraphService):
             d = dict(n)
             d["entityName"] = ename.get(eid, "未分类")
             d["degree"] = deg.get(str(n["id"]), 0)
+            d["status"] = self._node_status(n)
+            # 状态过滤：命中过滤值的节点保留
+            if stv and d["status"] != stv:
+                continue
             matched.append(d)
         matched.sort(key=lambda n: int(n["id"]) if str(n["id"]).isdigit() else 0)
         ids = {str(n["id"]) for n in matched}
         linked = [ed for ed in edges
                   if str(ed["source_id"]) in ids and str(ed["target_id"]) in ids]
+        # 关系类型过滤：在实体类/状态过滤结果之上再按关系类型收窄
+        if relv:
+            linked = [ed for ed in linked if str(ed.get("rel_type") or "关联") == relv]
+            # 节点列表同步收敛为参与该关系类型的节点，保证节点/关系计数口径一致
+            keep = set()
+            for ed in linked:
+                keep.add(str(ed["source_id"]))
+                keep.add(str(ed["target_id"]))
+            matched = [n for n in matched if str(n["id"]) in keep]
         nm = {str(n["id"]): n.get("name", "") for n in nodes}
         triples = [{
             "id": ed["id"],
@@ -275,6 +316,11 @@ class GraphServiceImpl(GraphService):
         except (TypeError, ValueError):
             page, size = 1, 20
         start = (page - 1) * size
+        # 关系类型分布（供前端下拉选项）
+        rel_dist = {}
+        for ed in edges:
+            k = str(ed.get("rel_type") or "关联")
+            rel_dist[k] = rel_dist.get(k, 0) + 1
         return {
             "nodes": matched[start:start + size],
             "edges": linked[start:start + size],
@@ -283,6 +329,9 @@ class GraphServiceImpl(GraphService):
             "total": len(matched), "page": page, "size": size,
             "nodeTotal": len(matched), "edgeTotal": len(linked),
             "entityTypes": [{"id": e["id"], "name": e["name"]} for e in ents],
+            "relTypes": [{"rel_type": k, "count": v}
+                         for k, v in sorted(rel_dist.items(), key=lambda x: -x[1])],
+            "statuses": all_status[:200],
             "backend": g["db_type"],
         }
 

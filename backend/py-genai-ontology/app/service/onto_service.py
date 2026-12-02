@@ -22,26 +22,31 @@ from app.dto.onto_dto import (ClassIn, ConstraintIn, EventIn, IndividualIn, Reas
 from app.mapper import onto_mapper as db
 
 # ========== 数据源与图数据 ==========
-DEMO_DATA = {
-    "nodes": [
-        {"type": "c0", "id": "c0-1", "props": {"名称": "研发部", "编码": "C0-DEV"}},
-        {"type": "c0", "id": "c0-2", "props": {"名称": "市场部", "编码": "C0-MKT"}},
-        {"type": "a1", "id": "a1-1", "props": {"姓名": "张三", "工号": "A1001"}},
-        {"type": "a1", "id": "a1-2", "props": {"姓名": "李四", "工号": "A1002"}},
-        {"type": "a1", "id": "a1-3", "props": {"姓名": "王五", "工号": "A1003"}},
-        {"type": "b1", "id": "b1-1", "props": {"项目": "GenAI 平台", "编码": "B1-G01"}},
-        {"type": "b1", "id": "b1-2", "props": {"项目": "本体 RAG", "编码": "B1-G02"}},
-        {"type": "c1", "id": "c1-1", "props": {"外部组织": "合作方甲", "编码": "C1-P01"}},
-    ],
-    "edges": [
-        {"type": "works_in", "from": "a1-1", "to": "c0-1", "props": {}},
-        {"type": "works_in", "from": "a1-2", "to": "c0-1", "props": {}},
-        {"type": "works_in", "from": "a1-3", "to": "c0-2", "props": {}},
-        {"type": "join_project", "from": "a1-1", "to": "b1-1", "props": {"角色": "负责人"}},
-        {"type": "join_project", "from": "a1-2", "to": "b1-2", "props": {"角色": "成员"}},
-        {"type": "cooperate_with", "from": "c0-1", "to": "c1-1", "props": {}},
-    ],
-}
+# 内置示例数据源：公司组织样例。
+# 这些数据必须真实落在图数据库（genai_graph 的 tb_graph_* 表），
+# 不能以内存常量的形式返回给前端；首次访问时写入数据库，之后一律从数据库读取。
+DEMO_GRAPH_NAME = "内置示例·公司数据"
+DEMO_GRAPH_SOURCE = "ontology-demo"
+# 实体类型 / 节点 / 边的定义（用于首次落库，之后不再使用）
+DEMO_ENTITIES = ["c0", "a1", "b1", "c1"]
+DEMO_NODES = [
+    ("c0", "研发部", {"名称": "研发部", "编码": "C0-DEV"}),
+    ("c0", "市场部", {"名称": "市场部", "编码": "C0-MKT"}),
+    ("a1", "张三", {"姓名": "张三", "工号": "A1001"}),
+    ("a1", "李四", {"姓名": "李四", "工号": "A1002"}),
+    ("a1", "王五", {"姓名": "王五", "工号": "A1003"}),
+    ("b1", "GenAI 平台", {"项目": "GenAI 平台", "编码": "B1-G01"}),
+    ("b1", "本体 RAG", {"项目": "本体 RAG", "编码": "B1-G02"}),
+    ("c1", "合作方甲", {"外部组织": "合作方甲", "编码": "C1-P01"}),
+]
+DEMO_EDGES = [
+    ("works_in", "张三", "研发部", {}),
+    ("works_in", "李四", "研发部", {}),
+    ("works_in", "王五", "市场部", {}),
+    ("join_project", "张三", "GenAI 平台", {"角色": "负责人"}),
+    ("join_project", "李四", "本体 RAG", {"角色": "成员"}),
+    ("cooperate_with", "研发部", "合作方甲", {}),
+]
 
 
 # ========== 维度表（领域分类 / 枚举）：UI 下拉与后端校验共用 ==========
@@ -325,6 +330,65 @@ def _graph_ref_data(cfg: dict) -> dict:
             return {"nodes": nodes, "edges": edges}
 
 
+def _demo_graph_id() -> int:
+    """内置示例数据源对应的图谱 id：确保示例图谱已真实落库到图数据库，返回其 id。
+
+    数据落在 genai_graph 的 tb_graph / tb_graph_entity / tb_graph_node / tb_graph_edge，
+    与其它图谱走同一套表；不存在时写入一次，之后只读数据库。
+    """
+    from psycopg2.extras import RealDictCursor
+    with pg_connect(GRAPH_DSN) as con:
+        with con.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id FROM tb_graph WHERE name=%s", (DEMO_GRAPH_NAME,))
+            row = cur.fetchone()
+            if row:
+                gid = row["id"]
+            else:
+                cur.execute("SELECT id FROM tb_graph_space ORDER BY id LIMIT 1")
+                sp = cur.fetchone()
+                sid = sp["id"] if sp else 0
+                cur.execute(
+                    "INSERT INTO tb_graph(name, space_id, db_type, db_config, description, source_module) "
+                    "VALUES(%s,%s,%s,%s,%s,%s) RETURNING id",
+                    (DEMO_GRAPH_NAME, sid, "postgresql", "",
+                     "内置示例数据源对应的图谱（本体模块自动落库）", DEMO_GRAPH_SOURCE))
+                gid = cur.fetchone()["id"]
+                # 实体类型
+                ents = {}
+                for en in DEMO_ENTITIES:
+                    cur.execute("INSERT INTO tb_graph_entity(graph_id, name) VALUES(%s,%s) RETURNING id",
+                                (gid, en))
+                    ents[en] = cur.fetchone()["id"]
+                # 节点
+                node_ids = {}
+                for en, name, props in DEMO_NODES:
+                    cur.execute(
+                        "INSERT INTO tb_graph_node(graph_id, entity_id, name, props) VALUES(%s,%s,%s,%s) RETURNING id",
+                        (gid, ents[en], name, json.dumps(props, ensure_ascii=False)))
+                    node_ids[name] = cur.fetchone()["id"]
+                # 关系
+                for rel, s, t, props in DEMO_EDGES:
+                    cur.execute(
+                        "INSERT INTO tb_graph_edge(graph_id, source_id, target_id, rel_type, props) "
+                        "VALUES(%s,%s,%s,%s,%s)",
+                        (gid, node_ids[s], node_ids[t], rel, json.dumps(props, ensure_ascii=False)))
+                # 版本留痕
+                cur.execute("SELECT MAX(version_no) m FROM tb_graph_version WHERE graph_id=%s", (gid,))
+                last = cur.fetchone()["m"] or 0
+                cur.execute("INSERT INTO tb_graph_version(graph_id, version_no, op, note, snapshot) VALUES(%s,%s,%s,%s,%s)",
+                            (gid, last + 1, "seed", "内置示例数据落库",
+                             json.dumps({"entities": DEMO_ENTITIES, "nodes": len(DEMO_NODES),
+                                         "edges": len(DEMO_EDGES)}, ensure_ascii=False)))
+                con.commit()
+    db.audit("graph", gid, DEMO_GRAPH_NAME, "seed", "内置示例数据写入图数据库", module="ontology")
+    return gid
+
+
+def _demo_graph_data() -> dict:
+    """内置示例数据源：从图数据库读取节点/边（与 graph-ref 走同一套查询）"""
+    return _graph_ref_data({"graphId": _demo_graph_id()})
+
+
 def datasources() -> list:
     data = db.rows("SELECT * FROM tb_data_source ORDER BY id")
     if not any(d["type"] == "builtin-demo" for d in data):
@@ -350,7 +414,8 @@ def graph_data(ds: int = 1) -> dict:
     if not src:
         raise HTTPException(404, "数据源不存在")
     if src["type"] == "builtin-demo":
-        return {**DEMO_DATA, "source": src["name"], "readonly": True}
+        # 内置示例：数据已真实落库到图数据库，这里只读数据库
+        return {**_demo_graph_data(), "source": src["name"], "readonly": True}
     cfg = json.loads(src["config"] or "{}")
     if src["type"] == "graph-ref":
         return {**_graph_ref_data(cfg), "source": src["name"], "readonly": True}
@@ -367,8 +432,11 @@ def view_graph(oid: int, ds: int = 1) -> dict:
     src = db.one("SELECT * FROM tb_data_source WHERE id=?", (ds,))
     if src and src["type"] == "graph-ref":
         data = {**_graph_ref_data(json.loads(src["config"] or "{}")), "source": src["name"]}
+    elif src and src["type"] == "builtin-demo":
+        data = {**_demo_graph_data(), "source": src["name"]}
     else:
-        data = {**DEMO_DATA, "source": "示例数据"}
+        # 未指定有效数据源时回退到内置示例图谱（数据同样来自数据库）
+        data = {**_demo_graph_data(), "source": DEMO_GRAPH_NAME}
     if node_types:
         data["nodes"] = [n for n in data["nodes"] if n["type"] in node_types]
     if edge_types:

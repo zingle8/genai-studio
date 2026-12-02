@@ -30,7 +30,15 @@
       <button class="v2-x" @click="error = ''">×</button>
     </div>
 
-    <div class="v2-shell">
+    <!-- 模式切换：识别工作台 / API 模式 -->
+    <div class="v2-modeswitch">
+      <button class="v2-ms-btn" :class="{ on: view === 'work' }" @click="view = 'work'">识别工作台</button>
+      <button class="v2-ms-btn" :class="{ on: view === 'api' }" @click="view = 'api'">API 模式</button>
+      <span class="v2-grow"></span>
+      <span class="v2-faint" v-if="view === 'api'">直接调用 py-genai-ocr 接口，查看真实返回 JSON</span>
+    </div>
+
+    <div v-if="view === 'work'" class="v2-shell">
       <!-- ===== 左栏：功能标签 / 任务队列 / 识别设置 ===== -->
       <aside class="v2-col v2-left">
         <div class="v2-sec-title">功能标签</div>
@@ -281,6 +289,56 @@
       </aside>
     </div>
 
+    <!-- ===== API 模式：接口清单 + 实际返回 JSON ===== -->
+    <div v-if="view === 'api'" class="v2-api">
+      <aside class="v2-api-side">
+        <div class="v2-sec-head">接口清单 <span class="v2-count">{{ apiItems.length }} 个</span></div>
+        <div class="v2-api-base">Base <code>{{ ocrBase }}</code></div>
+        <div class="v2-api-items">
+          <button v-for="it in apiItems" :key="it.method + it.path" class="v2-api-item"
+                  :class="{ on: apiKey === it.method + it.path }" @click="selectApi(it)">
+            <span class="v2-mth" :class="'v2-mth-' + it.method.toLowerCase()">{{ it.method }}</span>
+            <span class="v2-api-name">{{ it.name }}</span>
+            <code class="v2-api-path">{{ it.path }}</code>
+          </button>
+        </div>
+      </aside>
+
+      <section class="v2-api-main">
+        <div class="v2-api-head">
+          <div>
+            <b>{{ curApi?.name }}</b>
+            <div class="v2-faint" style="margin-top:4px;">{{ curApi?.desc }}</div>
+          </div>
+          <div class="v2-api-actions">
+            <span class="v2-mth" :class="'v2-mth-' + (curApi?.method || 'get').toLowerCase()">{{ curApi?.method }}</span>
+            <code class="v2-api-url">{{ apiUrl }}</code>
+            <button class="btn btn-ghost btn-sm" :disabled="!apiJson" @click="copyText(apiJson, '返回 JSON')">复制 JSON</button>
+          </div>
+        </div>
+
+        <div v-if="curApi?.params?.length" class="v2-api-params">
+          <div v-for="p in curApi.params" :key="p.name" class="v2-api-param">
+            <span class="v2-api-pname">{{ p.name }}</span>
+            <input class="form-input" v-model="apiParams[p.name]" :placeholder="p.ph || ''" />
+            <span class="v2-faint">{{ p.desc }}</span>
+          </div>
+        </div>
+
+        <div class="v2-api-run">
+          <button class="btn v2-run btn-sm" :disabled="apiBusy" @click="callApi">
+            <span v-if="apiBusy" class="v2-spin"></span>{{ apiBusy ? '请求中…' : '发送请求' }}
+          </button>
+          <span class="v2-faint" v-if="apiMeta">HTTP {{ apiMeta.status }} · {{ apiMeta.ms }}ms · {{ apiMeta.size }}</span>
+          <span class="v2-grow"></span>
+          <span class="v2-faint">返回体统一为 { code, data } 结构</span>
+        </div>
+
+        <pre class="v2-code v2-api-json" v-if="apiJson">{{ apiJson }}</pre>
+        <div v-else class="v2-empty-mini" style="padding:40px 0;">点击「发送请求」查看该接口的真实返回 JSON</div>
+      </section>
+    </div>
+
     <div v-if="toastMsg" class="v2-toast" :class="toastType">{{ toastMsg }}</div>
   </div>
 </template>
@@ -377,6 +435,85 @@ async function apiPut(path, body) {
   const r = await res.json()
   if (r.code !== 0) throw new Error(r.detail || '保存失败')
   return r.data
+}
+
+/* ============ API 模式：接口清单 + 实际返回 JSON ============
+   接口与后端 py-genai-ocr/app/controller/ocr_controller.py 对应（/v2 为同源别名） */
+const view = ref('work')
+const ocrBase = 'http://localhost:38128'
+const apiItems = [
+  { method: 'GET', path: '/api/ocr/v2/engines', name: '探测可用视觉引擎', desc: '返回各视觉引擎可用状态与模型列表（ollama-vision / tesseract）', params: [] },
+  { method: 'GET', path: '/api/ocr/v2/tasks', name: '查询识别任务列表', desc: '查询历史识别任务，支持关键字、状态过滤与分页', params: [
+    { name: 'limit', ph: '50', desc: '返回条数' }, { name: 'q', ph: '', desc: '文件名/内容关键字' }, { name: 'status', ph: '', desc: 'done / failed / reviewed' }] },
+  { method: 'GET', path: '/api/ocr/v2/tasks/{tid}', name: '查询任务详情', desc: '返回单个任务的识别文本、文本块、提示词与耗时', params: [{ name: 'tid', ph: '3', desc: '任务 ID' }] },
+  { method: 'GET', path: '/api/ocr/v2/tasks/{tid}/image', name: '获取任务原图', desc: '返回该任务上传的原图文件（图片二进制，非 JSON）', params: [{ name: 'tid', ph: '3', desc: '任务 ID' }] },
+  { method: 'PUT', path: '/api/ocr/v2/tasks/{tid}/text', name: '修改任务识别文本', desc: '人工校正识别全文，回写任务正文', params: [{ name: 'tid', ph: '3', desc: '任务 ID' }] },
+  { method: 'PUT', path: '/api/ocr/v2/tasks/{tid}/blocks/{bid}', name: '修改单个文本块', desc: '按块 ID 校正识别内容与置信度', params: [
+    { name: 'tid', ph: '3', desc: '任务 ID' }, { name: 'bid', ph: '1', desc: '文本块 ID' }] },
+  { method: 'PUT', path: '/api/ocr/v2/tasks/{tid}/status', name: '更新任务状态', desc: '修改任务状态（done / reviewed / failed 等）', params: [{ name: 'tid', ph: '3', desc: '任务 ID' }] },
+  { method: 'DELETE', path: '/api/ocr/v2/tasks/{tid}', name: '删除识别任务', desc: '删除指定任务及其记录', params: [{ name: 'tid', ph: '3', desc: '任务 ID' }] }
+]
+const apiKey = ref(apiItems[0].method + apiItems[0].path)
+const curApi = ref(apiItems[0])
+const apiParams = ref({})
+const apiJson = ref('')
+const apiBusy = ref(false)
+const apiMeta = ref(null)
+
+/** 拼接实际请求 URL：路径占位替换 + 查询串 */
+const apiUrl = computed(() => {
+  if (!curApi.value) return ''
+  let p = curApi.value.path
+  const query = []
+  for (const prm of curApi.value.params) {
+    const v = apiParams.value[prm.name]
+    if (v === '' || v === undefined || v === null) continue
+    if (p.includes('{' + prm.name + '}')) p = p.replace('{' + prm.name + '}', encodeURIComponent(v))
+    else query.push(prm.name + '=' + encodeURIComponent(v))
+  }
+  if (query.length) p += '?' + query.join('&')
+  return ocrBase + p
+})
+function selectApi(it) {
+  curApi.value = it
+  apiKey.value = it.method + it.path
+  apiParams.value = {}
+  for (const prm of it.params) apiParams.value[prm.name] = ''
+  apiJson.value = ''
+  apiMeta.value = null
+}
+/** 发送请求，展示服务端真实返回的 JSON */
+async function callApi() {
+  if (!curApi.value) return
+  apiBusy.value = true; apiJson.value = ''; apiMeta.value = null
+  const t0 = performance.now()
+  try {
+    let path = curApi.value.path
+    const query = []
+    for (const prm of curApi.value.params) {
+      const v = apiParams.value[prm.name]
+      if (v === '' || v === undefined || v === null) continue
+      if (path.includes('{' + prm.name + '}')) path = path.replace('{' + prm.name + '}', encodeURIComponent(v))
+      else query.push(prm.name + '=' + encodeURIComponent(v))
+    }
+    if (query.length) path += '?' + query.join('&')
+    const res = await fetch(withBase(path), { headers: reqHeaders() })
+    const ms = Math.round(performance.now() - t0)
+    const ct = res.headers.get('content-type') || ''
+    if (!ct.includes('application/json')) {
+      apiJson.value = '（非 JSON 响应）\nContent-Type: ' + ct + '\n字节数: ' + (res.headers.get('content-length') || '未知')
+      apiMeta.value = { status: res.status, ms, size: ct }
+      return
+    }
+    const raw = await res.json()
+    apiJson.value = JSON.stringify(raw, null, 2)
+    apiMeta.value = { status: res.status, ms, size: (apiJson.value.length / 1024).toFixed(1) + ' KB' }
+  } catch (e) {
+    apiJson.value = JSON.stringify({ error: String((e && e.message) || e) }, null, 2)
+    apiMeta.value = { status: 'ERR', ms: Math.round(performance.now() - t0), size: '-' }
+  } finally {
+    apiBusy.value = false
+  }
 }
 
 /* ============ 提示 / 工具 ============ */
@@ -852,6 +989,63 @@ onMounted(() => { loadEngines(); loadTasks() })
   font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.18); z-index: 1200;
 }
 .v2-toast.error { background: #dc2626; }
+
+/* ===== 模式切换 ===== */
+.v2-modeswitch { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; flex-shrink: 0; }
+.v2-ms-btn {
+  border: 1px solid var(--v2-line); background: #fff; color: var(--text-secondary);
+  padding: 6px 16px; border-radius: 8px; font-size: 12.5px; cursor: pointer; transition: .14s;
+}
+.v2-ms-btn:hover { border-color: #bcd0ec; color: var(--v2-accent); }
+.v2-ms-btn.on { background: var(--v2-accent); border-color: var(--v2-accent); color: #fff; font-weight: 600; }
+
+/* ===== API 模式 ===== */
+.v2-api { display: flex; gap: 12px; align-items: flex-start; flex: 1; min-height: 0; }
+.v2-api-side {
+  width: 320px; flex-shrink: 0; background: #fff; border: 1px solid var(--v2-line);
+  border-radius: 10px; overflow: hidden; display: flex; flex-direction: column;
+}
+.v2-api-base { padding: 8px 12px; font-size: 11px; color: var(--text-tertiary); border-bottom: 1px solid var(--v2-line2); }
+.v2-api-base code { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--text-secondary); }
+.v2-api-items { max-height: calc(100vh - 300px); overflow-y: auto; padding: 6px; }
+.v2-api-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 8px 10px; border-radius: 8px; border: 1px solid transparent;
+  background: none; cursor: pointer; transition: .14s;
+}
+.v2-api-item:hover { background: #f8fbff; }
+.v2-api-item.on { background: var(--v2-soft); border-color: #bcd0ec; }
+.v2-api-name { font-size: 12.5px; color: var(--text-primary); font-weight: 500; }
+.v2-api-path { font-size: 10.5px; color: var(--text-tertiary); margin-left: auto; white-space: nowrap; }
+.v2-api-main {
+  flex: 1; min-width: 0; background: #fff; border: 1px solid var(--v2-line);
+  border-radius: 10px; padding: 14px 16px; overflow-y: auto; max-height: calc(100vh - 250px);
+}
+.v2-api-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.v2-api-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.v2-api-url {
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px;
+  background: #f8fafc; border: 1px solid var(--v2-line); border-radius: 6px;
+  padding: 3px 8px; color: var(--text-secondary); word-break: break-all;
+}
+.v2-api-params { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.v2-api-param { display: flex; align-items: center; gap: 10px; }
+.v2-api-pname {
+  width: 68px; flex-shrink: 0; font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11.5px; color: var(--text-secondary);
+}
+.v2-api-param .form-input { flex: 1; height: 28px; font-size: 12px; }
+.v2-api-run { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.v2-api-json { margin: 10px 0 0; max-height: 52vh; overflow: auto; background: #0f172a; color: #e2e8f0; border-color: #0f172a; }
+.v2-mth {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  min-width: 46px; height: 19px; padding: 0 6px; border-radius: 5px;
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; letter-spacing: .3px;
+}
+.v2-mth-get { background: #e0f2fe; color: #0369a1; }
+.v2-mth-post { background: #dcfce7; color: #15803d; }
+.v2-mth-put { background: #fef3c7; color: #b45309; }
+.v2-mth-delete { background: #fee2e2; color: #b91c1c; }
 
 @media (max-width: 1280px) {
   .v2-shell { grid-template-columns: 224px minmax(380px, 1fr) 300px; }

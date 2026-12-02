@@ -13,7 +13,7 @@ export default defineConfig({
     proxy: {
       '/api/kb': 'http://localhost:38116',
       '/api/rag': 'http://localhost:38119',
-      '/api/ocr': 'http://localhost:38118'
+      '/api/ocr': 'http://localhost:38128'
     }
   }
 })

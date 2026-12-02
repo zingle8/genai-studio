@@ -57,6 +57,43 @@ def one(sql, args=()):
 init_db()
 
 
+def _query_terms(q: str) -> list:
+    """把自然语言查询切成可匹配的关键词。
+
+    纯标点切分对「谁与孙悟空是师徒关系？」这类整句无效（整串作为一个 term 永远匹配不上），
+    因此在标点切分之外，额外抽取中文 2~4 字 n-gram 与英文/数字单词，
+    保证「孙悟空」「师徒」等实体/关系词能独立参与匹配。
+    """
+    import re as _re
+    q = (q or "").strip()
+    if not q:
+        return []
+    terms = []
+    seen = set()
+
+    def _add(t):
+        t = (t or "").strip().lower()
+        if len(t) >= 1 and t not in seen:
+            seen.add(t)
+            terms.append(t)
+
+    # 1) 标点切分（保留原始短语，如 "Customer" / "怎么请假"）
+    for x in _re.split(r"[\s，。,、;；:：!！?？()（）\[\]「」【】]+", q):
+        if x:
+            _add(x)
+    # 2) 中文连续片段的 n-gram（覆盖整句中的实体名 / 关系词）
+    for seg in _re.findall(r"[\u4e00-\u9fff]{2,}", q):
+        for n in (2, 3, 4):
+            if len(seg) < n:
+                continue
+            for i in range(len(seg) - n + 1):
+                _add(seg[i:i + n])
+    # 3) 英文 / 数字词
+    for x in _re.findall(r"[A-Za-z][A-Za-z0-9_]*|\d+", q):
+        _add(x)
+    return terms
+
+
 class PipelineIn(BaseModel):
     name: str
     kb_id: int = 0
@@ -225,7 +262,7 @@ def create_router():
         import re as _re, json as _json
         if not b.q.strip():
             raise HTTPException(400, "q 不能为空")
-        terms = [x for x in _re.split(r"[\s，。,、;；]+", b.q) if x] or [b.q.strip()]
+        terms = _query_terms(b.q)
         try:
             async with httpx.AsyncClient(timeout=8) as cli:
                 if b.source_type == "kb":
@@ -244,28 +281,51 @@ def create_router():
                     res = await cli.get(f"{GRAPH_BASE}/api/graphs/{b.source_id}/edges")
                     edges = res.json().get("data") or []
                     nm = {n["id"]: n.get("name", "?") for n in nodes}
-                    matched = [n for n in nodes
-                               if any(t.lower() in _json.dumps(n, ensure_ascii=False).lower() for t in terms)][: b.top_k]
+                    ql = (b.q or "").lower()
                     hits = []
-                    for n in matched:
+                    for n in nodes:
+                        name = str(n.get("name") or "")
+                        blob = _json.dumps(n, ensure_ascii=False).lower()
+                        hit_name = name.strip().lower() in ql
+                        hit_kw = any(t in blob for t in terms)
+                        if not (hit_name or hit_kw):
+                            continue
                         rels = [e for e in edges
                                 if e.get("source_id") == n["id"] or e.get("target_id") == n["id"]][: 8]
                         content = "\n".join(f"{nm.get(e.get('source_id'), '?')} -[{e.get('rel_type')}]-> "
                                             f"{nm.get(e.get('target_id'), '?')}" for e in rels) or "（无关系边）"
-                        hits.append({"title": n.get("name", ""), "content": content,
-                                     "score": 1.0, "meta": f"graph node #{n['id']}"})
-                    return {"code": 0, "data": {"backend": "graph", "hits": hits}}
+                        hits.append({"title": name, "content": content,
+                                     "score": 1.0 if hit_name else 0.8,
+                                     "meta": f"graph node #{n['id']}"})
+                    # 关系类型被直接问及时，把该类型的三元组也作为命中返回
+                    for e in edges:
+                        rt = str(e.get("rel_type") or "")
+                        if not rt or rt.strip().lower() not in ql:
+                            continue
+                        src, tgt = nm.get(e.get("source_id"), "?"), nm.get(e.get("target_id"), "?")
+                        hits.append({"title": f"{src} -[{rt}]-> {tgt}",
+                                     "content": _json.dumps(e.get("props") or {}, ensure_ascii=False),
+                                     "score": 0.9, "meta": f"graph relation #{e.get('id')}"})
+                    hits.sort(key=lambda h: -h["score"])
+                    return {"code": 0, "data": {"backend": "graph", "hits": hits[: b.top_k]}}
                 if b.source_type == "onto":
                     res = await cli.get(f"{ONTO_BASE}/api/onto/{b.source_id}/full")
                     data = res.json().get("data") or {}
                     classes = data.get("classes", [])
-                    matched = [c for c in classes
-                               if any(t.lower() in ((c.get("name") or "") + (c.get("comment") or "")
-                                                    + (c.get("description") or "")).lower()
-                                      for t in terms)][: b.top_k]
-                    hits = [{"title": c.get("name", ""), "content": c.get("comment") or c.get("description") or "（无描述）",
-                             "score": 1.0, "meta": f"onto class #{c.get('id')}"} for c in matched]
-                    return {"code": 0, "data": {"backend": "ontology", "hits": hits}}
+                    ql = (b.q or "").lower()
+                    hits = []
+                    for c in classes:
+                        name = str(c.get("name") or "")
+                        desc = (c.get("comment") or "") + (c.get("description") or "")
+                        blob = (name + " " + desc).lower()
+                        hit_name = name.strip().lower() in ql
+                        hit_kw = any(t in blob for t in terms)
+                        if not (hit_name or hit_kw):
+                            continue
+                        hits.append({"title": name, "content": c.get("comment") or c.get("description") or "（无描述）",
+                                     "score": 1.0 if hit_name else 0.8, "meta": f"onto class #{c.get('id')}"})
+                    hits.sort(key=lambda h: -h["score"])
+                    return {"code": 0, "data": {"backend": "ontology", "hits": hits[: b.top_k]}}
         except HTTPException:
             raise
         except Exception as e:

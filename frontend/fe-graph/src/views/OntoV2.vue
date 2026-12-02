@@ -74,6 +74,14 @@
           </div>
         </div>
 
+        <div class="ov2-sec">视图</div>
+        <div class="ov2-mods">
+          <div class="ov2-mod" :class="{on: workView === 'data'}" @click="openDataView">
+            <span class="ov2-mod-i ov2-mod-i-view">DV</span><span>数据关系视图</span>
+            <span class="ov2-mod-x">VIEW</span>
+          </div>
+        </div>
+
         <div class="ov2-sec ov2-sec-row">元素列表 <span class="ov2-hint">{{ currentModuleName }}</span></div>
         <div class="ov2-sub">
           <!-- 类层次树 -->
@@ -169,11 +177,21 @@
           </template>
         </div>
 
+        <div class="ov2-viewswitch">
+          <button class="ov2-btn ov2-btn-sm" :class="{primary: workView === 'stage'}" @click="workView = 'stage'">建模工作台</button>
+          <button class="ov2-btn ov2-btn-sm" :class="{primary: workView === 'data'}" @click="openDataView">数据关系</button>
+          <span class="ov2-sp"></span>
+          <span class="ov2-hint">{{ workView === 'data' ? 'TBox ↔ ABox 投影 · 真实节点 / 边' : '阶段定义 · 组成要素' }}</span>
+        </div>
+
+        <template v-if="workView === 'stage'">
         <!-- ===== PROCESS 阶段定义与交付工作区 ===== -->
         <div v-if="cur" class="ov2-stage-work">
           <div class="ov2-row ov2-mb">
             <b>阶段 {{ step + 1 }}：{{ currentStage.name || process[step]?.name }} · 定义与交付</b>
+            <span v-if="aiStageResults[STAGE_KEYS[step]]" class="ov2-chip ov2-chip-orange">AI 已分析</span>
             <span class="ov2-sp"></span>
+            <button class="ov2-btn ov2-btn-sm ov2-ai-btn" :disabled="!oid || aiBusy" @click="openAiPanel">✨ AI 分析</button>
             <button v-if="editMode && !stageEditing" class="ov2-btn ov2-btn-sm" @click="editStage">编辑阶段</button>
           </div>
           <template v-if="stageEditing">
@@ -534,6 +552,127 @@
             </div>
           </section>
         </div>
+        </template>
+
+        <!-- ===== 数据关系工作台：物理数据 / 本体视角 · 统计 · 图 · 表格 · 邻域 ===== -->
+        <div v-else-if="workView === 'data'" class="ov2-datawork">
+          <div class="ov2-data-toolbar">
+            <span class="ov2-hint">数据源</span>
+            <select class="ov2-select ov2-select-sm" v-model.number="dsId" @change="onDsChange">
+              <option :value="0">— 请选择 —</option>
+              <option v-for="d in datasources" :key="d.id" :value="d.id">{{ d.name }}</option>
+            </select>
+            <div class="ov2-float">
+              <button class="ov2-btn ov2-btn-sm" :class="{primary: dataMode === 'physical'}" @click="switchDataMode('physical')">物理数据</button>
+              <button class="ov2-btn ov2-btn-sm" :class="{primary: dataMode === 'view'}" @click="switchDataMode('view')">本体视角</button>
+            </div>
+            <button class="ov2-btn ov2-btn-sm" :disabled="dataBusy || !dsId" @click="loadAllData">刷新</button>
+            <span class="ov2-sp"></span>
+            <span class="ov2-chip" :class="dataMode === 'view' ? 'ov2-chip-orange' : ''">{{ dataMode === 'view' ? 'TBox ↔ ABox 投影' : '物理实例' }}</span>
+          </div>
+
+          <div v-if="!datasources.length" class="ov2-stage ov2-state ov2-state-error">
+            <div class="ov2-state-mark">∅</div>
+            <div>请先到数据源管理配置 graph-ref 数据源</div>
+            <button class="ov2-btn ov2-btn-sm" @click="loadDataSources">重新加载数据源</button>
+          </div>
+
+          <template v-else>
+            <div class="ov2-data-stats">
+              <div><b>{{ dataStats.node_count || 0 }}</b><span>节点</span></div>
+              <div><b>{{ dataStats.edge_count || 0 }}</b><span>边</span></div>
+              <div><b>{{ dataStats.node_types?.length || 0 }}</b><span>实体类型</span></div>
+              <div><b>{{ dataStats.edge_types?.length || 0 }}</b><span>关系类型</span></div>
+              <div class="ov2-stat-src"><span>来源</span><b>{{ dataStats.source || '—' }}</b></div>
+            </div>
+            <div class="ov2-data-filters">
+              <span class="ov2-hint">实体类型</span>
+              <select class="ov2-select ov2-select-sm" v-model="dataTypeFilter"><option value="">全部</option>
+                <option v-for="t in dataStats.node_types || []" :key="t.type" :value="t.type">{{ t.type }} ({{ t.count }})</option>
+              </select>
+              <span class="ov2-hint">关系类型</span>
+              <select class="ov2-select ov2-select-sm" v-model="dataRelFilter"><option value="">全部</option>
+                <option v-for="t in dataStats.edge_types || []" :key="t.type" :value="t.type">{{ t.type }} ({{ t.count }})</option>
+              </select>
+              <span class="ov2-sp"></span>
+              <span class="ov2-hint">点击节点高亮一跳邻居</span>
+            </div>
+
+            <div class="ov2-data-graph">
+              <svg viewBox="0 0 720 300" preserveAspectRatio="xMidYMid meet" class="ov2-data-svg">
+                <defs><marker id="ov2-data-arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#c9a227"/></marker></defs>
+                <g v-for="(e, i) in filteredDataEdges" :key="'e' + i">
+                  <line v-if="dataPos[e.s] && dataPos[e.t]" class="ov2-data-edge"
+                        :class="{hi: dataHighlight.has(e.s) && dataHighlight.has(e.t)}"
+                        :x1="dataPos[e.s].x" :y1="dataPos[e.s].y"
+                        :x2="dataPos[e.t].x" :y2="dataPos[e.t].y" marker-end="url(#ov2-data-arrow)"/>
+                </g>
+                <g v-for="n in filteredDataNodes" :key="'n' + n.key" class="ov2-data-node"
+                   :class="{sel: dataSel?.key === n.key, dim: dataHighlight.size && !dataHighlight.has(n.key)}"
+                   @click="selectDataNode(n)">
+                  <circle :cx="dataPos[n.key]?.x" :cy="dataPos[n.key]?.y"
+                          :r="dataSel?.key === n.key ? 21 : 16" :fill="dataNodeColor(n.type)"/>
+                  <text :x="dataPos[n.key]?.x" :y="dataPos[n.key]?.y + 3">{{ n.label.length > 5 ? n.label.slice(0, 5) + '…' : n.label }}</text>
+                </g>
+              </svg>
+              <div v-if="!filteredDataNodes.length" class="ov2-data-empty">当前数据源无节点数据（可切换到物理数据或检查数据源配置）</div>
+            </div>
+
+            <div class="ov2-data-lower">
+              <div class="ov2-data-panel">
+                <div class="ov2-panel-h">节点列表 <span class="ov2-hint">{{ filteredDataNodes.length }} 项</span></div>
+                <div class="ov2-data-scroll">
+                  <table class="ov2-tbl"><thead><tr><th>ID</th><th>名称</th><th>类型</th><th>度数</th></tr></thead>
+                    <tbody><tr v-for="n in pagedDataNodes" :key="n.key" :class="{on: dataSel?.key === n.key}" @click="selectDataNode(n)">
+                      <td class="ov2-mono">{{ n.key }}</td><td>{{ n.label }}</td>
+                      <td><span class="ov2-chip">{{ n.type }}</span></td><td>{{ dataDegree[n.key] || 0 }}</td>
+                    </tr></tbody></table>
+                  <div v-if="!pagedDataNodes.length" class="ov2-empty-sm">暂无节点</div>
+                </div>
+                <div class="ov2-pager">
+                  <button class="ov2-btn ov2-btn-sm" :disabled="dataPage <= 1" @click="dataPage--">上一页</button>
+                  <span class="ov2-hint">{{ dataPage }} / {{ dataPageCount }}</span>
+                  <button class="ov2-btn ov2-btn-sm" :disabled="dataPage >= dataPageCount" @click="dataPage++">下一页</button>
+                </div>
+              </div>
+
+              <div class="ov2-data-panel">
+                <div class="ov2-panel-h">关系边列表 <span class="ov2-hint">{{ filteredDataEdges.length }} 项</span></div>
+                <div class="ov2-data-scroll">
+                  <table class="ov2-tbl"><thead><tr><th>关系</th><th>起点</th><th>终点</th></tr></thead>
+                    <tbody><tr v-for="(e, i) in filteredDataEdges.slice(0, 30)" :key="i" :class="{on: dataSelEdge === i}" @click="dataSelEdge = i">
+                      <td class="ov2-mono ov2-orange">{{ e.rel }}</td><td>{{ e.sLabel }}</td><td>{{ e.tLabel }}</td>
+                    </tr></tbody></table>
+                  <div v-if="!filteredDataEdges.length" class="ov2-empty-sm">暂无关系边</div>
+                </div>
+              </div>
+
+              <div class="ov2-data-panel">
+                <div class="ov2-panel-h">节点详情 / 邻域查询 <span class="ov2-hint">Neighbors</span></div>
+                <div class="ov2-data-scroll ov2-pad-sm">
+                  <template v-if="dataSel">
+                    <div class="ov2-kv"><div>ID</div><div class="ov2-mono">{{ dataSel.key }}</div>
+                      <div>名称</div><div>{{ dataSel.label }}</div><div>类型</div><div>{{ dataSel.type }}</div></div>
+                    <div class="ov2-panel-h ov2-mt">属性</div>
+                    <div class="ov2-kv">
+                      <template v-for="(v, k) in dataSel.props" :key="k"><div>{{ k }}</div><div>{{ v }}</div></template>
+                      <div v-if="!Object.keys(dataSel.props).length" class="ov2-hint">（无属性）</div>
+                    </div>
+                    <div class="ov2-row ov2-mt">
+                      <select class="ov2-select ov2-select-sm" v-model.number="nbDepth"><option v-for="d in 7" :key="d" :value="d">{{ d }} 级</option></select>
+                      <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="dataBusy" @click="runNeighbors">查询邻域</button>
+                      <button class="ov2-btn ov2-btn-sm" @click="resetNeighbors">全图</button>
+                    </div>
+                    <div v-if="nbResult" class="ov2-notice ov2-mt">从「{{ nbResult.center }}」展开 {{ nbResult.depth }} 级：
+                      {{ nbResult.node_count }} 节点 / {{ nbResult.edge_count }} 边，邻居 {{ (nbResult.neighbors || []).length }} 个。</div>
+                  </template>
+                  <div v-else class="ov2-empty-sm">在图中或列表中选择一个节点，查看属性并执行邻域查询</div>
+                  <div class="ov2-notice ov2-mt">邻域由后端 <b>/neighbors</b> 接口 BFS 计算，非前端内存展开。</div>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
       </main>
 
       <!-- ---------- 右栏 ---------- -->
@@ -626,6 +765,70 @@
       <span><i class="ov2-dot" :style="{background: reasonResult?.consistent === false ? '#e34d59' : '#16a34a'}"></i>
         {{ reasonResult ? (reasonResult.consistent ? '一致' : '冲突') : '未校验' }} · {{ reasoner }}</span>
     </footer>
+
+    <!-- ==================== 阶段 AI 分析面板 ==================== -->
+    <transition name="ov2-fade">
+      <div v-if="aiPanelOpen" class="ov2-modal-mask" @click.self="aiPanelOpen = false">
+        <div class="ov2-modal ov2-ai-modal">
+          <div class="ov2-modal-h">
+            <b>✨ AI 分析生成 · 阶段 {{ aiPanelStep + 1 }}：{{ process[aiPanelStep]?.name || '领域分析' }}</b>
+            <button class="ov2-modal-x" title="关闭" @click="aiPanelOpen = false">×</button>
+          </div>
+          <div class="ov2-modal-b">
+            <div class="ov2-notice" style="border-left-color:#ea580c">输入领域描述 / 需求文本，后端按中文规则抽取术语、角色、关系线索，结合当前阶段模板生成结构化产物。结果仅作预览，点「应用到阶段」填入草稿后再点「保存阶段」落库。</div>
+            <div class="ov2-field ov2-mt"><label>领域描述 / 需求文本</label>
+              <textarea class="ov2-textarea" rows="5" v-model="aiInput" placeholder="例如：本系统面向健康管理领域，客户与营养师通过评估建立服务关系，术语包括 Assessment / 服务分层，目标是可复用上层本体……"></textarea>
+            </div>
+            <div class="ov2-row ov2-mt">
+              <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="aiBusy || !aiInput.trim()" @click="runAiAnalyze">{{ aiBusy ? '分析中…' : '开始分析' }}</button>
+              <button class="ov2-btn ov2-btn-sm" @click="aiInput = aiDefaultInput()">填入示例</button>
+              <span class="ov2-sp"></span>
+              <span v-if="aiResult" class="ov2-hint">置信度 <b class="ov2-orange">{{ aiResult.confidence }}</b> · {{ aiResult.stage_name }}</span>
+            </div>
+            <template v-if="aiResult">
+              <div class="ov2-ai-grid ov2-mt">
+                <div class="ov2-ai-card">
+                  <div class="ov2-panel-h">阶段说明</div>
+                  <div class="ov2-ai-body">{{ aiResult.description }}</div>
+                </div>
+                <div class="ov2-ai-card">
+                  <div class="ov2-panel-h">建模目标 · {{ aiResult.goals.length }}</div>
+                  <div class="ov2-ai-body"><div v-for="(g, i) in aiResult.goals" :key="i">· {{ g }}</div></div>
+                </div>
+                <div class="ov2-ai-card">
+                  <div class="ov2-panel-h">术语表 · {{ aiResult.terms.length }}</div>
+                  <div class="ov2-ai-body"><span v-for="(t, i) in aiResult.terms" :key="i" class="ov2-chip ov2-mono ov2-ai-chip">{{ t }}</span></div>
+                </div>
+                <div class="ov2-ai-card">
+                  <div class="ov2-panel-h">角色 · {{ aiResult.roles.length }}</div>
+                  <div class="ov2-ai-body"><span v-for="(r, i) in aiResult.roles" :key="i" class="ov2-chip ov2-ai-chip">{{ r }}</span>
+                    <span v-if="!aiResult.roles.length" class="ov2-hint">未识别到角色</span></div>
+                </div>
+                <div class="ov2-ai-card">
+                  <div class="ov2-panel-h">关系线索 · {{ aiResult.relations.length }}</div>
+                  <div class="ov2-ai-body"><div v-for="(r, i) in aiResult.relations" :key="i" class="ov2-mono">{{ r }}</div>
+                    <span v-if="!aiResult.relations.length" class="ov2-hint">未识别到关系线索</span></div>
+                </div>
+                <div class="ov2-ai-card">
+                  <div class="ov2-panel-h">可复用上层本体 · {{ aiResult.reusable.length }}</div>
+                  <div class="ov2-ai-body"><div v-for="(r, i) in aiResult.reusable" :key="i">· {{ r }}</div></div>
+                </div>
+              </div>
+              <div class="ov2-ai-card ov2-mt">
+                <div class="ov2-panel-h">交付物 · {{ aiResult.deliverables.length }}</div>
+                <div class="ov2-ai-body"><div v-for="(d, i) in aiResult.deliverables" :key="i">{{ i + 1 }}. {{ d }}</div></div>
+              </div>
+              <div class="ov2-notice ov2-mt">{{ aiResult.note }}</div>
+            </template>
+            <div v-else-if="aiBusy" class="ov2-stage ov2-state" style="height: 120px"><div class="ov2-spinner"></div><div>正在分析文本…</div></div>
+          </div>
+          <div class="ov2-modal-f">
+            <button class="ov2-btn ov2-btn-sm" @click="aiPanelOpen = false">关闭</button>
+            <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="!aiResult" @click="applyAiResult">应用到阶段（填入草稿）</button>
+          </div>
+        </div>
+      </div>
+    </transition>
 
     <transition name="ov2-fade"><div v-if="toastMsg" class="ov2-toast">{{ toastMsg }}</div></transition>
   </div>
@@ -757,6 +960,17 @@ const entityEditable = computed(() => ['classes', 'props', 'relations', 'constra
 const entityFormOpen = ref(false), entityMode = ref('create'), entityDraft = reactive({})
 const cmdMode = ref('manual'), cmdText = ref(''), aiIntent = ref(''), cmdPreview = ref(null)
 const cmdResult = ref(null), cmdBusy = ref(false)
+/* 阶段 AI 分析 */
+const aiPanelOpen = ref(false), aiInput = ref(''), aiResult = ref(null), aiBusy = ref(false)
+const aiPanelStep = ref(0), aiStageResults = reactive({})
+/* 数据关系视图 */
+const workView = ref('stage')
+const datasources = ref([]), dsId = ref(0), dataBusy = ref(false)
+const dataMode = ref('physical'), dataGraph = ref({ nodes: [], edges: [] }), dataStats = ref({})
+const dataTypeFilter = ref(''), dataRelFilter = ref(''), dataSel = ref(null), dataSelEdge = ref(null)
+const dataHighlight = ref(new Set()), nbDepth = ref(1), nbResult = ref(null), dataPage = ref(1)
+const DATA_COLORS = ['#ea580c', '#2b65cc', '#16a34a', '#7c3aed', '#0891b2', '#c2410c', '#65a30d', '#be185d']
+const PAGE_SIZE = 8
 let toastTimer = null
 
 function toast(msg) { toastMsg.value = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastMsg.value = '' }, 2800) }
@@ -938,6 +1152,54 @@ async function saveStage() {
     toast('阶段定义已保存')
   }, '保存阶段')
 }
+
+/* ===== 阶段 AI 分析生成：输入领域描述 → 结构化预览 → 填入 stageDraft ===== */
+function aiDefaultInput() {
+  const name = cur.value?.name || '领域本体'
+  const terms = (full.value.classes || []).slice(0, 8).map(c => c.name).join('、')
+  return name + '面向的业务领域：' + name + '的目标、边界与角色待梳理。术语包括：' +
+    (terms || '待补充') + '。用户 / 角色：管理员、业务人员、客户。目标：明确建模目标，复用已有上层本体。'
+}
+function openAiPanel() {
+  if (!oid.value) return toast('请先选择本体')
+  aiPanelStep.value = step.value
+  const key = STAGE_KEYS[step.value]
+  const cached = aiStageResults[key]
+  aiInput.value = cached?.input || aiDefaultInput()
+  aiResult.value = cached?.result || null
+  aiPanelOpen.value = true
+}
+async function runAiAnalyze() {
+  if (!aiInput.value.trim()) return toast('请输入领域描述 / 需求文本')
+  aiBusy.value = true
+  await run(async () => {
+    const r = await api('/api/onto/v2/ai-analyze', { method: 'POST', body: {
+      stage_key: STAGE_KEYS[aiPanelStep.value], ontology_id: oid.value,
+      text: aiInput.value, mode: 'onto'
+    } })
+    if (r.code !== 0) throw new Error(r.message || r.detail || '分析失败')
+    aiResult.value = r.data
+    aiStageResults[STAGE_KEYS[aiPanelStep.value]] = { result: r.data, input: aiInput.value }
+    pushLog('AI 分析阶段 ' + (aiPanelStep.value + 1) + '：' + r.data.terms.length + ' 术语 / ' +
+      r.data.roles.length + ' 角色，置信度 ' + r.data.confidence, 'INFER')
+    toast('分析完成：' + r.data.terms.length + ' 个术语 / ' + r.data.roles.length + ' 类角色')
+  }, 'AI 分析')
+  aiBusy.value = false
+}
+function applyAiResult() {
+  if (!aiResult.value) return
+  if (step.value !== aiPanelStep.value) step.value = aiPanelStep.value
+  editMode.value = true
+  stageDraft.name = stageDraft.name || aiResult.value.stage_name || currentStage.value?.name || ''
+  stageDraft.description = aiResult.value.description
+  stageDraft.deliverables = (aiResult.value.deliverables || []).join('\n')
+  stageDraft.status = stageDraft.status || '进行中'
+  stageEditing.value = true
+  aiPanelOpen.value = false
+  pushLog('AI 结果已填入阶段 ' + (aiPanelStep.value + 1) + ' 草稿，请点「保存阶段」落库', 'OK')
+  toast('已填入草稿并进入编辑态，请点击「保存阶段」')
+}
+
 function openEntity(mode) {
   entityMode.value = mode
   const src = mode === 'edit' ? currentEntity.value : null
@@ -1094,6 +1356,128 @@ function switchModule(k) {
   pushLog('切换工作区：' + modules.find(m => m.key === k)?.name, 'INFO')
   loadModuleData(k)
 }
+
+/* ===== 数据关系视图：数据源 → 物理/本体视角 → 统计/图/表格/邻域 ===== */
+function parseProps(s) {
+  try { const o = JSON.parse(s || '{}'); return o && typeof o === 'object' ? o : {} } catch { return {} }
+}
+const dataNodes = computed(() => (dataGraph.value.nodes || []).map((n, i) => {
+  const p = n.props && typeof n.props === 'object' ? n.props : parseProps(n.props)
+  const key = String(n.id ?? i)
+  return { key, label: n.name || p['姓名'] || p['名称'] || p.name || key, type: n.type || '节点', props: p }
+}))
+const dataEdges = computed(() => {
+  const keys = new Set(dataNodes.value.map(n => n.key))
+  const label = k => dataNodes.value.find(n => n.key === k)?.label || '#' + k
+  return (dataGraph.value.edges || []).map((e, i) => {
+    const s = String(e.source_id ?? e.from ?? ''), t = String(e.target_id ?? e.to ?? '')
+    return { key: String(e.id ?? i), s, t, sLabel: label(s), tLabel: label(t),
+      rel: e.rel_type || e.type || '关系',
+      props: e.props && typeof e.props === 'object' ? e.props : parseProps(e.props) }
+  }).filter(e => keys.has(e.s) && keys.has(e.t))
+})
+const dataDegree = computed(() => {
+  const d = {}
+  dataEdges.value.forEach(e => { d[e.s] = (d[e.s] || 0) + 1; d[e.t] = (d[e.t] || 0) + 1 })
+  return d
+})
+const filteredDataNodes = computed(() => dataNodes.value.filter(n => !dataTypeFilter.value || n.type === dataTypeFilter.value))
+const filteredDataEdges = computed(() => {
+  const keys = new Set(filteredDataNodes.value.map(n => n.key))
+  return dataEdges.value.filter(e => keys.has(e.s) && keys.has(e.t) &&
+    (!dataRelFilter.value || e.rel === dataRelFilter.value))
+})
+const dataPageCount = computed(() => Math.max(1, Math.ceil(filteredDataNodes.value.length / PAGE_SIZE)))
+const pagedDataNodes = computed(() => filteredDataNodes.value.slice((dataPage.value - 1) * PAGE_SIZE, dataPage.value * PAGE_SIZE))
+const dataPos = computed(() => {
+  const pos = {}, list = filteredDataNodes.value.slice(0, 40)
+  list.forEach((n, i) => {
+    const a = i * 2.39996, r = 55 + Math.sqrt(i + 1) * 42
+    pos[n.key] = { x: Math.round(360 + Math.cos(a) * r), y: Math.round(150 + Math.sin(a) * r * 0.78) }
+  })
+  return pos
+})
+function dataNodeColor(type) {
+  const types = [...new Set(dataNodes.value.map(n => n.type))]
+  const i = types.indexOf(type)
+  return DATA_COLORS[(i < 0 ? 0 : i) % DATA_COLORS.length]
+}
+function selectDataNode(n) {
+  dataSel.value = n
+  dataSelEdge.value = null
+  nbResult.value = null
+  const h = new Set([n.key])
+  dataEdges.value.forEach(e => { if (e.s === n.key) h.add(e.t); if (e.t === n.key) h.add(e.s) })
+  dataHighlight.value = h
+}
+
+async function loadDataSources() {
+  await run(async () => {
+    const r = await api('/api/onto/v2/datasources')
+    if (r.code !== 0) throw new Error(r.message || '加载数据源失败')
+    datasources.value = r.data || []
+    if (!dsId.value && datasources.value.length) {
+      const graphRef = datasources.value.find(d => d.type === 'graph-ref')
+      dsId.value = (graphRef || datasources.value[0]).id
+    }
+    pushLog('数据源加载完成：' + datasources.value.length + ' 个', 'INFO')
+  }, '加载数据源')
+}
+async function loadDataGraph() {
+  await run(async () => {
+    const path = dataMode.value === 'view'
+      ? '/api/onto/v2/' + oid.value + '/view-graph?ds=' + dsId.value
+      : '/api/onto/v2/graph-data?ds=' + dsId.value
+    const r = await api(path)
+    if (r.code !== 0) throw new Error(r.message || '加载图数据失败')
+    dataGraph.value = r.data || { nodes: [], edges: [] }
+    dataSel.value = null; dataSelEdge.value = null; dataHighlight.value = new Set()
+  }, '加载图数据')
+}
+async function loadDataStats() {
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/data-stats?ds=' + dsId.value +
+      '&view=' + (dataMode.value === 'view' ? 1 : 0))
+    if (r.code !== 0) throw new Error(r.message || '加载统计失败')
+    dataStats.value = r.data || {}
+  }, '加载数据统计')
+}
+async function loadAllData() {
+  if (!dsId.value || !oid.value) return
+  dataBusy.value = true
+  await Promise.all([loadDataGraph(), loadDataStats()])
+  nbResult.value = null
+  dataBusy.value = false
+}
+async function openDataView() {
+  workView.value = 'data'
+  if (!oid.value) return toast('请先选择本体')
+  if (!datasources.value.length) await loadDataSources()
+  if (dsId.value) await loadAllData()
+}
+function onDsChange() { dataPage.value = 1; loadAllData() }
+function switchDataMode(m) {
+  if (dataMode.value === m) return
+  dataMode.value = m
+  dataPage.value = 1
+  nbResult.value = null
+  loadAllData()
+}
+async function runNeighbors() {
+  if (!dataSel.value || !dsId.value) return toast('请先选择节点')
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/neighbors?ds=' + dsId.value +
+      '&node_id=' + encodeURIComponent(dataSel.value.key) + '&depth=' + nbDepth.value +
+      '&view=' + (dataMode.value === 'view' ? 1 : 0))
+    if (r.code !== 0) throw new Error(r.message || '邻域查询失败')
+    nbResult.value = r.data
+    dataHighlight.value = new Set([r.data.center, ...(r.data.neighbors || [])])
+    pushLog('邻域查询：' + r.data.center + ' · ' + r.data.depth + ' 级 → ' + r.data.node_count + ' 节点', 'INFO')
+    toast('邻域结果：' + r.data.node_count + ' 节点 / ' + r.data.edge_count + ' 边')
+  }, '邻域查询')
+}
+function resetNeighbors() { nbResult.value = null; dataHighlight.value = new Set() }
+
 function onSpaceChange(e) {
   const s = +e.target.value
   ctxSpace.value = s
@@ -1680,4 +2064,62 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
   border-radius: 8px; font-size: 11px; box-shadow: var(--shadow-lg); z-index: 99; max-width: 420px; }
 .ov2-fade-enter-active, .ov2-fade-leave-active { transition: opacity .2s; }
 .ov2-fade-enter-from, .ov2-fade-leave-to { opacity: 0; }
+
+/* 阶段 AI 分析面板 */
+.ov2-ai-btn { background: #fff7f0; border-color: #f6cfb2; color: #c2410c; font-weight: 700; }
+.ov2-ai-btn:hover:not(:disabled) { background: #ea580c; color: #fff; }
+.ov2-modal-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); display: grid;
+  place-items: center; z-index: 80; padding: 20px; }
+.ov2-modal { width: min(880px, 96vw); max-height: 88vh; display: flex; flex-direction: column;
+  background: #fff; border-radius: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, .22); overflow: hidden; }
+.ov2-modal-h { display: flex; align-items: center; padding: 12px 16px; background: #fff7f0;
+  border-bottom: 1px solid #f6cfb2; color: #9a3412; font-size: 13px; }
+.ov2-modal-x { margin-left: auto; border: 0; background: transparent; font-size: 20px;
+  line-height: 1; color: #c2410c; cursor: pointer; }
+.ov2-modal-b { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; }
+.ov2-modal-f { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px;
+  border-top: 1px solid var(--border); background: #fafbfd; }
+.ov2-ai-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.ov2-ai-card { border: 1px solid #f2dcbf; border-radius: 7px; overflow: hidden; background: #fff; }
+.ov2-ai-card .ov2-panel-h { border-top: 0; background: #fff7f0; color: #c2410c; }
+.ov2-ai-body { padding: 8px 10px; font-size: 11px; line-height: 1.7; color: var(--text-secondary); }
+.ov2-ai-chip { margin: 0 4px 4px 0; }
+
+/* 视图切换 / 数据关系工作台 */
+.ov2-viewswitch { display: flex; align-items: center; gap: 6px; padding: 6px 11px; background: #fff;
+  border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+.ov2-mod-i-view { background: #fff0e4; color: #c2410c; }
+.ov2-datawork { flex: 1; min-height: 0; display: flex; flex-direction: column;
+  overflow: hidden; background: #fafbfd; }
+.ov2-data-toolbar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  padding: 8px 11px; background: #fff; border-bottom: 1px solid var(--border); }
+.ov2-data-stats { display: grid; grid-template-columns: repeat(4, 90px) 1fr; gap: 7px; padding: 8px 11px; }
+.ov2-data-stats > div { border: 1px solid var(--border); border-radius: 6px;
+  background: #fff; padding: 6px 9px; }
+.ov2-data-stats b { display: block; font-size: 15px; color: #c2410c; }
+.ov2-data-stats span { font-size: 10px; color: var(--text-tertiary); }
+.ov2-data-stats .ov2-stat-src { display: flex; align-items: center; gap: 7px; }
+.ov2-data-stats .ov2-stat-src b { display: inline; font-size: 11px; color: var(--text-primary); }
+.ov2-data-filters { display: flex; align-items: center; gap: 7px; padding: 0 11px 8px; }
+.ov2-data-graph { position: relative; flex: 0 0 250px; margin: 0 11px 8px; background: #fff;
+  border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.ov2-data-svg { width: 100%; height: 100%; display: block; }
+.ov2-data-edge { stroke: #d6b657; stroke-width: 1.4; opacity: .65; }
+.ov2-data-edge.hi { stroke: #ea580c; stroke-width: 2.6; opacity: 1; }
+.ov2-data-node { cursor: pointer; }
+.ov2-data-node circle { stroke: #fff; stroke-width: 2.5; }
+.ov2-data-node.sel circle { stroke: #7c2d12; stroke-width: 4; }
+.ov2-data-node.dim { opacity: .28; }
+.ov2-data-node text { font-size: 10px; fill: #fff; text-anchor: middle; font-weight: 700; pointer-events: none; }
+.ov2-data-empty { position: absolute; inset: 0; display: grid; place-items: center;
+  font-size: 11px; color: var(--text-tertiary); }
+.ov2-data-lower { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr 1fr;
+  gap: 8px; padding: 0 11px 11px; overflow: hidden; }
+.ov2-data-panel { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--border);
+  border-radius: 7px; background: #fff; overflow: hidden; }
+.ov2-data-panel .ov2-panel-h { border-top: 0; }
+.ov2-data-scroll { flex: 1; min-height: 0; overflow: auto; }
+.ov2-pad-sm { padding: 8px 10px; }
+.ov2-pager { display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 6px; border-top: 1px solid var(--border); }
 </style>

@@ -24,6 +24,8 @@
       <div class="v2-tabs">
         <button :class="{ on: view === 'graph' }" @click="view = 'graph'">图谱</button>
         <button :class="{ on: view === 'table' }" @click="view = 'table'">表格</button>
+        <button :class="{ on: view === 'model' }" @click="view = 'model'">实体类</button>
+        <button :class="{ on: view === 'data' }" @click="view = 'data'">数据</button>
       </div>
       <button class="v2-btn" @click="openSceneSave">保存场景</button>
       <button class="v2-btn" @click="exportScene">导出场景</button>
@@ -186,6 +188,146 @@
             </div>
           </template>
 
+          <!-- ===== 实体类展示模型：层次树 + 属性模型 + 节点计数 + 关系分布 ===== -->
+          <div v-else-if="view === 'model'" class="v2-model-wrap">
+            <div class="v2-model-bar">
+              <div class="v2-model-title">
+                <span class="v2-mini-tag accent">TBox</span><b>实体类型模型</b>
+                <span class="v2-hint">{{ modelData.entities.length }} 类 · {{ modelData.nodeCount }} 节点 · {{ modelData.edgeCount }} 关系</span>
+              </div>
+              <div class="v2-spacer"></div>
+              <button class="v2-btn sm" :class="{ 'edit-on': editMode }" :disabled="!curGraph || curGraph.editable === false"
+                      @click="toggleEditMode">{{ editMode ? '✓ 编辑模式' : '✎ 编辑模式' }}</button>
+              <button v-if="editMode" class="v2-btn sm primary" @click="openEntityForm(null)">＋ 新建实体类</button>
+              <button class="v2-btn sm" @click="loadEntityModel">刷新</button>
+            </div>
+            <div class="v2-model-grid">
+              <div class="v2-model-tree">
+                <div v-if="!modelData.entities.length" class="v2-empty-sm">暂无实体类型定义，开启编辑模式后可新建</div>
+                <template v-for="row in entityTree" :key="'m' + row.id">
+                  <div v-if="!row.hidden" class="v2-ent-card" :style="{ marginLeft: row.depth * 18 + 'px' }">
+                    <div class="v2-ent-head">
+                      <button v-if="row.hasChildren" class="v2-ent-caret" @click="toggleEntityFold(row.id)">{{ foldedEntities[row.id] ? '▸' : '▾' }}</button>
+                      <span v-else class="v2-ent-caret ph">·</span>
+                      <span class="v2-dot" :style="{ background: typeColor(row.name) }"></span>
+                      <b>{{ row.name }}</b>
+                      <span class="v2-mini-tag accent">{{ row.nodeCount }} 节点</span>
+                      <span v-if="row.parent_name" class="v2-hint">↳ {{ row.parent_name }}</span>
+                      <div class="v2-spacer"></div>
+                      <template v-if="editMode">
+                        <button class="v2-btn sm" @click="openEntityForm(row)">编辑</button>
+                        <button class="v2-btn sm danger" @click="delEntity(row)">删除</button>
+                      </template>
+                    </div>
+                    <div class="v2-ent-body">
+                      <div class="v2-sub-title">属性模型 props_schema（{{ row.props.length }}）</div>
+                      <table class="v2-prop-table" v-if="row.props.length">
+                        <thead><tr><th>属性名</th><th>类型</th><th>说明</th></tr></thead>
+                        <tbody>
+                          <tr v-for="(p, i) in row.props" :key="i">
+                            <td>{{ p.name }}</td><td><span class="v2-mini-tag">{{ p.type || 'string' }}</span></td>
+                            <td>{{ p.description || p.desc || '—' }}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                      <div v-else class="v2-empty-sm">该类暂未定义属性模型</div>
+                      <div class="v2-ent-foot">
+                        <span class="v2-hint">ID #{{ row.id }}</span>
+                        <span v-if="row.childCount" class="v2-mini-tag">{{ row.childCount }} 个子类</span>
+                        <button class="v2-link" @click="onEntityClick(row)">在数据视图查看该类节点 ›</button>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+              <div class="v2-model-side">
+                <div class="v2-panel-title">关系类型分布</div>
+                <div class="v2-dist">
+                  <div v-for="r in modelData.edges_by_type" :key="r.rel_type" class="v2-dist-row">
+                    <span class="v2-dist-name">{{ r.rel_type }}</span>
+                    <div class="v2-dist-bar"><i :style="{ width: distWidth(r.count) }"></i></div>
+                    <b>{{ r.count }}</b>
+                  </div>
+                  <div v-if="!modelData.edges_by_type.length" class="v2-empty-sm">暂无关系数据</div>
+                </div>
+                <div class="v2-panel-title">数据完整性</div>
+                <div class="v2-model-stats">
+                  <div><span>实体类</span><b>{{ modelData.entities.length }}</b></div>
+                  <div><span>节点总数</span><b>{{ modelData.nodeCount }}</b></div>
+                  <div><span>关系总数</span><b>{{ modelData.edgeCount }}</b></div>
+                  <div><span>未分类节点</span><b :class="{ warn: modelData.orphan_nodes > 0 }">{{ modelData.orphan_nodes }}</b></div>
+                </div>
+                <div v-if="modelData.orphan_nodes" class="v2-notice">
+                  有 {{ modelData.orphan_nodes }} 个节点尚未归入任何实体类，可在数据视图筛选「未分类」后编辑其类型。
+                </div>
+              </div>
+            </div>
+            <div v-if="loading" class="v2-loading"><span class="v2-spinner"></span> 正在加载实体类型模型…</div>
+          </div>
+
+          <!-- ===== 数据节点关系浏览器：筛选 / 搜索 / 分页 / 三元组 ===== -->
+          <div v-else-if="view === 'data'" class="v2-browser">
+            <div class="v2-browser-bar">
+              <div class="v2-model-title">
+                <span class="v2-mini-tag accent">ABox</span><b>数据节点关系</b>
+                <span class="v2-hint">共 {{ browserData.nodeTotal || 0 }} 节点 · {{ browserData.edgeTotal || 0 }} 关系</span>
+              </div>
+              <div class="v2-spacer"></div>
+              <button class="v2-btn sm" @click="loadBrowser">刷新</button>
+            </div>
+            <div class="v2-browser-filters">
+              <span class="v2-label">实体类</span>
+              <select v-model="browserType" class="v2-select sm" @change="browserReload">
+                <option value="">全部类别</option>
+                <option v-for="e in browserData.entityTypes" :key="e.id" :value="String(e.id)">{{ e.name }}</option>
+                <option value="0">未分类</option>
+              </select>
+              <input v-model="browserQ" class="v2-input v2-browser-q" placeholder="搜索名称 / 属性关键词"
+                     @keydown.enter="browserSearch" />
+              <button class="v2-btn sm primary" @click="browserSearch">搜索</button>
+              <button class="v2-btn sm" @click="browserReset">重置</button>
+            </div>
+            <div class="v2-browser-tabs">
+              <button :class="{ on: browserTab === 'nodes' }" @click="browserTab = 'nodes'">节点 <b>{{ browserData.nodeTotal || 0 }}</b></button>
+              <button :class="{ on: browserTab === 'edges' }" @click="browserTab = 'edges'">关系 <b>{{ browserData.edgeTotal || 0 }}</b></button>
+              <div class="v2-spacer"></div>
+              <button class="v2-btn sm" :disabled="browserPage <= 1" @click="browserGo(-1)">‹ 上一页</button>
+              <span class="v2-hint">第 {{ browserData.page || 1 }} / {{ browserPages }} 页 · 每页
+                <select v-model.number="browserSize" class="v2-select xs" @change="browserReload"><option :value="10">10</option><option :value="20">20</option><option :value="50">50</option></select>
+              </span>
+              <button class="v2-btn sm" :disabled="browserPage >= browserPages" @click="browserGo(1)">下一页 ›</button>
+            </div>
+            <div class="v2-browser-table-wrap">
+              <table class="v2-table" v-if="browserTab === 'nodes'">
+                <thead><tr><th>ID</th><th>名称</th><th>实体类</th><th>属性摘要</th><th>度数</th></tr></thead>
+                <tbody>
+                  <tr v-for="n in browserData.nodes" :key="'bn' + n.id" :class="{ on: selected === String(n.id) }" @click="locateNode(n.id)">
+                    <td class="mono">{{ n.id }}</td>
+                    <td><b>{{ n.name }}</b></td>
+                    <td><span class="v2-mini-tag" :style="{ color: typeColor(n.entityName) }">{{ n.entityName }}</span></td>
+                    <td class="v2-prop-cell">{{ propsSummary(n.props) }}</td>
+                    <td>{{ n.degree }}</td>
+                  </tr>
+                  <tr v-if="!browserData.nodes.length"><td colspan="5" class="v2-empty-sm">没有符合条件的节点</td></tr>
+                </tbody>
+              </table>
+              <table class="v2-table" v-else>
+                <thead><tr><th>ID</th><th>三元组</th><th>关系类型</th><th>起点 / 终点 ID</th></tr></thead>
+                <tbody>
+                  <tr v-for="t in browserData.triples" :key="'be' + t.id" @click="locateNode(t.source_id)">
+                    <td class="mono">#{{ t.id }}</td>
+                    <td><span class="v2-triple"><b>{{ t.source }}</b><em>-[{{ t.rel }}]-&gt;</em><b>{{ t.target }}</b></span></td>
+                    <td><span class="v2-mini-tag accent">{{ t.rel }}</span></td>
+                    <td class="v2-hint">#{{ t.source_id }} → #{{ t.target_id }}</td>
+                  </tr>
+                  <tr v-if="!browserData.triples.length"><td colspan="4" class="v2-empty-sm">没有符合条件的关系</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-if="loading" class="v2-loading"><span class="v2-spinner"></span> 正在加载数据…</div>
+          </div>
+
+          <!-- ===== 原表格视图（保留） ===== -->
           <div v-else class="v2-table-wrap">
             <table class="v2-table">
               <thead><tr><th>实体 ID</th><th>名称</th><th>类别</th><th>度数</th><th>来源</th><th>置信度</th></tr></thead>
@@ -464,6 +606,34 @@ RETURN n, r, m LIMIT 10
         </div>
       </div>
     </div>
+
+    <!-- 实体类型新建 / 编辑弹窗（含父类与属性模型） -->
+    <div v-if="entityModal" class="v2-mask" @click.self="entityModal = false">
+      <div class="v2-modal">
+        <div class="v2-modal-head">
+          <b>{{ entityMode === 'edit' ? '编辑实体类' : '新建实体类' }}</b>
+          <button class="v2-x" @click="entityModal = false">×</button>
+        </div>
+        <div class="v2-modal-body">
+          <label>实体类名称</label>
+          <input v-model="entityForm.name" class="v2-input" placeholder="如：客户 / 订单" @keydown.enter="submitEntityForm" />
+          <label>父类（可选，用于层次关系）</label>
+          <select v-model.number="entityForm.parent_id" class="v2-select">
+            <option :value="0">— 顶层类 —</option>
+            <option v-for="e in modelData.entities" :key="e.id" :value="e.id"
+                    :disabled="entityMode === 'edit' && e.id === entityForm.id">{{ e.name }}</option>
+          </select>
+          <label>属性模型 props_schema（JSON 数组）</label>
+          <textarea v-model="entityForm.props_schema" class="v2-input v2-textarea" rows="6"
+                    placeholder='[{"name":"别名","type":"string","description":"可选说明"}]'></textarea>
+          <div class="v2-hint">格式：[{"name":"属性名","type":"string"}]，留空或 [] 表示无属性定义。</div>
+        </div>
+        <div class="v2-modal-foot">
+          <button class="v2-btn" @click="entityModal = false">取消</button>
+          <button class="v2-btn primary" :disabled="saving" @click="submitEntityForm">{{ saving ? '保存中…' : '保存' }}</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -476,6 +646,7 @@ import {
   graphNodeCreate, graphNodeUpdate, graphNodeDelete,
   graphEdgeCreate, graphEdgeUpdate, graphEdgeDelete,
   graphAiCommand, graphExecute, graphCommandAudit,
+  entityModel, dataBrowser, entityCreate, entityUpdate, entityDelete,
 } from '../api'
 
 const PALETTE = ['#0d9488', '#e08a0c', '#2563eb', '#dc4a63', '#7c3aed', '#64748b', '#0891b2', '#be123c']
@@ -510,6 +681,19 @@ const queryResult = ref(null)
 const queryBackend = ref('Cypher / nGQL')
 const lastLatency = ref(0)
 const busy = reactive({ query: false, ai: false, cmd: false, exec: false })
+
+// ===== 实体类模型 + 数据节点关系浏览器 =====
+const modelData = ref({ entities: [], edges_by_type: [], orphan_nodes: 0, nodeCount: 0, edgeCount: 0 })
+const browserData = ref({ nodes: [], edges: [], triples: [], total: 0, page: 1, size: 20, nodeTotal: 0, edgeTotal: 0, entityTypes: [] })
+const browserType = ref('')
+const browserQ = ref('')
+const browserPage = ref(1)
+const browserSize = ref(20)
+const browserTab = ref('nodes')
+const foldedEntities = reactive({})
+const entityModal = ref(false)
+const entityMode = ref('new')
+const entityForm = reactive({ id: null, name: '', parent_id: 0, props_schema: '[]' })
 
 // ===== 编辑能力：UI 编辑 / 命令执行 =====
 const editMode = ref(false)
@@ -668,6 +852,40 @@ const edgeTargetName = computed(() => {
 const cmdResultText = computed(() => {
   if (!cmdResult.value || !cmdResult.value.data) return ''
   try { return JSON.stringify(cmdResult.value.data, null, 2).slice(0, 3000) } catch { return String(cmdResult.value.data) }
+})
+
+// 实体类层次：parent_id 构成的可折叠平铺树（带环路保护）
+const entityTree = computed(() => {
+  const list = (modelData.value.entities || []).map(e => ({ ...e, parent_id: Number(e.parent_id || 0) }))
+  const byParent = {}
+  const nameOf = {}
+  list.forEach(e => {
+    (byParent[e.parent_id] = byParent[e.parent_id] || []).push(e)
+    nameOf[e.id] = e.name
+  })
+  const out = []
+  const walk = (pid, depth, hidden, seen) => {
+    ;(byParent[pid] || []).forEach(e => {
+      if (seen.has(e.id)) return
+      seen.add(e.id)
+      out.push({ ...e, depth, hidden, parent_name: nameOf[e.parent_id] || '',
+        hasChildren: (byParent[e.id] || []).length > 0 })
+      walk(e.id, depth + 1, hidden || !!foldedEntities[e.id], seen)
+    })
+  }
+  walk(0, 0, false, new Set())
+  list.forEach(e => {
+    if (!out.some(x => x.id === e.id)) {
+      out.push({ ...e, depth: 0, hidden: false, parent_name: nameOf[e.parent_id] || '',
+        hasChildren: (byParent[e.id] || []).length > 0 })
+    }
+  })
+  return out
+})
+const browserPages = computed(() => {
+  const total = browserTab.value === 'nodes'
+    ? (browserData.value.nodeTotal || 0) : (browserData.value.edgeTotal || 0)
+  return Math.max(1, Math.ceil(total / Math.max(1, browserSize.value)))
 })
 
 // ===== 画布与布局 =====
@@ -975,6 +1193,126 @@ function pickGraph(g) {
   spaceId.value = Number(g.space_id); graphId.value = Number(g.id)
   loadGraph()
 }
+
+// ===== 实体类模型 / 数据节点关系浏览器 =====
+async function loadEntityModel() {
+  if (!graphId.value) return
+  try {
+    const r = await entityModel(graphId.value)
+    if (r.code !== 0) throw new Error(r.detail || '加载失败')
+    modelData.value = r.data || {}
+  } catch (e) { toast('实体类模型加载失败：' + e.message) }
+}
+async function loadBrowser() {
+  if (!graphId.value) return
+  loading.value = true
+  try {
+    const r = await dataBrowser(graphId.value, {
+      type: browserType.value, q: browserQ.value, page: browserPage.value, size: browserSize.value,
+    })
+    if (r.code !== 0) throw new Error(r.detail || '加载失败')
+    browserData.value = r.data || {}
+  } catch (e) { toast('数据浏览器加载失败：' + e.message) }
+  finally { loading.value = false }
+}
+function browserSearch() { browserPage.value = 1; loadBrowser() }
+function browserReload() { browserPage.value = 1; loadBrowser() }
+function browserReset() {
+  browserType.value = ''; browserQ.value = ''; browserTab.value = 'nodes'
+  browserPage.value = 1; loadBrowser()
+}
+function browserGo(step) {
+  const next = Math.max(1, Math.min(browserPages.value, browserPage.value + step))
+  if (next === browserPage.value) return
+  browserPage.value = next
+  loadBrowser()
+}
+function toggleEntityFold(id) { foldedEntities[id] = !foldedEntities[id] }
+function distWidth(count) {
+  const max = Math.max(1, ...(modelData.value.edges_by_type || []).map(r => r.count || 0))
+  return Math.max(6, Math.round((count || 0) / max * 100)) + '%'
+}
+function propsSummary(props) {
+  let p = {}
+  try { p = typeof props === 'string' ? JSON.parse(props || '{}') : (props || {}) } catch { p = {} }
+  const keys = Object.keys(p || {})
+  if (!keys.length) return '—'
+  return keys.slice(0, 3).map(k => `${k}=${String(p[k]).slice(0, 24)}`).join(' · ') + (keys.length > 3 ? ' …' : '')
+}
+function locateNode(id) {
+  const sid = String(id)
+  view.value = 'graph'
+  selected.value = sid
+  selectedEdge.value = null
+  pathInfo.value = null
+  if (hiddenNodes[sid]) delete hiddenNodes[sid]
+  const n = allNodes.value.find(x => x.id === sid)
+  if (n && hiddenTypes[n.type]) delete hiddenTypes[n.type]
+  toast('已定位节点 #' + sid)
+}
+function onEntityClick(row) {
+  browserType.value = String(row.id)
+  browserQ.value = ''
+  browserTab.value = 'nodes'
+  browserPage.value = 1
+  view.value = 'data'
+  loadBrowser()
+}
+function parseSchema(text) {
+  const raw = (text || '').trim() || '[]'
+  try {
+    const v = JSON.parse(raw)
+    if (!Array.isArray(v)) throw new Error('不是 JSON 数组')
+    return raw
+  } catch (e) { throw new Error('属性模型必须是合法 JSON 数组：' + e.message) }
+}
+function openEntityForm(entity) {
+  if (!graphId.value) { toast('请先选择图谱'); return }
+  entityMode.value = entity ? 'edit' : 'new'
+  entityForm.id = entity ? entity.id : null
+  entityForm.name = entity ? entity.name : ''
+  entityForm.parent_id = entity ? Number(entity.parent_id || 0) : 0
+  entityForm.props_schema = entity ? JSON.stringify(entity.props || [], null, 2) : '[]'
+  entityModal.value = true
+}
+async function submitEntityForm() {
+  if (!entityForm.name.trim()) { toast('请输入实体类名称'); return }
+  let schema
+  try { schema = parseSchema(entityForm.props_schema) } catch (e) { toast(e.message); return }
+  saving.value = true
+  try {
+    const body = { name: entityForm.name.trim(), parent_id: Number(entityForm.parent_id || 0), props_schema: schema }
+    const r = entityMode.value === 'edit'
+      ? await entityUpdate(graphId.value, entityForm.id, body)
+      : await entityCreate(graphId.value, body)
+    if (r.code !== 0) throw new Error(r.detail || '保存失败')
+    entityModal.value = false
+    toast(entityMode.value === 'edit' ? '实体类已更新' : '实体类已创建')
+    await loadGraph()
+    await loadEntityModel()
+  } catch (e) { error.value = '实体类保存失败：' + e.message }
+  finally { saving.value = false }
+}
+async function delEntity(entity) {
+  if (!entity) return
+  if (!window.confirm(`确定删除实体类「${entity.name}」？其子类将提升为顶层类。`)) return
+  try {
+    const r = await entityDelete(graphId.value, entity.id)
+    if (r.code !== 0) throw new Error(r.detail || '删除失败')
+    toast('实体类已删除')
+    await loadGraph()
+    await loadEntityModel()
+  } catch (e) { toast('删除实体类失败：' + e.message) }
+}
+watch(view, (v) => {
+  if (v === 'model') loadEntityModel()
+  else if (v === 'data') loadBrowser()
+})
+watch(graphId, () => {
+  Object.keys(foldedEntities).forEach(k => delete foldedEntities[k])
+  if (view.value === 'model') loadEntityModel()
+  else if (view.value === 'data') { browserPage.value = 1; loadBrowser() }
+})
 
 // ===== 图谱 CRUD =====
 function openGraphModal(mode) {
@@ -1601,4 +1939,49 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
 .v2-modal-body { padding: 14px 18px; display: flex; flex-direction: column; gap: 7px }
 .v2-modal-body label { font-size: 11.5px; color: #64748b; margin-top: 4px }
 .v2-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; border-top: 1px solid var(--line2) }
+
+/* 实体类模型视图（TBox） */
+.v2-model-wrap { position: relative; width: 100%; height: 100%; overflow: hidden; display: flex; flex-direction: column; background: #fbfcfe }
+.v2-model-bar, .v2-browser-bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #fff; border-bottom: 1px solid var(--line); flex-shrink: 0 }
+.v2-model-title { display: flex; align-items: center; gap: 8px; font-size: 12.5px }
+.v2-model-title b { font-size: 13px }
+.v2-model-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 250px }
+.v2-model-tree { overflow-y: auto; padding: 12px 14px 24px; scrollbar-width: thin }
+.v2-model-side { border-left: 1px solid var(--line); background: #fff; overflow-y: auto; padding-bottom: 14px }
+.v2-ent-card { background: #fff; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 10px; box-shadow: 0 1px 4px rgba(15, 23, 42, .04); overflow: hidden }
+.v2-ent-head { display: flex; align-items: center; gap: 7px; padding: 8px 10px; background: #f7fafe; border-bottom: 1px solid var(--line2); font-size: 11.5px }
+.v2-ent-head b { font-size: 12px }
+.v2-ent-caret { width: 16px; height: 16px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--kg); font-size: 10px; line-height: 1 }
+.v2-ent-caret.ph { border: none; background: transparent; color: var(--faint) }
+.v2-ent-body { padding: 8px 10px 10px }
+.v2-ent-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 10.5px }
+.v2-prop-table { width: 100%; border-collapse: collapse; font-size: 10.5px; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden }
+.v2-prop-table th { text-align: left; padding: 5px 8px; background: #f7fafe; color: #64748b; border-bottom: 1px solid var(--line2) }
+.v2-prop-table td { padding: 5px 8px; border-bottom: 1px solid var(--line2); color: #475569 }
+.v2-prop-table tr:last-child td { border-bottom: none }
+.v2-dist { padding: 4px 12px 8px }
+.v2-dist-row { display: flex; align-items: center; gap: 6px; font-size: 10.5px; margin: 6px 0 }
+.v2-dist-name { width: 88px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #475569 }
+.v2-dist-bar { flex: 1; height: 6px; background: #f1f5f9; border-radius: 3px; overflow: hidden }
+.v2-dist-bar i { display: block; height: 100%; background: var(--kg); border-radius: 3px }
+.v2-dist-row b { width: 24px; text-align: right; color: var(--ink) }
+.v2-model-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 6px 12px }
+.v2-model-stats > div { background: #f7fafe; border-radius: 6px; padding: 7px 9px; font-size: 10.5px; color: #64748b }
+.v2-model-stats b { display: block; font-size: 15px; color: var(--kg-dark); margin-top: 2px }
+.v2-model-stats b.warn { color: #dc4a63 }
+.v2-model-side .v2-notice { margin: 8px 12px }
+
+/* 数据节点关系浏览器（ABox） */
+.v2-browser { position: relative; width: 100%; height: 100%; overflow: hidden; display: flex; flex-direction: column; background: #fff }
+.v2-browser-filters { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line2); flex-shrink: 0 }
+.v2-browser-q { max-width: 280px }
+.v2-browser-tabs { display: flex; align-items: center; gap: 8px; padding: 7px 14px; border-bottom: 1px solid var(--line); flex-shrink: 0 }
+.v2-browser-tabs > button:first-child, .v2-browser-tabs > button:nth-child(2) { height: 28px; padding: 0 12px; border: 1px solid var(--line); background: #fff; font-size: 11.5px; color: #64748b; border-radius: 6px 6px 0 0 }
+.v2-browser-tabs > button.on { background: var(--kg); border-color: var(--kg); color: #fff; font-weight: 600 }
+.v2-browser-tabs b { font-weight: 500; opacity: .8 }
+.v2-select.xs { height: 24px; font-size: 11px; padding: 0 4px; max-width: 64px }
+.v2-browser-table-wrap { flex: 1; min-height: 0; overflow: auto }
+.v2-prop-cell { max-width: 300px; overflow: hidden; text-overflow: ellipsis; color: #64748b; font-size: 11px }
+.v2-triple { display: inline-flex; align-items: center; gap: 6px }
+.v2-triple em { font-style: normal; color: var(--kg); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px }
 </style>

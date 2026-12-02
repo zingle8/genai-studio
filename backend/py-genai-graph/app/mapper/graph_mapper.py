@@ -80,6 +80,7 @@ def init_db():
           id SERIAL PRIMARY KEY, graph_id INTEGER NOT NULL,
           name TEXT NOT NULL,
           props_schema TEXT DEFAULT '[]',
+          parent_id INTEGER DEFAULT 0,
           created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS tb_graph_node(
           id SERIAL PRIMARY KEY, graph_id INTEGER NOT NULL,
@@ -197,6 +198,23 @@ def ensure_command_audit_table():
     execute_script(DSN, script)
 
 
+# ===== 实体类型层次：parent_id 扩展（启动 ensure，兼容存量库） =====
+_ENTITY_MODEL_SQL = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'sql', 'entity_model.sql'))
+
+
+def ensure_entity_hierarchy():
+    """幂等执行 sql/entity_model.sql：存量 tb_graph_entity 补 parent_id；文件缺失时内嵌兜底"""
+    try:
+        with open(_ENTITY_MODEL_SQL, encoding='utf-8') as f:
+            script = f.read()
+    except OSError:
+        script = """
+        ALTER TABLE tb_graph_entity ADD COLUMN IF NOT EXISTS parent_id INTEGER DEFAULT 0;
+        CREATE INDEX IF NOT EXISTS idx_graph_entity_parent ON tb_graph_entity(graph_id, parent_id);
+        """
+    execute_script(DSN, script)
+
+
 def command_audit(gid, source, command_type, statement, params, result):
     """记录一次命令生成/执行（AI 预览与确认执行均可埋点）"""
     run("INSERT INTO tb_graph_command_audit(graph_id, source, command_type, statement, params, result, operator) "
@@ -306,4 +324,5 @@ migrate_source_module()
 migrate_ensure_space()
 ensure_scene_table()
 ensure_command_audit_table()
+ensure_entity_hierarchy()
 seed_demo()

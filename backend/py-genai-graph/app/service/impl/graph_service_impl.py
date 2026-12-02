@@ -37,10 +37,34 @@ class GraphServiceImpl(GraphService):
     def _neo_nodes(self, g, gid):
         cfg = self._gcfg(g)
         j = storage.neo4j_exec(cfg,
-            "MATCH (n:Graph_%d) RETURN id(n) AS id, labels(n) AS labels, n.name AS name, n.props AS props" % gid)
-        return [{"id": row["row"][0], "entity_id": 0, "name": row["row"][2] or "",
+            "MATCH (n:Graph_%d) RETURN id(n) AS id, labels(n) AS labels, n.name AS name, "
+            "n.props AS props, coalesce(toInteger(n.entity_id), 0) AS eid" % gid)
+        # 兼容存量节点：未写 entity_id 属性时 coalesce 兜底为 0（未分类）
+        return [{"id": row["row"][0], "entity_id": int(row["row"][4] or 0), "name": row["row"][2] or "",
                  "props": json.dumps(row["row"][3] or {}, ensure_ascii=False)}
                 for row in j["results"][0]["data"]]
+
+    @staticmethod
+    def _parse_schema(value):
+        """实体类型 props_schema -> [{name,type,...}]，兼容非法/空 JSON"""
+        try:
+            v = json.loads(value or "[]")
+            if not isinstance(v, list):
+                return []
+            return [p for p in v if isinstance(p, dict)]
+        except Exception:
+            return []
+
+    def _entity_counts(self, g, gid):
+        """按实体类型统计节点数（PG 直接聚合；Neo4j 取回节点后本地聚合）"""
+        if g["db_type"] == "neo4j":
+            counts = {}
+            for n in self._neo_nodes(g, gid):
+                key = str(n.get("entity_id") or 0)
+                counts[key] = counts.get(key, 0) + 1
+            return counts
+        rows = storage.rows("SELECT entity_id, COUNT(*) c FROM tb_graph_node WHERE graph_id=? GROUP BY entity_id", (gid,))
+        return {str(r["entity_id"]): r["c"] for r in rows}
 
     def _neo_edges(self, g, gid):
         cfg = self._gcfg(g)
@@ -133,29 +157,134 @@ class GraphServiceImpl(GraphService):
 
     # ===== 实体类型 =====
     def entity_list(self, gid):
-        self._get_graph(gid)
-        return storage.rows("SELECT * FROM tb_graph_entity WHERE graph_id=? ORDER BY id", (gid,))
+        g = self._get_graph(gid)
+        rows = storage.rows("SELECT * FROM tb_graph_entity WHERE graph_id=? ORDER BY id", (gid,))
+        counts = self._entity_counts(g, gid)
+        for e in rows:
+            e["parent_id"] = int(e.get("parent_id") or 0)
+            e["nodeCount"] = counts.get(str(e["id"]), 0)
+        return rows
 
     def entity_create(self, gid, b):
         self._require_editable(gid)
         if not b.name.strip():
             raise HTTPException(400, "实体类型名不能为空")
-        eid = storage.run("INSERT INTO tb_graph_entity(graph_id, name, props_schema) VALUES(?,?,?)",
-                          (gid, b.name.strip(), b.props_schema or "[]"))
+        parent_id = int(getattr(b, "parent_id", 0) or 0)
+        if parent_id and not storage.one("SELECT id FROM tb_graph_entity WHERE id=? AND graph_id=?", (parent_id, gid)):
+            raise HTTPException(400, "父类实体类型不存在")
+        eid = storage.run("INSERT INTO tb_graph_entity(graph_id, name, props_schema, parent_id) VALUES(?,?,?,?)",
+                          (gid, b.name.strip(), b.props_schema or "[]", parent_id))
         storage.save_version(gid, "create_entity", f"新增实体类型 {b.name}")
         return storage.one("SELECT * FROM tb_graph_entity WHERE id=?", (eid,))
 
     def entity_update(self, gid, eid, b):
         self._require_editable(gid)
-        storage.run("UPDATE tb_graph_entity SET name=?, props_schema=? WHERE id=? AND graph_id=?",
-                    (b.name.strip(), b.props_schema or "[]", eid, gid))
+        parent_id = int(getattr(b, "parent_id", 0) or 0)
+        if parent_id == int(eid):
+            raise HTTPException(400, "实体类型不能以自身为父类")
+        if parent_id and not storage.one("SELECT id FROM tb_graph_entity WHERE id=? AND graph_id=?", (parent_id, gid)):
+            raise HTTPException(400, "父类实体类型不存在")
+        storage.run("UPDATE tb_graph_entity SET name=?, props_schema=?, parent_id=? WHERE id=? AND graph_id=?",
+                    (b.name.strip(), b.props_schema or "[]", parent_id, eid, gid))
         storage.save_version(gid, "update_entity", f"更新实体类型 {b.name}")
         return storage.one("SELECT * FROM tb_graph_entity WHERE id=?", (eid,))
 
     def entity_delete(self, gid, eid):
         self._require_editable(gid)
+        # 子节点提升为顶层，避免层次悬挂
+        storage.run("UPDATE tb_graph_entity SET parent_id=0 WHERE graph_id=? AND parent_id=?", (gid, eid))
         storage.run("DELETE FROM tb_graph_entity WHERE id=? AND graph_id=?", (eid, gid))
         storage.save_version(gid, "delete_entity", "删除实体类型")
+
+    # ===== 实体类展示模型：类层次 + 属性模型 + 节点计数 + 关系分布 =====
+    def entity_model(self, gid):
+        g = self._get_graph(gid)
+        rows = storage.rows("SELECT * FROM tb_graph_entity WHERE graph_id=? ORDER BY id", (gid,))
+        nodes, edges = self._graph_data(g, gid)
+        counts = self._entity_counts(g, gid)
+        known = {str(e["id"]) for e in rows}
+        entities = []
+        for e in rows:
+            eid = int(e["id"])
+            d = dict(e)
+            d["parent_id"] = int(e.get("parent_id") or 0)
+            d["props"] = self._parse_schema(e.get("props_schema"))
+            d["nodeCount"] = counts.get(str(eid), 0)
+            d["childCount"] = sum(1 for x in rows if int(x.get("parent_id") or 0) == eid)
+            entities.append(d)
+        rtypes = {}
+        for ed in edges:
+            k = str(ed.get("rel_type") or "未知")
+            rtypes[k] = rtypes.get(k, 0) + 1
+        orphan = sum(1 for n in nodes if str(n.get("entity_id") or 0) not in known)
+        return {
+            "entities": entities,
+            "edges_by_type": [{"rel_type": k, "count": v}
+                              for k, v in sorted(rtypes.items(), key=lambda x: -x[1])],
+            "orphan_nodes": orphan,
+            "nodeCount": len(nodes), "edgeCount": len(edges),
+            "backend": g["db_type"],
+        }
+
+    # ===== 数据节点关系浏览：过滤 / 搜索 / 分页 / 三元组 =====
+    def data_browser(self, gid, type="", q="", page=1, size=20):
+        g = self._get_graph(gid)
+        nodes, edges = self._graph_data(g, gid)
+        ents = storage.rows("SELECT * FROM tb_graph_entity WHERE graph_id=? ORDER BY id", (gid,))
+        ename = {str(e["id"]): e["name"] for e in ents}
+        tv = str(type or "").strip()
+        want = None
+        if tv.isdigit():
+            want = str(int(tv))
+        elif tv:
+            hit = next((e for e in ents if e["name"] == tv), None)
+            want = str(hit["id"]) if hit else "__none__"
+        kw = str(q or "").strip().lower()
+        deg = {}
+        for ed in edges:
+            s, t = str(ed["source_id"]), str(ed["target_id"])
+            deg[s] = deg.get(s, 0) + 1
+            deg[t] = deg.get(t, 0) + 1
+        matched = []
+        for n in nodes:
+            eid = str(n.get("entity_id") or 0)
+            if want is not None and eid != want:
+                continue
+            if kw and kw not in (str(n.get("name") or "") + " " + str(n.get("props") or "")).lower():
+                continue
+            d = dict(n)
+            d["entityName"] = ename.get(eid, "未分类")
+            d["degree"] = deg.get(str(n["id"]), 0)
+            matched.append(d)
+        matched.sort(key=lambda n: int(n["id"]) if str(n["id"]).isdigit() else 0)
+        ids = {str(n["id"]) for n in matched}
+        linked = [ed for ed in edges
+                  if str(ed["source_id"]) in ids and str(ed["target_id"]) in ids]
+        nm = {str(n["id"]): n.get("name", "") for n in nodes}
+        triples = [{
+            "id": ed["id"],
+            "source_id": str(ed["source_id"]),
+            "source": nm.get(str(ed["source_id"]), str(ed["source_id"])),
+            "rel": ed.get("rel_type") or "关联",
+            "target_id": str(ed["target_id"]),
+            "target": nm.get(str(ed["target_id"]), str(ed["target_id"])),
+        } for ed in linked]
+        try:
+            page = max(1, int(page or 1))
+            size = max(1, min(200, int(size or 20)))
+        except (TypeError, ValueError):
+            page, size = 1, 20
+        start = (page - 1) * size
+        return {
+            "nodes": matched[start:start + size],
+            "edges": linked[start:start + size],
+            # 三元组与当前页边保持同序同页，前端关系 Tab 分页才不会错位
+            "triples": triples[:5000][start:start + size],
+            "total": len(matched), "page": page, "size": size,
+            "nodeTotal": len(matched), "edgeTotal": len(linked),
+            "entityTypes": [{"id": e["id"], "name": e["name"]} for e in ents],
+            "backend": g["db_type"],
+        }
 
     # ===== 节点 & 属性 =====
     def node_list(self, gid):
@@ -310,8 +439,10 @@ class GraphServiceImpl(GraphService):
         storage.run("DELETE FROM tb_graph_node WHERE graph_id=?", (gid,))
         storage.run("DELETE FROM tb_graph_entity WHERE graph_id=?", (gid,))
         for e in snap.get("entities", []):
-            storage.run("INSERT INTO tb_graph_entity(id, graph_id, name, props_schema, created_at) VALUES(?,?,?,?,?)",
-                        (e["id"], gid, e["name"], e.get("props_schema", "[]"), e.get("created_at")))
+            storage.run("INSERT INTO tb_graph_entity(id, graph_id, name, props_schema, parent_id, created_at) "
+                        "VALUES(?,?,?,?,?,?)",
+                        (e["id"], gid, e["name"], e.get("props_schema", "[]"),
+                         int(e.get("parent_id") or 0), e.get("created_at")))
         for n in snap.get("nodes", []):
             storage.run("INSERT INTO tb_graph_node(id, graph_id, entity_id, name, props, created_at) VALUES(?,?,?,?,?,?)",
                         (n["id"], gid, n.get("entity_id", 0), n["name"], n.get("props", "{}"), n.get("created_at")))

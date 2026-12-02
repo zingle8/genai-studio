@@ -376,6 +376,92 @@ def view_graph(oid: int, ds: int = 1) -> dict:
     return data
 
 
+# ========== 数据关系视图：统一取数 / 统计 / 后端 BFS 邻域 ==========
+def _view_data_for(oid: int, ds: int = 1, view: bool = False) -> dict:
+    """view=True 按 tb_onto_mapping 投影为本体视角（TBox↔ABox），否则返回物理数据。"""
+    return view_graph(oid, ds) if view else graph_data(ds)
+
+
+def _node_key(n: dict, i: int = 0) -> str:
+    v = n.get("id", n.get("node_id", i))
+    return str(v)
+
+
+def _node_label_of(n: dict, key: str) -> str:
+    p = n.get("props") or {}
+    if isinstance(p, str):
+        try:
+            p = json.loads(p)
+        except Exception:
+            p = {}
+    if not isinstance(p, dict):
+        p = {}
+    return str(n.get("name") or p.get("姓名") or p.get("名称") or p.get("name") or key)
+
+
+def _edge_ends(e: dict) -> tuple:
+    s = e.get("source_id", e.get("from", ""))
+    t = e.get("target_id", e.get("to", ""))
+    return str(s), str(t)
+
+
+def data_stats(oid: int, ds: int = 1, view: bool = False) -> dict:
+    """节点数 / 边数 / 实体类型分布 / 关系类型分布 / Top 度数节点。"""
+    data = _view_data_for(oid, ds, view)
+    nodes, edges = data.get("nodes") or [], data.get("edges") or []
+    node_types, edge_types, degree, labels = {}, {}, {}, {}
+    for i, n in enumerate(nodes):
+        k = _node_key(n, i)
+        labels[k] = _node_label_of(n, k)
+        t = str(n.get("type") or "节点")
+        node_types[t] = node_types.get(t, 0) + 1
+    for e in edges:
+        t = str(e.get("type") or e.get("rel_type") or "关系")
+        edge_types[t] = edge_types.get(t, 0) + 1
+        s, x = _edge_ends(e)
+        degree[s] = degree.get(s, 0) + 1
+        degree[x] = degree.get(x, 0) + 1
+    top = [{"node_id": k, "label": labels.get(k, k), "degree": v}
+           for k, v in sorted(degree.items(), key=lambda kv: -kv[1])[:8]]
+    return {"node_count": len(nodes), "edge_count": len(edges),
+            "node_types": [{"type": k, "count": v} for k, v in sorted(node_types.items(), key=lambda kv: -kv[1])],
+            "edge_types": [{"type": k, "count": v} for k, v in sorted(edge_types.items(), key=lambda kv: -kv[1])],
+            "top_degree": top, "source": data.get("source", ""), "view": view}
+
+
+def neighbors(oid: int, ds: int = 1, node_id: str = "", depth: int = 1, view: bool = False) -> dict:
+    """后端 BFS 邻域：从起始节点按 1~7 级展开，返回子图（替代旧版前端内存 BFS）。"""
+    data = _view_data_for(oid, ds, view)
+    nodes, edges = data.get("nodes") or [], data.get("edges") or []
+    if not node_id:
+        return {**data, "center": "", "depth": 0, "node_count": len(nodes), "edge_count": len(edges),
+                "message": "请先选择起始节点"}
+    source = str(node_id)
+    depth = max(1, min(7, int(depth or 1)))
+    adj = {}
+    for e in edges:
+        s, t = _edge_ends(e)
+        adj.setdefault(s, set()).add(t)
+        adj.setdefault(t, set()).add(s)
+    known = {_node_key(n, i) for i, n in enumerate(nodes)}
+    if source not in known and source not in adj:
+        return {**data, "center": source, "depth": 0, "node_count": 0, "edge_count": 0,
+                "message": "起始节点不在当前数据源中"}
+    front, seen = {source}, {source}
+    for _ in range(depth):
+        nxt = set()
+        for k in front:
+            nxt |= adj.get(k, set())
+        nxt -= seen
+        seen |= nxt
+        front = nxt
+    sub_nodes = [n for i, n in enumerate(nodes) if _node_key(n, i) in seen]
+    sub_edges = [e for e in edges if _edge_ends(e)[0] in seen and _edge_ends(e)[1] in seen]
+    return {**data, "center": source, "depth": depth, "nodes": sub_nodes, "edges": sub_edges,
+            "node_count": len(sub_nodes), "edge_count": len(sub_edges),
+            "neighbors": sorted(seen - {source})}
+
+
 # ========== 版本快照（自动快照 + 详情 + 恢复） ==========
 def version_list(oid: int) -> list:
     if not db.one("SELECT id FROM tb_ontology WHERE id=?", (oid,)):
@@ -1175,6 +1261,173 @@ def ai_command(body):
 
     return {"command_type": typ, "command": command, "preview": preview, "risk": risk,
             "params": params, "mode": body.mode or "onto"}
+
+
+# ========== V2 阶段 AI 分析生成：中文规则 + 阶段模板（只生成不落库阶段内容） ==========
+_AI_STOP = set("""的 了 和 与 及 或 在 是 有 为 对 从 到 中 上 下 这 那 该 此 一个 一种 一类 一些
+以及 通过 用于 可以 需要 应该 我们 你们 他们 系统 平台 模块 功能 数据 信息 内容 相关 进行 使用
+包括 主要 其他 并且 因此 所以 如果 那么 例如 等等 其中 之间 之外 之后 之前""".split())
+
+_STAGE_AI_TEMPLATES = {
+    "domain_analysis": {
+        "name": "领域分析",
+        "focus": "领域边界、角色、术语表、建模目标与可复用上层本体",
+        "goals": ["界定领域边界与外部依赖", "梳理核心业务角色与职责", "沉淀术语表并识别可复用上层本体"],
+        "deliverables": ["领域描述（边界 / 场景 / 干系人）", "角色清单与职责说明", "术语表（中文 / 英文 / 定义）",
+                         "建模目标与非目标", "可复用上层本体 / 已有词表清单"],
+    },
+    "concept_modeling": {
+        "name": "概念建模",
+        "focus": "核心概念、类层级、属性与关系的概念层定义",
+        "goals": ["从术语中提炼核心概念", "建立类层次与继承关系", "标注关键属性、关系及基数"],
+        "deliverables": ["核心概念清单", "类层次草图（SubClassOf）", "属性与关系草案", "基数与可空性约定"],
+    },
+    "formal_impl": {
+        "name": "形式化实现",
+        "focus": "OWL 2 DL / Turtle 序列化、命名空间与 IRI 规则",
+        "goals": ["选择 OWL 2 构造函数表达公理", "确定命名空间与 IRI 规范", "导出可导入的 Turtle 文件"],
+        "deliverables": ["TTL / OWL 文件", "命名空间与 IRI 规范", "导入校验报告", "类与关系的形式化公理清单"],
+    },
+    "rules_functions": {
+        "name": "规则与函数",
+        "focus": "业务 if-then 规则转写 SWRL，复杂计算封装外部函数",
+        "goals": ["从关系线索抽取 if-then 规则", "确定规则优先级与冲突取舍", "识别需外部 API 封装的计算"],
+        "deliverables": ["SWRL 规则草案", "函数术语清单", "规则优先级表", "规则测试用例"],
+    },
+    "reasoning_verify": {
+        "name": "推理验证",
+        "focus": "一致性检查、隐含子类分类与个体实例检测",
+        "goals": ["运行推理机检查 TBox 一致性", "导出隐含子类与公理", "用示例个体做实例检测"],
+        "deliverables": ["一致性检查报告", "inferred 层级清单", "SHACL 校验结果", "实例检测记录"],
+    },
+    "version_release": {
+        "name": "版本发布",
+        "focus": "版本 diff、测试环境回归与生产发布",
+        "goals": ["对比版本差异并审核变更", "在测试环境完成一致性回归", "发布生产环境并记录公告"],
+        "deliverables": ["版本 diff 清单", "测试环境验证记录", "发布公告", "回滚预案"],
+    },
+    "system_integration": {
+        "name": "系统集成",
+        "focus": "本体到物理数据的映射、知识图谱实例同步与 Agent 对接",
+        "goals": ["建立 TBox↔ABox 映射配置", "设计实例同步方案", "对接下游 Agent 与应用并持续监控"],
+        "deliverables": ["本体到数据源映射配置", "实例同步方案", "数据关系视图验收记录", "Agent / 应用对接清单"],
+    },
+}
+
+
+def _ai_extract_terms(text, limit=14):
+    """术语抽取：显式声明 + 中英对照 + 引号强调 + 高频中文片段，去重后按长度优先。"""
+    raw = []
+    for m in re.finditer(r"(?:术语|概念|名词|词汇)(?:表)?\s*[:：]?\s*([^\n。；;]{2,160})", text):
+        raw.extend(re.split(r"[、,，;；/｜|]", m.group(1)))
+    for m in re.finditer(r"([\u4e00-\u9fa5]{2,8})[（(]([A-Za-z][\w -]{1,20})[）)]", text):
+        raw.append(m.group(1))
+    raw.extend(re.findall(r"[「『“\"]([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_]{1,11})[」』”\"]", text))
+    raw.extend(re.findall(r"([\u4e00-\u9fa5]{2,8})(?:是指|指的是|是一种|是一类|定义为|用于描述)", text))
+    grams = {}
+    for run in re.findall(r"[\u4e00-\u9fa5]{2,}", text):
+        for size in (2, 3, 4, 5):
+            for i in range(len(run) - size + 1):
+                g = run[i:i + size]
+                if g in _AI_STOP:
+                    continue
+                grams[g] = grams.get(g, 0) + 1
+    for g, n in sorted(grams.items(), key=lambda kv: (-kv[1], -len(kv[0]))):
+        if n >= 2 and len(g) <= 6:
+            raw.append(g)
+    seen, out = set(), []
+    for t in raw:
+        t = str(t).strip().strip("「」『』（）()[]【】:：,，。;；. ")
+        if not (2 <= len(t) <= 16) or t in _AI_STOP or t in seen:
+            continue
+        seen.add(t)
+        out.append(t)
+    keep = [t for t in out if not any(t != other and t in other for other in out)]
+    return (keep or out)[:limit] or ["领域对象", "业务规则"]
+
+
+def _ai_extract_roles(text, limit=8):
+    raw = []
+    m = re.search(r"(?:角色|用户|人员|参与者|干系人|actor)\s*(?:包括|包含|：|:|有|如下)?\s*([^\n。；;]{2,120})", text, re.I)
+    if m:
+        raw.extend(re.split(r"[、,，;；/｜|和及与]", m.group(1)))
+    raw.extend(re.findall(r"([\u4e00-\u9fa5]{2,8})(?:角色|用户|人员|管理员|操作员|师傅|医生|患者|客户|教师|学生|会员|顾问|工程师)", text))
+    seen, out = set(), []
+    for r in raw:
+        r = str(r).strip().strip("「」『』（）()[]【】:：,，。;；. ")
+        if 2 <= len(r) <= 10 and r not in _AI_STOP and r not in seen:
+            seen.add(r)
+            out.append(r)
+    return out[:limit]
+
+
+def _ai_extract_relations(text, limit=8):
+    out = []
+    for m in re.finditer(r"([\u4e00-\u9fa5A-Za-z0-9_]{2,12})\s*(?:与|和|跟)\s*([\u4e00-\u9fa5A-Za-z0-9_]{2,12})\s*(?:有关|相关|关联|有关系|存在关系)", text):
+        out.append("%s ↔ %s（关联）" % (m.group(1), m.group(2)))
+    for m in re.finditer(r"([\u4e00-\u9fa5A-Za-z0-9_]{2,12})\s*(属于|包含|拥有|继承|依赖|作用于|参与)\s*([\u4e00-\u9fa5A-Za-z0-9_]{2,12})", text):
+        out.append("%s —%s→ %s" % (m.group(1), m.group(2), m.group(3)))
+    for m in re.finditer(r"([\u4e00-\u9fa5A-Za-z0-9_]{2,12})\s*(?:与|和)\s*([\u4e00-\u9fa5A-Za-z0-9_]{2,12})\s*(?:的)?\s*[\u4e00-\u9fa5]{0,12}关系", text):
+        out.append("%s ↔ %s（业务关系）" % (m.group(1), m.group(2)))
+    for m in re.finditer(r"([A-Za-z][\w-]{2,20})\s*(?:->|→)\s*([A-Za-z][\w-]{2,20})", text):
+        out.append("%s → %s" % (m.group(1), m.group(2)))
+    return out[:limit]
+
+
+def _ai_clause(text, keys, limit=200):
+    pat = "(?:%s)\\s*[:：]?\\s*([^\\n。；;]{2,%d})" % ("|".join(keys), limit)
+    m = re.search(pat, text)
+    return m.group(1).strip() if m else ""
+
+
+def ai_analyze(body):
+    """阶段 AI 分析：中文规则抽取术语/角色/关系，结合 stage_key 模板生成结构化产物。
+    只生成预览，不写入阶段表；前端预览后走现有 stages API 保存。"""
+    raw = (body.text or "").strip()
+    if not raw:
+        raise HTTPException(400, "领域描述 / 需求文本不能为空")
+    key = (body.stage_key or "").strip() or "domain_analysis"
+    tpl = _STAGE_AI_TEMPLATES.get(key, _STAGE_AI_TEMPLATES["domain_analysis"])
+    text = raw.replace("，", ",").replace("：", ":").replace("；", ";")
+    terms = _ai_extract_terms(text)
+    roles = _ai_extract_roles(text)
+    relations = _ai_extract_relations(text)
+    goals_text = _ai_clause(text, ["建模目标", "目标", "目的", "希望", "为了", "需要解决"])
+    reusable_text = _ai_clause(text, ["复用", "参考", "上层本体", "已有词表", "标准", "借鉴"])
+    split = lambda s: [x.strip() for x in re.split(r"[,;，；、]", s) if x.strip()]
+    goals = (split(goals_text) or tpl["goals"])[:6]
+    reusable = (split(reusable_text) or ["OWL 2 DL 标准词表", "本组织已有领域词表"])[:6]
+    deliverables = list(tpl["deliverables"])
+    if key == "domain_analysis":
+        if terms:
+            deliverables.append("术语表（自动抽取 %d 项）" % len(terms))
+        if roles:
+            deliverables.append("角色清单（自动抽取 %d 项）" % len(roles))
+    if relations:
+        deliverables.append("关系线索（%d 条）" % len(relations))
+    desc = ("基于输入文本（%d 字）完成规则分析：识别 %d 个术语、%d 类角色、%d 条关系线索。"
+            "本阶段聚焦%s。%s%s") % (
+        len(raw), len(terms), len(roles), len(relations), tpl["focus"],
+        ("建模目标：" + goals_text + "。") if goals_text else "",
+        ("输入摘要：" + raw[:90] + ("…" if len(raw) > 90 else "")))
+    confidence = round(min(0.95, 0.42 + 0.06 * len(terms) + 0.05 * len(roles) + 0.04 * len(relations)), 2)
+    note = "中文规则分析（非大语言模型），结果仅供参考，请人工复核后应用到阶段。"
+    if not terms and not roles and not relations:
+        note += " 未识别到明确术语 / 角色 / 关系，已回退为阶段默认模板，建议补充更具体的领域描述。"
+    result = {
+        "stage_key": key, "stage_name": tpl["name"], "description": desc,
+        "deliverables": deliverables, "terms": terms, "roles": roles, "relations": relations,
+        "goals": goals, "reusable": reusable, "confidence": confidence, "note": note,
+        "mode": body.mode or "onto", "input_length": len(raw),
+    }
+    try:
+        db.run("INSERT INTO tb_onto_ai_analysis(ontology_id,stage_key,input_len,confidence,note) VALUES(?,?,?,?,?)",
+               (body.ontology_id or 0, key, len(raw), confidence, note[:200]))
+    except Exception:
+        pass
+    _event(body.ontology_id or 0, "AiStageAnalyzed", "阶段 AI 分析",
+           "%s：%d 术语 / %d 角色，置信度 %.2f" % (tpl["name"], len(terms), len(roles), confidence))
+    return result
 
 
 _DANGEROUS_SQL = re.compile(

@@ -82,6 +82,15 @@ def create_routers(service):
         service.entity_delete(gid, eid)
         return {"code": 0, "data": "deleted"}
 
+    # ===== 实体类展示模型 / 数据节点关系浏览器（v2 别名自动暴露） =====
+    @router.get("/api/graphs/{gid}/entity-model")
+    async def entity_model(gid: int):
+        return {"code": 0, "data": service.entity_model(gid)}
+
+    @router.get("/api/graphs/{gid}/data-browser")
+    async def data_browser(gid: int, type: str = "", q: str = "", page: int = 1, size: int = 20):
+        return {"code": 0, "data": service.data_browser(gid, type, q, page, size)}
+
     # ===== 节点 & 属性 =====
     @router.get("/api/graphs/{gid}/nodes")
     async def node_list(gid: int):

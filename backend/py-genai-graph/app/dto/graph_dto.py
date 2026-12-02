@@ -19,6 +19,7 @@ class SpaceIn(BaseModel):
 class EntityIn(BaseModel):
     name: str
     props_schema: str = "[]"         # JSON：[{"name":"属性名","type":"string"}]
+    parent_id: int = 0               # 父类实体类型 id，0=顶层类（支持实体类层次）
 
 
 class NodeIn(BaseModel):

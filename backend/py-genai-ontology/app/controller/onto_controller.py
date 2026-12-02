@@ -5,9 +5,9 @@
 """
 from fastapi import APIRouter, HTTPException
 
-from app.dto.onto_dto import (AiCommandIn, ClassIn, ConstraintIn, DefsIn, EventIn, ExecuteIn,
-                              ImportIn, IndividualIn, MapIn, OntoIn, ReasonIn, RelIn, RuleIn,
-                              SpaceIn, StagesIn, TimelineIn, VersionCommitIn)
+from app.dto.onto_dto import (AiAnalyzeIn, AiCommandIn, ClassIn, ConstraintIn, DefsIn, EventIn,
+                              ExecuteIn, ImportIn, IndividualIn, MapIn, OntoIn, ReasonIn, RelIn,
+                              RuleIn, SpaceIn, StagesIn, TimelineIn, VersionCommitIn)
 
 
 
@@ -176,6 +176,15 @@ def create_routers(service) -> APIRouter:
     async def view_graph(oid: int, ds: int = 1):
         return {"code": 0, "data": service.view_graph(oid, ds)}
 
+    # ========== 数据关系视图：统计 / 邻域（v2 别名自动挂载） ==========
+    @router.get("/api/onto/{oid}/data-stats")
+    async def data_stats(oid: int, ds: int = 1, view: int = 0):
+        return {"code": 0, "data": service.data_stats(oid, ds, bool(view))}
+
+    @router.get("/api/onto/{oid}/neighbors")
+    async def data_neighbors(oid: int, ds: int = 1, node_id: str = "", depth: int = 1, view: int = 0):
+        return {"code": 0, "data": service.neighbors(oid, ds, node_id, depth, bool(view))}
+
     # ========== V2 本体工作台：推理控制台 ==========
     @router.post("/api/onto/reason")
     async def reason(body: ReasonIn):
@@ -185,6 +194,11 @@ def create_routers(service) -> APIRouter:
     @router.post("/api/onto/ai-command")
     async def ai_command(body: AiCommandIn):
         return {"code": 0, "data": service.ai_command(body)}
+
+    # ========== 阶段 AI 分析生成（只生成预览，不落库阶段内容） ==========
+    @router.post("/api/onto/ai-analyze")
+    async def ai_analyze(body: AiAnalyzeIn):
+        return {"code": 0, "data": service.ai_analyze(body)}
 
     @router.post("/api/onto/{oid}/execute")
     async def execute_command(oid: int, body: ExecuteIn):

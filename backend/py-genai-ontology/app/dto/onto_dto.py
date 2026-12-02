@@ -132,6 +132,14 @@ class AiCommandIn(BaseModel):
     mode: str = "onto"             # onto / graph
 
 
+class AiAnalyzeIn(BaseModel):
+    """阶段 AI 分析生成：输入领域描述，返回结构化阶段产物（只生成不落库）"""
+    stage_key: str                 # domain_analysis / concept_modeling / ... 7 阶段
+    text: str                      # 领域描述 / 需求文本
+    ontology_id: int = 0           # 可选，仅用于分析日志上下文
+    mode: str = "onto"             # onto / graph
+
+
 class ExecuteIn(BaseModel):
     command: str
     confirmed: bool = False

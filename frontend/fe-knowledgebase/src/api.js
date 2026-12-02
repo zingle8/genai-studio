@@ -102,6 +102,26 @@ export function kbHits(kid) { return reqKb(`/api/kb/v2/${kid}/hits`) }
 /* 检索 */
 export function kbSearch(kid, q, topK = 5) { return reqKb(`/api/kb/v2/${kid}/search?q=${encodeURIComponent(q)}&top_k=${topK}`) }
 export function kbSemanticSearch(kid, q, topK = 5) { return reqKb(`/api/kb/v2/${kid}/semantic_search?q=${encodeURIComponent(q)}&top_k=${topK}`) }
+/** 检索（保留 backend 标识）：返回 { list, total, backend } */
+export async function kbSearchFull(kid, q, topK = 5, semantic = false) {
+  const path = semantic ? 'semantic_search' : 'search'
+  const r = await api(`/api/kb/v2/${kid}/${path}?q=${encodeURIComponent(q)}&top_k=${topK}`)
+  if (r && r.code !== undefined && r.code !== 0) throw new Error(r.message || r.detail || '检索失败')
+  const body = r && r.data !== undefined ? r : { data: r }
+  return {
+    list: Array.isArray(body.data) ? body.data : [],
+    total: body.total || 0,
+    backend: body.backend || (semantic ? 'semantic' : 'fulltext')
+  }
+}
+
+/* 统一 RAG 查询（38109）：source_type = kb | graph | onto
+   返回 { backend, hits: [{ title, content, score, meta }] } */
+export async function ragQuery(body) {
+  const r = await api('/api/rag/query', { method: 'POST', body: JSON.stringify(body || {}) })
+  if (r && r.code !== undefined && r.code !== 0) throw new Error(r.message || r.detail || 'RAG 查询失败')
+  return (r && r.data !== undefined) ? r.data : r
+}
 
 /* 黄金答案库：单条 / Excel 批量 / 列表 / 编辑 / 删除 */
 export function answerList(kid, page = 1, size = 10) { return reqKb(`/api/kb/v2/${kid}/answers?page=${page}&size=${size}`) }

@@ -179,9 +179,11 @@
 
         <div class="ov2-viewswitch">
           <button class="ov2-btn ov2-btn-sm" :class="{primary: workView === 'stage'}" @click="workView = 'stage'">建模工作台</button>
+          <button class="ov2-btn ov2-btn-sm" :class="{primary: workView === 'browse'}" @click="openBrowseView">要素检索</button>
           <button class="ov2-btn ov2-btn-sm" :class="{primary: workView === 'data'}" @click="openDataView">数据关系</button>
           <span class="ov2-sp"></span>
-          <span class="ov2-hint">{{ workView === 'data' ? 'TBox ↔ ABox 投影 · 真实节点 / 边' : '阶段定义 · 组成要素' }}</span>
+          <span class="ov2-hint">{{ workView === 'data' ? 'TBox ↔ ABox 投影 · 真实节点 / 边'
+            : (workView === 'browse' ? '跨模块组成要素过滤 + AI 自然语言检索' : '阶段定义 · 组成要素') }}</span>
         </div>
 
         <template v-if="workView === 'stage'">
@@ -554,6 +556,93 @@
         </div>
         </template>
 
+        <!-- ===== 要素检索：跨模块下拉过滤 + AI 自然语言（RAG）检索 ===== -->
+        <div v-else-if="workView === 'browse'" class="ov2-browse">
+          <div class="ov2-data-toolbar">
+            <span class="ov2-hint">要素类型</span>
+            <select class="ov2-select ov2-select-sm" v-model="filterState.kind">
+              <option value="">全部类型</option>
+              <option v-for="k in ELEMENT_KINDS" :key="k.key" :value="k.key">{{ k.label }}</option>
+            </select>
+            <span class="ov2-hint">分类</span>
+            <select class="ov2-select ov2-select-sm" v-model="filterState.group">
+              <option value="">全部分类</option>
+              <option v-for="g in filterGroupOptions" :key="g" :value="g">{{ g }}</option>
+            </select>
+            <span class="ov2-hint">状态</span>
+            <select class="ov2-select ov2-select-sm" v-model="filterState.status">
+              <option value="">全部状态</option>
+              <option v-for="s in filterStatusOptions" :key="s" :value="s">{{ s }}</option>
+            </select>
+            <input class="ov2-input ov2-browse-q" v-model="filterState.q" placeholder="搜索名称 / 说明 / 属性关键词"
+                   @keydown.enter="applyFilter" />
+            <button class="ov2-btn ov2-btn-sm ov2-btn-primary" @click="applyFilter">查询</button>
+            <button class="ov2-btn ov2-btn-sm" @click="resetFilter">重置</button>
+            <span class="ov2-sp"></span>
+            <span class="ov2-chip ov2-chip-orange">命中 {{ filteredElementCount }} / {{ elementRows.length }}</span>
+          </div>
+
+          <div class="ov2-notice ov2-mb"><b>组成要素过滤查询</b>：按<b>要素类型 → 分类 → 状态</b> 三级下拉逐层收窄，
+            也可叠加关键词。过滤只改变可见集合，不改本体定义，也不改变公理数量。</div>
+
+          <div class="ov2-browse-grid">
+            <div class="ov2-data-panel">
+              <div class="ov2-panel-h">组成要素列表 <span class="ov2-hint">{{ filteredElementCount }} 项</span></div>
+              <div class="ov2-data-scroll">
+                <table class="ov2-tbl">
+                  <thead><tr><th>名称</th><th>要素类型</th><th>分类</th><th>状态</th><th>说明</th></tr></thead>
+                  <tbody>
+                    <tr v-for="r in filteredRows" :key="r.kind + r.key" :class="{on: selected === r.name}"
+                        @click="selectBrowseRow(r)">
+                      <td class="ov2-mono ov2-orange">{{ r.name }}</td>
+                      <td><span class="ov2-chip">{{ kindLabel(r.kind) }}</span></td>
+                      <td>{{ r.group }}</td>
+                      <td><span class="ov2-chip" :class="r.status === '待复核' || r.status === '待校验' ? 'ov2-chip-orange' : 'ov2-chip-green'">{{ r.status }}</span></td>
+                      <td class="ov2-hint">{{ (r.desc || '—').slice(0, 80) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div v-if="!filteredRows.length" class="ov2-empty-sm">没有符合当前过滤条件的组成要素</div>
+              </div>
+            </div>
+
+            <div class="ov2-data-panel">
+              <div class="ov2-panel-h">AI 自然语言检索 <span class="ov2-hint">RAG · onto</span></div>
+              <div class="ov2-data-scroll ov2-pad-sm">
+                <div class="ov2-field">
+                  <label>用自然语言提问本体</label>
+                  <textarea class="ov2-textarea" rows="2" v-model="aiSearchQ"
+                    placeholder="例如：客户与评估之间是什么关系？哪些类表示服务分层？"></textarea>
+                </div>
+                <div class="ov2-row ov2-mt">
+                  <select class="ov2-select ov2-select-sm" v-model.number="aiSearchTopK">
+                    <option :value="5">Top 5</option><option :value="10">Top 10</option><option :value="20">Top 20</option>
+                  </select>
+                  <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="aiSearchBusy || !oid || !aiSearchQ.trim()"
+                          @click="runAiSearch">{{ aiSearchBusy ? '检索中…' : '🔍 检索' }}</button>
+                </div>
+                <div v-if="aiSearchHits" class="ov2-ai-hits ov2-mt">
+                  <div v-for="(h, i) in aiSearchHits" :key="i" class="ov2-ai-hit">
+                    <div class="ov2-row">
+                      <b class="ov2-orange">{{ h.title }}</b>
+                      <span class="ov2-chip">{{ h.meta }}</span>
+                      <span class="ov2-sp"></span>
+                      <span class="ov2-hint">score {{ fmtScore(h.score) }}</span>
+                    </div>
+                    <div class="ov2-hint ov2-ai-body">{{ h.content }}</div>
+                    <button class="ov2-btn ov2-btn-sm ov2-btn-ghost ov2-mt" @click="gotoAiHit(h)">定位到该要素 →</button>
+                  </div>
+                  <div v-if="!aiSearchHits.length" class="ov2-empty-sm">没有命中的类或关系</div>
+                </div>
+                <div v-else class="ov2-notice ov2-mt">
+                  <b>AI 检索走统一 RAG 服务</b>（<span class="ov2-mono">POST /api/rag/query</span>，source_type=onto），
+                  按类名 / 说明做关键词召回，返回命中的类及其描述。命中后可一键定位到左侧元素列表。
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- ===== 数据关系工作台：物理数据 / 本体视角 · 统计 · 图 · 表格 · 邻域 ===== -->
         <div v-else-if="workView === 'data'" class="ov2-datawork">
           <div class="ov2-data-toolbar">
@@ -835,12 +924,14 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 
 /* qiankun 环境直连后端（独立访问亦可，后端已开 CORS）；不修改 api.js */
 const ONTO_BASE = 'http://localhost:38105'
+const RAG_BASE = 'http://localhost:38109'
 function withBase(path) {
   if (path.startsWith('/api/onto')) return ONTO_BASE + path
+  if (path.startsWith('/api/rag')) return RAG_BASE + path
   return path
 }
 async function api(path, options = {}) {
@@ -969,6 +1060,10 @@ const datasources = ref([]), dsId = ref(0), dataBusy = ref(false)
 const dataMode = ref('physical'), dataGraph = ref({ nodes: [], edges: [] }), dataStats = ref({})
 const dataTypeFilter = ref(''), dataRelFilter = ref(''), dataSel = ref(null), dataSelEdge = ref(null)
 const dataHighlight = ref(new Set()), nbDepth = ref(1), nbResult = ref(null), dataPage = ref(1)
+/* 组成要素过滤（下拉 + 关键词）：只改可见集合，不改本体定义 */
+const filterState = reactive({ kind: '', group: '', status: '', q: '' })
+/* AI / RAG 自然语言检索 */
+const aiSearchQ = ref(''), aiSearchHits = ref(null), aiSearchBusy = ref(false), aiSearchTopK = ref(10)
 const DATA_COLORS = ['#ea580c', '#2b65cc', '#16a34a', '#7c3aed', '#0891b2', '#c2410c', '#65a30d', '#be185d']
 const PAGE_SIZE = 8
 let toastTimer = null
@@ -1003,6 +1098,7 @@ const currentEntity = computed(() => {
 const currentSpace = computed(() => spaces.value.find(s => s.id === ctxSpace.value) || spaces.value[0] || { name: '未选择空间', color: '#ea580c' })
 const filteredOntos = computed(() => ontos.value.filter(o => o.space_id === (ctxSpace.value || cur.value?.space_id || 0)))
 const classByName = computed(() => Object.fromEntries(full.value.classes.map(c => [c.name, c])))
+const selectedClass = computed(() => classByName.value[selected.value] || null)
 const relsOfSelected = computed(() => full.value.rels.filter(r => r.subj_class === selected.value || r.obj_class === selected.value))
 const inferredOfSelected = computed(() => (reasonResult.value?.inferred || []).find(x => x.name === selected.value))
 
@@ -1455,6 +1551,75 @@ async function openDataView() {
   if (!datasources.value.length) await loadDataSources()
   if (dsId.value) await loadAllData()
 }
+/* ===== 要素检索视图：跨模块下拉过滤 + AI 自然语言检索 ===== */
+async function openBrowseView() {
+  workView.value = 'browse'
+  if (!oid.value) return toast('请先选择本体')
+  // 确保各组成要素都已加载，供跨模块过滤
+  await Promise.all([loadConstraints(), loadRules(), loadEvents(), loadIndividuals(), loadTimeline(), loadVersions()])
+}
+function applyFilter() {
+  pushLog('要素检索：类型=' + (filterState.kind ? kindLabel(filterState.kind) : '全部') +
+    ' · 分类=' + (filterState.group || '全部') + ' · 状态=' + (filterState.status || '全部') +
+    ' · 命中 ' + filteredElementCount.value + ' 项', 'INFO')
+  toast('过滤完成：命中 ' + filteredElementCount.value + ' 项组成要素')
+}
+function fmtScore(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return '—'
+  return n.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
+}
+async function runAiSearch() {
+  const q = aiSearchQ.value.trim()
+  if (!q) { toast('请输入自然语言问题'); return }
+  if (!oid.value) { toast('请先选择本体'); return }
+  aiSearchBusy.value = true
+  try {
+    const r = await api('/api/rag/query', { method: 'POST',
+      body: { source_type: 'onto', source_id: oid.value, q, top_k: aiSearchTopK.value } })
+    if (r.code !== 0) throw new Error(r.message || r.detail || 'AI 检索失败')
+    aiSearchHits.value = (r.data && r.data.hits) || []
+    pushLog('AI 检索「' + q + '」：命中 ' + aiSearchHits.value.length + ' 项', 'INFO')
+    toast(aiSearchHits.value.length ? 'AI 检索完成：命中 ' + aiSearchHits.value.length + ' 项' : 'AI 检索完成，无命中')
+  } catch (e) { toast('AI 检索失败：' + e.message); aiSearchHits.value = null }
+  finally { aiSearchBusy.value = false }
+}
+function gotoAiHit(h) {
+  const name = h.title
+  if (!name) return
+  const cls = full.value.classes.find(c => c.name === name)
+  if (cls) {
+    module.value = 'classes'; loadedModules.classes = true
+    selected.value = name
+    pushLog('AI 命中定位到类：' + name, 'INFO')
+    toast('已定位到实体类 ' + name)
+    return
+  }
+  const rel = full.value.rels.find(r => r.name === name)
+  if (rel) {
+    module.value = 'relations'; loadedModules.relations = true
+    selected.value = name
+    pushLog('AI 命中定位到关系：' + name, 'INFO')
+    toast('已定位到关系 ' + name)
+    return
+  }
+  const ind = individualRows.value.find(n => n.iri === name)
+  if (ind) {
+    module.value = 'individuals'; loadedModules.individuals = true
+    selected.value = name
+    pushLog('AI 命中定位到个体：' + name, 'INFO')
+    toast('已定位到个体 ' + name)
+  }
+}
+function selectBrowseRow(r) {
+  selected.value = r.name
+  const m = r.kind === 'rels' ? 'relations' : r.kind === 'classes' ? 'classes'
+    : r.kind === 'individuals' ? 'individuals' : r.kind === 'constraints' ? 'constraints'
+    : r.kind === 'rules' ? 'rules' : r.kind === 'events' ? 'events' : r.kind === 'time' ? 'time'
+    : r.kind === 'versions' ? 'versions' : 'axioms'
+  module.value = m
+  loadModuleData(m)
+}
 function onDsChange() { dataPage.value = 1; loadAllData() }
 function switchDataMode(m) {
   if (dataMode.value === m) return
@@ -1681,6 +1846,87 @@ function buildTree(classes) {
   return out
 }
 const classTree = computed(() => buildTree(full.value.classes))
+/* ===== 组成要素浏览器：跨模块统一行模型 → 下拉过滤 + 关键词 ===== */
+const ELEMENT_KINDS = [
+  { key: 'classes', label: '实体类 Classes' },
+  { key: 'rels', label: '关系 / 属性 Relations' },
+  { key: 'individuals', label: '实体类对象 Individuals' },
+  { key: 'constraints', label: '约束 Constraints' },
+  { key: 'rules', label: '规则 Rules' },
+  { key: 'axioms', label: '公理 Axioms' },
+  { key: 'events', label: '事件 Events' },
+  { key: 'time', label: '时间 Time' },
+  { key: 'versions', label: '版本 Versions' },
+]
+const inferredNameSet = computed(() => new Set((reasonResult.value?.inferred || []).map(x => x.name)))
+/** 全部组成要素统一成一行行 { kind, name, group(分类), status(状态), desc, ref } */
+const elementRows = computed(() => {
+  const rows = []
+  full.value.classes.forEach(c => rows.push({
+    kind: 'classes', key: 'c' + c.id, name: c.name,
+    group: c.parent_name || '（顶层类）',
+    status: inferredNameSet.value.has(c.name) ? 'inferred' : 'asserted',
+    desc: c.comment || '', ref: c,
+  }))
+  full.value.rels.forEach(r => rows.push({
+    kind: 'rels', key: 'r' + r.id, name: r.name,
+    group: r.subj_class || '（未定义域）',
+    status: r.nullable ? '可空' : '必填',
+    desc: `${r.subj_class || '?'} → ${r.obj_class || '?'}${r.comment ? ' · ' + r.comment : ''}`, ref: r,
+  }))
+  individualRows.value.forEach(n => rows.push({
+    kind: 'individuals', key: 'i' + (n.id || n.iri), name: n.iri,
+    group: n.type_name || '（未分类）',
+    status: n.check_result || '待校验',
+    desc: n.props || n.note || '', ref: n,
+  }))
+  constraints.value.forEach(c => rows.push({
+    kind: 'constraints', key: 'k' + c.id, name: c.name,
+    group: c.ctype || '—', status: c.ok ? '通过' : '待复核', desc: c.expr || '', ref: c,
+  }))
+  rules.value.forEach(r => rows.push({
+    kind: 'rules', key: 'u' + r.id, name: (r.rule_code || 'r' + r.id).toUpperCase(),
+    group: r.priority || 'P0', status: r.enabled ? '已启用' : '已停用', desc: r.name || r.swrl || '', ref: r,
+  }))
+  axioms.value.forEach((a, i) => rows.push({
+    kind: 'axioms', key: 'a' + i, name: a[1], group: a[0], status: a[2], desc: a[1], ref: a,
+  }))
+  events.value.forEach(e => rows.push({
+    kind: 'events', key: 'e' + e.id, name: e.name,
+    group: e.kind || '—', status: e.severity || 'info', desc: e.description || '', ref: e,
+  }))
+  timeline.value.forEach(n => rows.push({
+    kind: 'time', key: 't' + n.id, name: n.name,
+    group: n.ttype || '—', status: n.rel || '—', desc: n.owner || '', ref: n,
+  }))
+  versions.value.forEach(v => rows.push({
+    kind: 'versions', key: 'v' + v.id, name: versionLabel(v),
+    group: v.env || '—', status: v.state || '—', desc: v.note || v.commit_note || '', ref: v,
+  }))
+  return rows
+})
+/** 过滤作用域内的行（先按要素类型收窄） */
+const scopeRows = computed(() => filterState.kind
+  ? elementRows.value.filter(r => r.kind === filterState.kind)
+  : elementRows.value)
+const filterGroupOptions = computed(() => [...new Set(scopeRows.value.map(r => r.group).filter(Boolean))])
+const filterStatusOptions = computed(() => [...new Set(scopeRows.value.map(r => r.status).filter(Boolean))])
+const filteredRows = computed(() => {
+  const q = filterState.q.trim().toLowerCase()
+  return scopeRows.value.filter(r => {
+    if (filterState.group && r.group !== filterState.group) return false
+    if (filterState.status && r.status !== filterState.status) return false
+    if (q && !(`${r.name} ${r.desc} ${r.group} ${r.status}`.toLowerCase().includes(q))) return false
+    return true
+  })
+})
+const filteredElementCount = computed(() => filteredRows.value.length)
+function kindLabel(k) { return ELEMENT_KINDS.find(x => x.key === k)?.label || k }
+function resetFilter() {
+  filterState.kind = ''; filterState.group = ''; filterState.status = ''; filterState.q = ''
+}
+watch(() => filterState.kind, () => { filterState.group = ''; filterState.status = '' })
+watch(() => oid.value, () => resetFilter())
 const dataProps = computed(() => {
   const keys = new Set()
   individuals.value.forEach(i => (i.props || '').split('·').forEach(p => {
@@ -2122,4 +2368,16 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
 .ov2-pad-sm { padding: 8px 10px; }
 .ov2-pager { display: flex; align-items: center; justify-content: center; gap: 8px;
   padding: 6px; border-top: 1px solid var(--border); }
+
+/* 要素检索（跨模块下拉过滤 + AI RAG） */
+.ov2-browse { flex: 1; min-height: 0; display: flex; flex-direction: column;
+  overflow: hidden; background: #fafbfd; }
+.ov2-browse-q { flex: 1; min-width: 180px; height: 26px; }
+.ov2-browse-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 8px; padding: 0 11px 11px; overflow: hidden; }
+.ov2-ai-hits { display: flex; flex-direction: column; gap: 7px; }
+.ov2-ai-hit { border: 1px solid #f2dcbf; border-left: 3px solid #ea580c; border-radius: 6px;
+  padding: 7px 9px; background: #fff; }
+.ov2-ai-hit:hover { background: #fffaf6; }
+.ov2-ai-body { margin-top: 4px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 </style>

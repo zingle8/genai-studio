@@ -12,7 +12,12 @@
         </div>
       </div>
       <div class="v2-search">
-        <input v-model="queryText" class="v2-input" placeholder="搜索实体，或直接输入 MATCH (n) RETURN n LIMIT 10"
+        <div class="v2-qmode">
+          <button :class="{ on: queryMode === 'ai' }" @click="queryMode = 'ai'" title="自然语言检索图谱">AI</button>
+          <button :class="{ on: queryMode === 'cypher' }" @click="queryMode = 'cypher'" title="Cypher 查询">SQL</button>
+        </div>
+        <input v-model="queryText" class="v2-input"
+               :placeholder="queryMode === 'ai' ? '用自然语言提问，如：谁与孙悟空是师徒关系？' : '搜索实体，或直接输入 MATCH (n) RETURN n LIMIT 10'"
                @keydown.enter="runQuery" />
         <button class="v2-btn primary" :disabled="busy.query" @click="runQuery">{{ busy.query ? '查询中…' : '查询' }}</button>
       </div>
@@ -282,6 +287,16 @@
                 <option v-for="e in browserData.entityTypes" :key="e.id" :value="String(e.id)">{{ e.name }}</option>
                 <option value="0">未分类</option>
               </select>
+              <span class="v2-label">关系类型</span>
+              <select v-model="browserRel" class="v2-select sm" @change="browserReload">
+                <option value="">全部关系</option>
+                <option v-for="r in browserData.relTypes || []" :key="r.rel_type" :value="r.rel_type">{{ r.rel_type }}（{{ r.count }}）</option>
+              </select>
+              <span class="v2-label">状态</span>
+              <select v-model="browserStatus" class="v2-select sm" @change="browserReload">
+                <option value="">全部状态</option>
+                <option v-for="s in browserData.statuses || []" :key="s" :value="s">{{ s }}</option>
+              </select>
               <input v-model="browserQ" class="v2-input v2-browser-q" placeholder="搜索名称 / 属性关键词"
                      @keydown.enter="browserSearch" />
               <button class="v2-btn sm primary" @click="browserSearch">搜索</button>
@@ -299,16 +314,17 @@
             </div>
             <div class="v2-browser-table-wrap">
               <table class="v2-table" v-if="browserTab === 'nodes'">
-                <thead><tr><th>ID</th><th>名称</th><th>实体类</th><th>属性摘要</th><th>度数</th></tr></thead>
+                <thead><tr><th>ID</th><th>名称</th><th>实体类</th><th>状态</th><th>属性摘要</th><th>度数</th></tr></thead>
                 <tbody>
                   <tr v-for="n in browserData.nodes" :key="'bn' + n.id" :class="{ on: selected === String(n.id) }" @click="locateNode(n.id)">
                     <td class="mono">{{ n.id }}</td>
                     <td><b>{{ n.name }}</b></td>
                     <td><span class="v2-mini-tag" :style="{ color: typeColor(n.entityName) }">{{ n.entityName }}</span></td>
+                    <td><span class="v2-mini-tag green" v-if="n.status">{{ n.status }}</span><span v-else class="v2-hint">—</span></td>
                     <td class="v2-prop-cell">{{ propsSummary(n.props) }}</td>
                     <td>{{ n.degree }}</td>
                   </tr>
-                  <tr v-if="!browserData.nodes.length"><td colspan="5" class="v2-empty-sm">没有符合条件的节点</td></tr>
+                  <tr v-if="!browserData.nodes.length"><td colspan="6" class="v2-empty-sm">没有符合条件的节点</td></tr>
                 </tbody>
               </table>
               <table class="v2-table" v-else>
@@ -406,10 +422,39 @@
             <button :class="{ on: rightTab === 'query' }" @click="rightTab = 'query'">查询结果</button>
             <button :class="{ on: rightTab === 'cmd' }" @click="rightTab = 'cmd'">命令执行</button>
           </div>
-          <span class="v2-hint">{{ rightTab === 'query' ? queryBackend : backendLabel }}</span>
+          <span class="v2-hint">{{ rightTab === 'query' ? (queryMode === 'ai' ? aiBackend : queryBackend) : backendLabel }}</span>
         </div>
         <div v-show="rightTab === 'query'" class="v2-query-result">
-          <template v-if="queryResult">
+          <!-- AI 自然语言检索结果 -->
+          <template v-if="queryMode === 'ai'">
+            <template v-if="aiHits">
+              <div class="v2-qmeta"><span class="v2-mini-tag green">AI 检索</span>
+                <span class="v2-hint">{{ aiHits.length }} 条命中 · {{ aiBackend }}</span>
+                <span class="v2-grow"></span>
+                <select v-model.number="aiTopK" class="v2-select xs" @change="runQuery">
+                  <option :value="5">Top 5</option><option :value="8">Top 8</option><option :value="20">Top 20</option>
+                </select></div>
+              <div class="v2-ai-hits">
+                <div v-for="(h, i) in aiHits" :key="i" class="v2-ai-hit">
+                  <div class="v2-ai-hit-head">
+                    <b>{{ h.title || ('命中 ' + (i + 1)) }}</b>
+                    <span class="v2-mini-tag accent">{{ fmtMeta(h.meta) }}</span>
+                    <span class="v2-grow"></span>
+                    <span class="v2-hint">score {{ fmtScore(h.score) }}</span>
+                  </div>
+                  <pre class="v2-ai-hit-body">{{ h.content }}</pre>
+                </div>
+                <div v-if="!aiHits.length" class="v2-empty-sm">没有命中的节点或关系</div>
+              </div>
+            </template>
+            <pre v-else class="v2-code">用自然语言提问即可，例如：
+谁与孙悟空是师徒关系？
+取经队伍里有哪些人物？
+牛魔王和孙悟空之间发生过什么？
+
+// 命中结果会显示节点及其邻接关系</pre>
+          </template>
+          <template v-else-if="queryResult">
             <div class="v2-qmeta"><span class="v2-mini-tag green">执行成功</span><span class="v2-hint">{{ queryResult.count }} 行 · {{ queryResult.backend }}</span></div>
             <div class="v2-qtable-wrap">
               <table class="v2-qtable">
@@ -647,6 +692,7 @@ import {
   graphEdgeCreate, graphEdgeUpdate, graphEdgeDelete,
   graphAiCommand, graphExecute, graphCommandAudit,
   entityModel, dataBrowser, entityCreate, entityUpdate, entityDelete,
+  ragQuery,
 } from '../api'
 
 const PALETTE = ['#0d9488', '#e08a0c', '#2563eb', '#dc4a63', '#7c3aed', '#64748b', '#0891b2', '#be123c']
@@ -679,6 +725,10 @@ const perspective = ref('全部视角')
 const queryText = ref('')
 const queryResult = ref(null)
 const queryBackend = ref('Cypher / nGQL')
+const queryMode = ref('cypher')      // cypher | ai
+const aiHits = ref(null)              // AI/RAG 命中列表
+const aiBackend = ref('RAG')
+const aiTopK = ref(8)
 const lastLatency = ref(0)
 const busy = reactive({ query: false, ai: false, cmd: false, exec: false })
 
@@ -687,6 +737,8 @@ const modelData = ref({ entities: [], edges_by_type: [], orphan_nodes: 0, nodeCo
 const browserData = ref({ nodes: [], edges: [], triples: [], total: 0, page: 1, size: 20, nodeTotal: 0, edgeTotal: 0, entityTypes: [] })
 const browserType = ref('')
 const browserQ = ref('')
+const browserRel = ref('')
+const browserStatus = ref('')
 const browserPage = ref(1)
 const browserSize = ref(20)
 const browserTab = ref('nodes')
@@ -1112,16 +1164,30 @@ function hideSelected() {
 function scrollScenes() { if (scenesRef.value) scenesRef.value.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) }
 
 // ===== 查询 =====
+// AI 模式：自然语言 → 统一 RAG 服务（source_type=graph）
+// SQL 模式：Cypher 查询图谱
 async function runQuery() {
   const q = queryText.value.trim()
-  if (!q) { toast('请输入实体名或 Cypher 语句'); return }
+  if (!q) { toast(queryMode.value === 'ai' ? '请输入自然语言问题' : '请输入实体名或 Cypher 语句'); return }
   if (!graphId.value) { toast('请先选择图谱'); return }
   busy.query = true; error.value = ''
   const t0 = performance.now()
   try {
+    if (queryMode.value === 'ai') {
+      const r = await ragQuery({ source_type: 'graph', source_id: graphId.value, q, top_k: aiTopK.value })
+      if (r.code !== 0) throw new Error(r.detail || 'AI 检索失败')
+      const d = r.data || {}
+      aiHits.value = d.hits || []
+      aiBackend.value = d.backend || 'graph'
+      queryResult.value = null
+      lastLatency.value = Math.round(performance.now() - t0)
+      toast(aiHits.value.length ? `AI 检索完成：${aiHits.value.length} 条命中` : 'AI 检索完成，无命中')
+      return
+    }
     const r = await graphQuery(graphId.value, q)
     if (r.code !== 0) throw new Error(r.detail || '查询失败')
     queryResult.value = r.data
+    aiHits.value = null
     lastLatency.value = Math.round(performance.now() - t0)
     queryBackend.value = r.data && r.data.backend === 'neo4j' ? 'Cypher · Neo4j' : '轻量 MATCH · PG'
     const rows = (r.data && r.data.rows) || []
@@ -1130,12 +1196,22 @@ async function runQuery() {
       if (nodeById.value[first]) { selected.value = first; pathInfo.value = null }
       toast(`查询完成：${r.data.count} 行`)
     } else toast('查询完成，无匹配结果')
-  } catch (e) { error.value = '查询失败：' + e.message; queryResult.value = null }
+  } catch (e) { error.value = '查询失败：' + e.message; queryResult.value = null; aiHits.value = null }
   finally { busy.query = false }
 }
 function formatCell(v) {
   if (v === null || v === undefined) return '—'
   if (typeof v === 'object') return JSON.stringify(v)
+  return String(v)
+}
+function fmtScore(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return '—'
+  return n.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
+}
+function fmtMeta(v) {
+  if (v === null || v === undefined || v === '') return '—'
+  if (typeof v === 'object') return Object.entries(v).map(([k, val]) => `${k}=${val}`).join(' · ')
   return String(v)
 }
 
@@ -1172,7 +1248,7 @@ async function loadGraph() {
     stats.value = rst.code === 0 ? rst.data : null
     scenes.value = rsc.code === 0 ? (rsc.data || []) : []
     lastLatency.value = Math.round(performance.now() - t0)
-    selected.value = null; selectedEdge.value = null; pathInfo.value = null; queryResult.value = null
+    selected.value = null; selectedEdge.value = null; pathInfo.value = null; queryResult.value = null; aiHits.value = null
     Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
     Object.keys(hiddenNodes).forEach(k => delete hiddenNodes[k])
     zoom.value = 1; pan.x = 0; pan.y = 0
@@ -1208,7 +1284,9 @@ async function loadBrowser() {
   loading.value = true
   try {
     const r = await dataBrowser(graphId.value, {
-      type: browserType.value, q: browserQ.value, page: browserPage.value, size: browserSize.value,
+      type: browserType.value, q: browserQ.value,
+      rel: browserRel.value, status: browserStatus.value,
+      page: browserPage.value, size: browserSize.value,
     })
     if (r.code !== 0) throw new Error(r.detail || '加载失败')
     browserData.value = r.data || {}
@@ -1219,6 +1297,7 @@ function browserSearch() { browserPage.value = 1; loadBrowser() }
 function browserReload() { browserPage.value = 1; loadBrowser() }
 function browserReset() {
   browserType.value = ''; browserQ.value = ''; browserTab.value = 'nodes'
+  browserRel.value = ''; browserStatus.value = ''
   browserPage.value = 1; loadBrowser()
 }
 function browserGo(step) {
@@ -1888,6 +1967,30 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
 .v2-qtable td { padding: 5px 7px; border-bottom: 1px solid var(--line2); white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis }
 .v2-qnote { margin-top: 7px; font-size: 10px; color: var(--faint); line-height: 1.5 }
 .v2-code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; line-height: 1.7; color: #64748b; background: #f7fafe; border-radius: 6px; padding: 10px; white-space: pre-wrap }
+
+/* 查询模式切换（AI / SQL） */
+.v2-qmode { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #fff }
+.v2-qmode button {
+  border: 0; background: transparent; padding: 0 10px; height: 26px;
+  font-size: 11px; font-weight: 600; color: var(--faint); cursor: pointer;
+}
+.v2-qmode button + button { border-left: 1px solid var(--line) }
+.v2-qmode button.on { background: var(--kg-dark); color: #fff }
+
+/* AI / RAG 命中卡片 */
+.v2-ai-hits { display: flex; flex-direction: column; gap: 8px }
+.v2-ai-hit {
+  border: 1px solid var(--line2); border-left: 3px solid var(--kg-dark);
+  border-radius: 6px; padding: 8px 10px; background: #fff;
+}
+.v2-ai-hit:hover { background: #f7fafe }
+.v2-ai-hit-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px }
+.v2-ai-hit-head b { font-size: 12px; color: var(--kg-dark) }
+.v2-ai-hit-body {
+  margin: 0; font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 10.5px; line-height: 1.65; color: #475569;
+  white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto;
+}
 
 /* 命令执行面板 */
 .v2-cmd-panel { padding: 10px 12px; overflow-y: auto; flex: 1; min-height: 0 }

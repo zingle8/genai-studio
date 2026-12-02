@@ -1,7 +1,10 @@
 
 /** qiankun 环境直连后端（独立访问走 vite 代理） */
 const IS_QK = true  // 后端已开 CORS，统一直连后端端口
-const GBASES = { '/api/graph': IS_QK ? 'http://localhost:38137' : '' }
+const GBASES = {
+  '/api/graph': IS_QK ? 'http://localhost:38137' : '',
+  '/api/rag': IS_QK ? 'http://localhost:38109' : '',
+}
 export function withBase(path) {
   for (const p in GBASES) if (path.startsWith(p)) return GBASES[p] + path
   return path
@@ -67,13 +70,17 @@ export async function graphCommandAudit(gid, limit = 100) { return api(gpath(`/a
 /** ===== V2 实体类模型 / 数据节点关系浏览器 ===== */
 /** 实体类型完整模型：层次 + 属性 schema + 节点计数 + 关系类型分布 + 未分类节点 */
 export async function entityModel(gid) { return api(gpath(`/api/graphs/v2/${gid}/entity-model`)) }
-/** 数据浏览器：按实体类/关键词过滤 + 分页，返回 nodes/edges/triples */
+/** 数据浏览器：按实体类/关系类型/状态/关键词过滤 + 分页，返回 nodes/edges/triples */
 export async function dataBrowser(gid, params = {}) {
-  const { type = '', q = '', page = 1, size = 20 } = params || {}
-  const qs = `type=${encodeURIComponent(type)}&q=${encodeURIComponent(q)}&page=${page}&size=${size}`
+  const { type = '', q = '', rel = '', status = '', page = 1, size = 20 } = params || {}
+  const qs = `type=${encodeURIComponent(type)}&q=${encodeURIComponent(q)}&rel=${encodeURIComponent(rel)}&status=${encodeURIComponent(status)}&page=${page}&size=${size}`
   return api(gpath(`/api/graphs/v2/${gid}/data-browser?${qs}`))
 }
 /** 实体类型 CRUD（parent_id 支持层次） */
 export async function entityCreate(gid, body) { return api(gpath(`/api/graphs/v2/${gid}/entities`), { method: 'POST', body }) }
 export async function entityUpdate(gid, eid, body) { return api(gpath(`/api/graphs/v2/${gid}/entities/${eid}`), { method: 'PUT', body }) }
 export async function entityDelete(gid, eid) { return api(gpath(`/api/graphs/v2/${gid}/entities/${eid}`), { method: 'DELETE' }) }
+
+/** ===== V2 AI / RAG 自然语言检索（统一 RAG 服务 38109） ===== */
+/** source_type: kb | graph | onto；返回 { backend, hits:[{title,content,score,meta}] } */
+export async function ragQuery(body) { return api(gpath('/api/rag/query'), { method: 'POST', body }) }

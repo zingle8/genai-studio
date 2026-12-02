@@ -96,7 +96,27 @@
       <div v-if="tab === 'docs'" class="kbv2-toolbar">
         <input class="kbv2-input search" v-model="docQ" placeholder="搜索文档名 / 标签…">
         <button v-if="isGoldenKb" class="kbv2-btn sm" style="border-color:#e5a8c6;color:#be185d" @click="openAnswerModal">★ 黄金问答管理</button>
-        <button v-for="f in docFilters" :key="f[0]" class="kbv2-fchip" :class="{ on: docFilter === f[0] }" @click="docFilter = f[0]">{{ f[1] }}</button>
+        <select class="kbv2-select" v-model="docStatusFilter" aria-label="状态">
+          <option value="">全部状态</option>
+          <option v-for="f in docFilters" :key="f[0]" :value="f[0]">{{ f[1] }}（{{ statusCount(f[0]) }}）</option>
+        </select>
+        <select class="kbv2-select" v-model="docSourceFilter" aria-label="来源">
+          <option value="">全部来源</option>
+          <option v-for="s in docSourceOptions" :key="s" :value="s">{{ s }}（{{ docCountBy((d) => docSource(d) === s) }}）</option>
+        </select>
+        <select class="kbv2-select" v-model="docFolderFilter" aria-label="目录">
+          <option value="">全部目录</option>
+          <option v-for="f in docFolderOptions" :key="f" :value="f">{{ f }}（{{ docCountBy((d) => docDir(d) === f) }}）</option>
+        </select>
+        <select class="kbv2-select" v-model="docSensFilter" aria-label="密级">
+          <option value="">全部密级</option>
+          <option v-for="s in docSensOptions" :key="s" :value="s">{{ s }}（{{ docCountBy((d) => docSens(d) === s) }}）</option>
+        </select>
+        <select class="kbv2-select" v-model="docTagFilter" aria-label="标签">
+          <option value="">全部标签</option>
+          <option v-for="t in docTagOptions" :key="t" :value="t">{{ t }}（{{ docCountBy((d) => docTags(d).includes(t)) }}）</option>
+        </select>
+        <button class="kbv2-btn sm" @click="resetDocFilters">重置</button>
         <span class="kbv2-grow"></span>
         <span class="kbv2-faint">显示 {{ filteredDocs.length }} / {{ allDocs.length }} 篇</span>
       </div>
@@ -123,7 +143,7 @@
           <table v-else class="kbv2-table">
             <thead><tr>
               <th style="width:30px"><input type="checkbox" :checked="allChecked" @change="toggleCheckAll"></th>
-              <th>文档名称</th><th style="width:96px">状态</th><th style="width:60px">分段</th>
+              <th>文档名称</th><th style="width:88px">状态</th><th style="width:76px">来源</th><th style="width:60px">分段</th>
               <th style="width:60px">命中</th><th style="width:72px">大小</th><th style="width:112px">更新时间</th>
               <th style="width:58px">启用</th><th style="width:104px"></th>
             </tr></thead>
@@ -137,6 +157,7 @@
                   </div>
                 </td>
                 <td><span class="kbv2-chip" :class="statusClass(d.status)"><i class="kbv2-dot" :class="statusClass(d.status)"></i>{{ statusText(d.status) }}</span></td>
+                <td><span class="kbv2-chip line">{{ docSource(d) }}</span></td>
                 <td class="mono">{{ d.chunks || '—' }}</td>
                 <td class="mono">{{ hitMap[d.id] || '—' }}</td>
                 <td class="faint">{{ fmtSize(d.size) }}</td>
@@ -169,7 +190,19 @@
           </div>
           <div class="kbv2-chtoolbar">
             <input class="kbv2-input" v-model="chunkQ" placeholder="搜索索引名 / 分块名 / 问答内容…">
-            <button v-for="f in chunkFilters" :key="f[0]" class="kbv2-chk" :class="{ on: chunkFilter === f[0] }" @click="chunkFilter = f[0]">{{ f[1] }}</button>
+            <select class="kbv2-select" v-model="chunkTypeFilter" aria-label="分块类型">
+              <option value="">全部分块类型</option>
+              <option v-for="t in chunkTypeOptions" :key="t" :value="t">{{ t }}（{{ chunkCountBy((c) => chunkTypeName(c) === t) }}）</option>
+            </select>
+            <select class="kbv2-select" v-model="chunkStatusFilter" aria-label="分块状态">
+              <option value="">全部分块状态</option>
+              <option v-for="s in chunkStatusOptions" :key="s" :value="s">{{ chunkStatusText(s) }}（{{ chunkCountBy((c) => c.status === s) }}）</option>
+            </select>
+            <select class="kbv2-select" v-model="chunkTagFilter" aria-label="分块标签">
+              <option value="">全部分块标签</option>
+              <option v-for="t in chunkTagOptions" :key="t" :value="t">{{ t }}（{{ chunkCountBy((c) => (c.tags || []).includes(t)) }}）</option>
+            </select>
+            <button class="kbv2-btn sm" @click="resetChunkFilters">重置</button>
             <span class="kbv2-grow"></span><span class="kbv2-faint">点击行展开原文 · 点「详情」编辑问答</span>
           </div>
           <div class="kbv2-sumline">
@@ -215,7 +248,77 @@
           <div class="kbv2-notice"><b>分块是知识库里最小的可管理单元</b>：每个块有独立索引名、类型、问答、标签与状态。「使用」是送入模型生成答案的次数，「命中」是被检索召回的次数。编辑问答后需重新向量化才会影响检索。</div>
         </template>
 
-        <!-- ---------- Tab 3：元数据与标签 ---------- -->
+        <!-- ---------- Tab 3：AI 语义检索（RAG） ---------- -->
+        <template v-else-if="tab === 'search'">
+          <div class="kbv2-sumline">
+            <span class="kbv2-chip pink">自然语言检索</span>
+            <span class="kbv2-chip gray">{{ searchBackend || 'RAG' }}</span>
+            <span class="kbv2-chip gray">命中 {{ searchHits.length }} 条</span>
+            <span class="kbv2-grow"></span>
+            <span class="kbv2-faint">TopK {{ searchTopK }} · 检索方式 {{ searchMode === 'semantic' ? '语义向量' : '全文倒排' }}</span>
+          </div>
+          <div class="kbv2-row top">
+            <div class="kbv2-col">
+              <div class="kbv2-sec-h flat">提问</div>
+              <div class="kbv2-row">
+                <input class="kbv2-input grow" v-model="searchQ" placeholder="用自然语言提问，例如：请假流程是怎样的？"
+                       @keydown.enter="runSearch">
+                <select class="kbv2-select" v-model="searchMode">
+                  <option value="full">全文检索</option>
+                  <option value="semantic">语义检索</option>
+                  <option value="rag">统一 RAG</option>
+                </select>
+                <select class="kbv2-select" v-model.number="searchTopK">
+                  <option :value="5">Top 5</option><option :value="10">Top 10</option><option :value="20">Top 20</option>
+                </select>
+                <button class="kbv2-btn primary" :disabled="searchBusy || !kbId || !searchQ.trim()" @click="runSearch">
+                  {{ searchBusy ? '检索中…' : '🔍 检索' }}
+                </button>
+              </div>
+              <div v-if="!searchHits.length && !searchBusy" class="kbv2-empty">
+                输入问题后检索当前知识库的分块内容，命中结果会显示来源文档、分块位置与相关度。
+              </div>
+              <div v-for="(h, i) in searchHits" :key="i" class="kbv2-hit-card">
+                <div class="kbv2-row">
+                  <span class="kbv2-chip pink">#{{ i + 1 }}</span>
+                  <b>{{ h.title }}</b>
+                  <span class="kbv2-chip line">{{ h.meta }}</span>
+                  <span class="kbv2-grow"></span>
+                  <span class="kbv2-faint tiny">score {{ fmtScore(h.score) }}</span>
+                </div>
+                <pre class="kbv2-hit-body">{{ h.content }}</pre>
+                <div class="kbv2-row" v-if="h.docId">
+                  <button class="kbv2-btn sm ghost" @click="gotoHitDoc(h)">定位到来源文档 →</button>
+                </div>
+              </div>
+              <div v-if="searchBusy" class="kbv2-empty">检索中…</div>
+              <div class="kbv2-notice"><b>检索走统一 RAG 服务</b>：<span class="mono">POST /api/rag/query</span>
+                （source_type=kb）或知识库自身的 <span class="mono">/search</span> / <span class="mono">/semantic_search</span>。
+                召回的是分块内容而非文档名，命中卡片可直接跳回来源文档查看原文与分块明细。</div>
+            </div>
+            <div class="kbv2-col">
+              <div class="kbv2-sec-h flat">检索范围</div>
+              <div class="kbv2-kv wide">
+                <div>当前知识库</div><div>{{ (kb && kb.name) || '—' }}</div>
+                <div>文档总数</div><div>{{ allDocs.length }} 篇</div>
+                <div>分块总数</div><div>{{ totalChunks }} 个</div>
+                <div>已索引</div><div>{{ statusStats.ready }} 篇</div>
+                <div>检索后端</div><div>{{ searchBackend || '—' }}</div>
+              </div>
+              <div class="kbv2-sec-h flat">命中分布</div>
+              <div v-if="!searchHits.length" class="kbv2-empty small">暂无命中数据</div>
+              <div v-for="(h, i) in searchHits" :key="'d' + i" class="kbv2-hrow">
+                <span class="nm" :title="h.title">{{ h.title }}</span>
+                <span class="tr"><i :style="{ width: barWidth(h.score, searchMaxScore) }"></i></span>
+                <span class="vl">{{ fmtScore(h.score) }}</span>
+              </div>
+              <div class="kbv2-notice inset">KB 管理台看的是「库」，RAG 控制台看的是「管道」。这里把召回入口直接放在知识库旁边，
+                便于在同一个上下文里验证「切好的分块能不能被问出来」。</div>
+            </div>
+          </div>
+        </template>
+
+        <!-- ---------- Tab 4：元数据与标签 ---------- -->
         <template v-else-if="tab === 'meta'">
           <div class="kbv2-sumline">
             <span class="kbv2-chip pink">元数据字段 {{ metaFields.length }}</span>
@@ -249,7 +352,7 @@
           </tbody></table>
         </template>
 
-        <!-- ---------- Tab 4：版本与权限 ---------- -->
+        <!-- ---------- Tab 5：版本与权限 ---------- -->
         <template v-else-if="tab === 'version'">
           <div class="kbv2-row top">
             <div class="kbv2-col">
@@ -277,7 +380,7 @@
           </div>
         </template>
 
-        <!-- ---------- Tab 5：命中分析 ---------- -->
+        <!-- ---------- Tab 6：命中分析 ---------- -->
         <template v-else-if="tab === 'hits'">
           <div class="kbv2-sumline">
             <span class="kbv2-chip pink">近 30 天命中 {{ hitData.total || 0 }} 次</span>
@@ -602,7 +705,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import * as api from '../api'
 
 /* ---------------- 基础状态 ---------------- */
-const tabs = [['docs', '文档管理'], ['chunks', '分块明细'], ['meta', '元数据与标签'], ['version', '版本与权限'], ['hits', '命中分析']]
+const tabs = [['docs', '文档管理'], ['chunks', '分块明细'], ['search', 'AI 语义检索'], ['meta', '元数据与标签'], ['version', '版本与权限'], ['hits', '命中分析']]
 const docFilters = [['all', '全部'], ['ready', '已索引'], ['parsing', '解析中'], ['error', '异常'], ['off', '已停用']]
 const chunkFilters = [['all', '全部'], ['qa', '问答块'], ['text', '文本/表格'], ['indexed', '已索引'], ['hit', '有命中']]
 const pipeSteps = [['接收文件', '上传 / 增量同步'], ['解析与清洗', 'OCR / 版面 / 去重'], ['分段与向量化', 'chunk + embedding'], ['写入索引', '向量库 + 倒排']]
@@ -633,6 +736,12 @@ const contentLoading = ref(false)
 const docQ = ref('')
 const docFilter = ref('all')
 const docFolder = ref('all')
+/* 文档下拉过滤：状态 / 来源 / 目录 / 密级 / 标签 */
+const docStatusFilter = ref('')
+const docSourceFilter = ref('')
+const docFolderFilter = ref('')
+const docSensFilter = ref('')
+const docTagFilter = ref('')
 const docPage = ref(1)
 const docSize = ref(8)
 const checked = ref([])
@@ -641,6 +750,9 @@ const selectedDocId = ref(0)
 const chunks = ref([])
 const chunkQ = ref('')
 const chunkFilter = ref('all')
+const chunkTypeFilter = ref('')
+const chunkStatusFilter = ref('')
+const chunkTagFilter = ref('')
 const chunkLoading = ref(false)
 const loadedChunkDocId = ref(0)
 const expanded = ref([])
@@ -662,6 +774,14 @@ const versionForm = ref({ version: '', remark: '' })
 const docMenu = ref(null)
 const metaKey = ref('sens')
 const metaVal = ref('内部')
+
+/* AI 语义检索（RAG） */
+const searchQ = ref('')
+const searchMode = ref('rag')
+const searchTopK = ref(10)
+const searchHits = ref([])
+const searchBackend = ref('')
+const searchBusy = ref(false)
 
 /* 黄金答案库 */
 const answerModal = ref(false)
@@ -730,6 +850,57 @@ function typeStyle(t) { const v = CHUNK_TYPES[t] || CHUNK_TYPES.general; return 
 function sensClass(s) { return s === '受限' ? 'red' : s === '内部' ? 'orange' : 'green' }
 function barWidth(v, max) { return Math.min(100, Math.round((v || 0) / Math.max(1, max || 1) * 100)) + '%' }
 
+/* ---------------- 文档下拉过滤：字段取值与选项 ---------------- */
+const SOURCE_LABEL = { upload: '上传文档', answer: '黄金问答', sync: '数据源同步', file: '本地文件', api: 'API 推送' }
+const PARSE_LABEL = { md: 'Markdown', txt: '纯文本', json: 'JSON', html: 'HTML', pdf: 'PDF', docx: 'Word', xlsx: 'Excel', csv: 'CSV' }
+function docSource(d) {
+  const m = meta(d)
+  const src = m.source || d.source || 'upload'
+  return SOURCE_LABEL[src] || src
+}
+function docDir(d) {
+  const m = meta(d)
+  return m.folder || '未分类'
+}
+function docSens(d) {
+  const m = meta(d)
+  return m.sens || '公开'
+}
+function docTags(d) {
+  const m = meta(d)
+  const t = m.tags
+  if (Array.isArray(t)) return t
+  if (typeof t === 'string') return t.split(/[,，;；\s]+/).filter(Boolean)
+  return []
+}
+function docParseType(d) {
+  const m = meta(d)
+  const p = m.parse_type || (m.source === 'answer' ? 'answer' : '')
+  return p ? (PARSE_LABEL[p] || p) : ''
+}
+const docSourceOptions = computed(() => [...new Set(allDocs.value.map(docSource))].filter(Boolean))
+const docFolderOptions = computed(() => [...new Set(allDocs.value.map(docDir))].filter(Boolean))
+const docSensOptions = computed(() => [...new Set(allDocs.value.map(docSens))].filter(Boolean))
+const docTagOptions = computed(() => [...new Set(allDocs.value.flatMap(docTags))].filter(Boolean))
+function statusCount(s) { return allDocs.value.filter(d => d.status === s).length }
+function docCountBy(fn) { return allDocs.value.filter(fn).length }
+function resetDocFilters() {
+  docStatusFilter.value = ''; docSourceFilter.value = ''; docFolderFilter.value = ''
+  docSensFilter.value = ''; docTagFilter.value = ''
+  docQ.value = ''; docPage.value = 1
+}
+
+/* ---------------- 分块下拉过滤：类型 / 状态 / 标签 ---------------- */
+function chunkTypeName(c) { return typeText(c.type) }
+const chunkTypeOptions = computed(() => [...new Set(chunks.value.map(chunkTypeName))].filter(Boolean))
+const chunkStatusOptions = computed(() => [...new Set(chunks.value.map(c => c.status).filter(Boolean))])
+const chunkTagOptions = computed(() => [...new Set(chunks.value.flatMap(c => c.tags || []))].filter(Boolean))
+function chunkCountBy(fn) { return chunks.value.filter(fn).length }
+function resetChunkFilters() {
+  chunkTypeFilter.value = ''; chunkStatusFilter.value = ''; chunkTagFilter.value = ''
+  chunkQ.value = ''; chunkFilter.value = 'all'
+}
+
 /* ---------------- 计算属性 ---------------- */
 const currentSpace = computed(() => spaces.value.find(s => s.id === spaceId.value) || null)
 const currentSpaceColor = computed(() => {
@@ -746,6 +917,11 @@ function folderCount(f) { return allDocs.value.filter(d => meta(d).folder === f)
 const filteredDocs = computed(() => {
   let list = allDocs.value
   if (docFolder.value !== 'all') list = list.filter(d => (meta(d).folder || '未分类') === docFolder.value)
+  if (docStatusFilter.value) list = list.filter(d => d.status === docStatusFilter.value)
+  if (docSourceFilter.value) list = list.filter(d => docSource(d) === docSourceFilter.value)
+  if (docFolderFilter.value) list = list.filter(d => docDir(d) === docFolderFilter.value)
+  if (docSensFilter.value) list = list.filter(d => docSens(d) === docSensFilter.value)
+  if (docTagFilter.value) list = list.filter(d => docTags(d).includes(docTagFilter.value))
   const q = docQ.value.trim().toLowerCase()
   if (q) list = list.filter(d => (d.name + ' ' + JSON.stringify(meta(d))).toLowerCase().includes(q))
   const f = docFilter.value
@@ -773,6 +949,9 @@ const filteredChunks = computed(() => {
   else if (f === 'text') list = list.filter(c => ['general', 'table'].includes(c.type))
   else if (f === 'indexed') list = list.filter(c => c.status === 'indexed')
   else if (f === 'hit') list = list.filter(c => c.hitCount > 0)
+  if (chunkTypeFilter.value) list = list.filter(c => chunkTypeName(c) === chunkTypeFilter.value)
+  if (chunkStatusFilter.value) list = list.filter(c => c.status === chunkStatusFilter.value)
+  if (chunkTagFilter.value) list = list.filter(c => (c.tags || []).includes(chunkTagFilter.value))
   const q = chunkQ.value.trim().toLowerCase()
   if (q) list = list.filter(c => (c.key + c.name + (c.qa.q || '') + (c.qa.a || '') + (c.tags || []).join(' ') + (c.content || '')).toLowerCase().includes(q))
   return list
@@ -803,6 +982,7 @@ const trendPoints = computed(() => {
 const isGoldenKb = computed(() => !!kb.value && kb.value.kb_type === 'golden_answer')
 const isFileKb = computed(() => !!kb.value && kb.value.kb_type === 'file')
 const answerPageCount = computed(() => Math.max(1, Math.ceil(answerTotal.value / answerSize.value)))
+const searchMaxScore = computed(() => Math.max(1, ...searchHits.value.map(h => Number(h.score) || 0)))
 
 /* ---------------- 数据加载 ---------------- */
 async function loadSpaces() {
@@ -877,6 +1057,51 @@ function switchTab(t) {
   tab.value = t
   checked.value = []
   if (t === 'chunks') loadChunks()
+}
+/* ---------------- AI 语义检索（RAG） ---------------- */
+function fmtScore(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return '—'
+  return n.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
+}
+async function runSearch() {
+  const q = searchQ.value.trim()
+  if (!q) { toast('请输入检索问题'); return }
+  if (!kbId.value) { toast('请先选择知识库'); return }
+  searchBusy.value = true
+  try {
+    let hits = [], backend = ''
+    if (searchMode.value === 'rag') {
+      const r = await api.ragQuery({ source_type: 'kb', source_id: kbId.value, q, top_k: searchTopK.value })
+      const d = r || {}
+      backend = d.backend || 'rag'
+      hits = (d.hits || []).map(h => ({
+        title: h.title, content: h.content, score: h.score, meta: h.meta,
+        docId: allDocs.value.find(x => x.name === h.title)?.id || 0
+      }))
+    } else {
+      const r = await api.kbSearchFull(kbId.value, q, searchTopK.value, searchMode.value === 'semantic')
+      backend = r.backend
+      hits = (r.list || []).map(h => ({
+        title: h.doc || h.title || '片段', content: h.content || '', score: h.score || 0,
+        meta: 'chunk #' + (h.idx !== undefined ? h.idx : '?'), docId: h.docId || 0
+      }))
+    }
+    searchHits.value = hits
+    searchBackend.value = backend
+    toast(hits.length ? '检索完成：命中 ' + hits.length + ' 条' : '检索完成，无命中')
+  } catch (e) {
+    toast('检索失败：' + (e.message || e))
+    searchHits.value = []
+  } finally { searchBusy.value = false }
+}
+function gotoHitDoc(h) {
+  if (!h.docId) { toast('该命中没有关联文档'); return }
+  const d = allDocs.value.find(x => x.id === h.docId)
+  if (!d) { toast('来源文档不存在'); return }
+  selectedDocId.value = d.id
+  tab.value = 'docs'
+  toast('已定位到文档：' + d.name)
 }
 function selectDoc(d) {
   selectedDocId.value = d.id
@@ -1380,6 +1605,14 @@ onMounted(async () => {
 .kbv2-hrow .tr i { display: block; height: 100%; border-radius: 5px; background: var(--accent); }
 .kbv2-hrow .vl { width: 42px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 .kbv2-trend { width: 100%; height: 96px; background: #fff; border: 1px solid var(--line); border-radius: 7px; }
+
+/* AI 语义检索命中卡片 */
+.kbv2-hit-card { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 7px;
+  background: #fff; padding: 9px 11px; margin-bottom: 8px; }
+.kbv2-hit-card:hover { background: #fffdfd; }
+.kbv2-hit-body { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word;
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; line-height: 1.65; color: var(--muted);
+  max-height: 180px; overflow: auto; }
 
 /* 右栏 */
 .kbv2-pipe-step { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 11px; }

@@ -45,6 +45,16 @@ class GraphServiceImpl(GraphService):
                 for row in j["results"][0]["data"]]
 
     @staticmethod
+    def _page_args(page, size, default_size=400, max_size=2000):
+        """统一分页参数，防止前端一次请求过大拖垮服务/页面。"""
+        try:
+            page = max(1, int(page or 1))
+            size = max(1, min(max_size, int(size or default_size)))
+        except (TypeError, ValueError):
+            page, size = 1, default_size
+        return page, size, (page - 1) * size
+
+    @staticmethod
     def _parse_schema(value):
         """实体类型 props_schema -> [{name,type,...}]，兼容非法/空 JSON"""
         try:
@@ -200,7 +210,6 @@ class GraphServiceImpl(GraphService):
     def entity_model(self, gid):
         g = self._get_graph(gid)
         rows = storage.rows("SELECT * FROM tb_graph_entity WHERE graph_id=? ORDER BY id", (gid,))
-        nodes, edges = self._graph_data(g, gid)
         counts = self._entity_counts(g, gid)
         known = {str(e["id"]) for e in rows}
         entities = []
@@ -212,17 +221,32 @@ class GraphServiceImpl(GraphService):
             d["nodeCount"] = counts.get(str(eid), 0)
             d["childCount"] = sum(1 for x in rows if int(x.get("parent_id") or 0) == eid)
             entities.append(d)
-        rtypes = {}
-        for ed in edges:
-            k = str(ed.get("rel_type") or "未知")
-            rtypes[k] = rtypes.get(k, 0) + 1
-        orphan = sum(1 for n in nodes if str(n.get("entity_id") or 0) not in known)
+
+        if g["db_type"] == "neo4j":
+            nodes, edges = self._graph_data(g, gid)
+            rtypes = {}
+            for ed in edges:
+                k = str(ed.get("rel_type") or "未知")
+                rtypes[k] = rtypes.get(k, 0) + 1
+            node_count, edge_count = len(nodes), len(edges)
+            orphan = sum(1 for n in nodes if str(n.get("entity_id") or 0) not in known)
+        else:
+            # 聚合统计，不再把全量节点/边拉到内存后再 count
+            node_count = storage.one("SELECT COUNT(*) c FROM tb_graph_node WHERE graph_id=?", (gid,))["c"]
+            edge_count = storage.one("SELECT COUNT(*) c FROM tb_graph_edge WHERE graph_id=?", (gid,))["c"]
+            rtypes = {str(r["rel_type"] or "未知"): r["c"] for r in storage.rows(
+                "SELECT rel_type, COUNT(*) c FROM tb_graph_edge WHERE graph_id=? GROUP BY rel_type", (gid,))}
+            orphan = storage.one(
+                "SELECT COUNT(*) c FROM tb_graph_node n WHERE n.graph_id=? AND "
+                "(n.entity_id=0 OR n.entity_id NOT IN "
+                "(SELECT id FROM tb_graph_entity WHERE graph_id=?))", (gid, gid))["c"]
+
         return {
             "entities": entities,
             "edges_by_type": [{"rel_type": k, "count": v}
                               for k, v in sorted(rtypes.items(), key=lambda x: -x[1])],
             "orphan_nodes": orphan,
-            "nodeCount": len(nodes), "edgeCount": len(edges),
+            "nodeCount": node_count, "edgeCount": edge_count,
             "backend": g["db_type"],
         }
 
@@ -335,14 +359,50 @@ class GraphServiceImpl(GraphService):
             "backend": g["db_type"],
         }
 
-    # ===== 节点 & 属性 =====
-    def node_list(self, gid):
+    # ===== 节点 & 属性（窗口查询，避免首屏全量） =====
+    def node_list(self, gid, page=1, size=400, q="", type=""):
         g = self._get_graph(gid)
         backend = g["db_type"]
-        nodes = self._neo_nodes(g, gid) if backend == "neo4j" else \
-            storage.rows("SELECT * FROM tb_graph_node WHERE graph_id=? ORDER BY id", (gid,))
-        entities = storage.rows("SELECT * FROM tb_graph_entity WHERE graph_id=?", (gid,))
-        return {"nodes": nodes, "entities": entities, "backend": backend}
+        page, size, offset = self._page_args(page, size, 400, 2000)
+        kw = str(q or "").strip().lower()
+        tv = str(type or "").strip()
+        entities = storage.rows("SELECT id, name FROM tb_graph_entity WHERE graph_id=?", (gid,))
+
+        if backend == "neo4j":
+            nodes = self._neo_nodes(g, gid)
+            if tv:
+                if tv.isdigit():
+                    nodes = [n for n in nodes if str(n.get("entity_id") or 0) == tv]
+                else:
+                    eids = {str(e["id"]) for e in entities if e["name"] == tv}
+                    nodes = [n for n in nodes if str(n.get("entity_id") or 0) in eids]
+            if kw:
+                nodes = [n for n in nodes
+                         if kw in (str(n.get("name") or "") + " " + str(n.get("props") or "")).lower()]
+            total = len(nodes)
+            return {"nodes": nodes[offset:offset + size], "entities": entities,
+                    "total": total, "page": page, "size": size,
+                    "hasMore": offset + size < total, "backend": backend}
+
+        where, args = ["graph_id=?"], [gid]
+        if tv:
+            if tv.isdigit():
+                where.append("entity_id=?")
+                args.append(int(tv))
+            else:
+                where.append("entity_id IN (SELECT id FROM tb_graph_entity WHERE graph_id=? AND name=?)")
+                args += [gid, tv]
+        if kw:
+            where.append("(name ILIKE ? OR props ILIKE ?)")
+            args += [f"%{kw}%", f"%{kw}%"]
+        wsql = " AND ".join(where)
+        total = storage.one(f"SELECT COUNT(*) c FROM tb_graph_node WHERE {wsql}", tuple(args))["c"]
+        nodes = storage.rows(
+            f"SELECT * FROM tb_graph_node WHERE {wsql} ORDER BY id LIMIT ? OFFSET ?",
+            tuple(args + [size, offset]))
+        return {"nodes": nodes, "entities": entities, "total": total,
+                "page": page, "size": size, "hasMore": offset + size < total,
+                "backend": backend}
 
     def node_create(self, gid, b):
         g = self._require_editable(gid)
@@ -384,19 +444,49 @@ class GraphServiceImpl(GraphService):
         self._node_by_key(g, gid, nid)
         storage.save_version(gid, "delete_node", "删除节点")
 
-    # ===== 关系边 =====
-    def edge_list(self, gid):
+    # ===== 关系边（窗口查询，支持关系类型/名称过滤） =====
+    def edge_list(self, gid, page=1, size=800, rel="", q=""):
         g = self._get_graph(gid)
-        if g["db_type"] == "neo4j":
+        backend = g["db_type"]
+        page, size, offset = self._page_args(page, size, 800, 4000)
+        rv = str(rel or "").strip()
+        kw = str(q or "").strip().lower()
+
+        if backend == "neo4j":
             es = self._neo_edges(g, gid)
             nm = {n["id"]: n["name"] for n in self._neo_nodes(g, gid)}
-        else:
-            es = storage.rows("SELECT * FROM tb_graph_edge WHERE graph_id=? ORDER BY id", (gid,))
-            nm = {n["id"]: n["name"] for n in storage.rows("SELECT id, name FROM tb_graph_node WHERE graph_id=?", (gid,))}
-        for e in es:
-            e["sourceName"] = nm.get(e["source_id"], "?")
-            e["targetName"] = nm.get(e["target_id"], "?")
-        return es
+            if rv:
+                es = [e for e in es if str(e.get("rel_type") or "") == rv]
+            if kw:
+                es = [e for e in es if kw in (
+                    str(nm.get(e["source_id"], "")) + " " +
+                    str(nm.get(e["target_id"], "")) + " " +
+                    str(e.get("rel_type") or "")).lower()]
+            total = len(es)
+            page_rows = es[offset:offset + size]
+            for e in page_rows:
+                e["sourceName"] = nm.get(e["source_id"], "?")
+                e["targetName"] = nm.get(e["target_id"], "?")
+            return {"edges": page_rows, "total": total, "page": page, "size": size,
+                    "hasMore": offset + size < total, "backend": backend}
+
+        where, args = ["e.graph_id=?"], [gid]
+        if rv:
+            where.append("e.rel_type=?")
+            args.append(rv)
+        if kw:
+            where.append("(s.name ILIKE ? OR t.name ILIKE ? OR e.rel_type ILIKE ?)")
+            args += [f"%{kw}%", f"%{kw}%", f"%{kw}%"]
+        wsql = " AND ".join(where)
+        joins = ("FROM tb_graph_edge e "
+                 "JOIN tb_graph_node s ON s.id=e.source_id "
+                 "JOIN tb_graph_node t ON t.id=e.target_id ")
+        total = storage.one(f"SELECT COUNT(*) c {joins} WHERE {wsql}", tuple(args))["c"]
+        es = storage.rows(
+            "SELECT e.*, s.name sourceName, t.name targetName " + joins +
+            f"WHERE {wsql} ORDER BY e.id LIMIT ? OFFSET ?", tuple(args + [size, offset]))
+        return {"edges": es, "total": total, "page": page, "size": size,
+                "hasMore": offset + size < total, "backend": backend}
 
     def edge_create(self, gid, b):
         g = self._require_editable(gid)
@@ -605,34 +695,59 @@ class GraphServiceImpl(GraphService):
     # ===== 图谱统计增强 =====
     def graph_stats(self, gid):
         g = self._get_graph(gid)
-        nodes, edges = self._graph_data(g, gid)
+        backend = g["db_type"]
         ents = storage.rows("SELECT id, name FROM tb_graph_entity WHERE graph_id=?", (gid,))
         ename = {str(e["id"]): e["name"] for e in ents}
-        deg = {}
-        for e in edges:
-            s, t = str(e["source_id"]), str(e["target_id"])
-            deg[s] = deg.get(s, 0) + 1
-            deg[t] = deg.get(t, 0) + 1
-        etypes, rtypes = {}, {}
-        for n in nodes:
-            k = ename.get(str(n.get("entity_id", 0))) or "未分类"
-            etypes[k] = etypes.get(k, 0) + 1
-        for e in edges:
-            k = str(e.get("rel_type") or "未知")
-            rtypes[k] = rtypes.get(k, 0) + 1
-        top = sorted(
-            [{"id": str(n["id"]), "name": n.get("name", ""),
-              "degree": deg.get(str(n["id"]), 0)} for n in nodes],
-            key=lambda x: x["degree"], reverse=True)[:10]
+
+        if backend == "neo4j":
+            nodes, edges = self._graph_data(g, gid)
+            deg = {}
+            for e in edges:
+                s, t = str(e["source_id"]), str(e["target_id"])
+                deg[s] = deg.get(s, 0) + 1
+                deg[t] = deg.get(t, 0) + 1
+            etypes, rtypes = {}, {}
+            for n in nodes:
+                k = ename.get(str(n.get("entity_id", 0))) or "未分类"
+                etypes[k] = etypes.get(k, 0) + 1
+            for e in edges:
+                k = str(e.get("rel_type") or "未知")
+                rtypes[k] = rtypes.get(k, 0) + 1
+            top = sorted(
+                [{"id": str(n["id"]), "name": n.get("name", ""),
+                  "degree": deg.get(str(n["id"]), 0)} for n in nodes],
+                key=lambda x: x["degree"], reverse=True)[:10]
+            node_count, edge_count = len(nodes), len(edges)
+            avg_degree = round(sum(deg.values()) / len(nodes), 2) if nodes else 0
+        else:
+            node_count = storage.one("SELECT COUNT(*) c FROM tb_graph_node WHERE graph_id=?", (gid,))["c"]
+            edge_count = storage.one("SELECT COUNT(*) c FROM tb_graph_edge WHERE graph_id=?", (gid,))["c"]
+            etypes = {}
+            for r in storage.rows(
+                    "SELECT entity_id, COUNT(*) c FROM tb_graph_node WHERE graph_id=? GROUP BY entity_id", (gid,)):
+                k = ename.get(str(r["entity_id"] or 0)) or "未分类"
+                etypes[k] = etypes.get(k, 0) + r["c"]
+            rtypes = {str(r["rel_type"] or "未知"): r["c"] for r in storage.rows(
+                "SELECT rel_type, COUNT(*) c FROM tb_graph_edge WHERE graph_id=? GROUP BY rel_type", (gid,))}
+            top = [{"id": str(r["id"]), "name": r["name"] or "", "degree": r["degree"]}
+                   for r in storage.rows(
+                "SELECT n.id, n.name, COALESCE(d.degree,0) degree FROM tb_graph_node n "
+                "LEFT JOIN (SELECT id, SUM(c) degree FROM ("
+                "SELECT source_id id, COUNT(*) c FROM tb_graph_edge WHERE graph_id=? GROUP BY source_id "
+                "UNION ALL SELECT target_id id, COUNT(*) c FROM tb_graph_edge WHERE graph_id=? GROUP BY target_id"
+                ") x GROUP BY id) d ON d.id=n.id "
+                "WHERE n.graph_id=? ORDER BY degree DESC LIMIT 10", (gid, gid, gid))]
+            avg_degree = round(2.0 * edge_count / node_count, 2) if node_count else 0
+
         return {
-            "nodeCount": len(nodes), "edgeCount": len(edges),
+            "nodeCount": node_count, "edgeCount": edge_count,
             "entityTypes": [{"name": k, "count": v}
                             for k, v in sorted(etypes.items(), key=lambda x: -x[1])],
             "relationTypes": [{"name": k, "count": v}
                               for k, v in sorted(rtypes.items(), key=lambda x: -x[1])],
             "topDegree": top,
-            "avgDegree": round(sum(deg.values()) / len(nodes), 2) if nodes else 0,
-            "backend": g["db_type"],
+            "avgDegree": avg_degree,
+            "backend": backend,
         }
 
     # ===== Cypher 查询（Neo4j 直连 / PG 轻量 MATCH 解析） =====

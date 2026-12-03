@@ -47,7 +47,11 @@
       <span class="ov2-ctx-item">命名空间 <b class="ov2-mono">{{ cur?.namespace || '—' }}</b></span>
       <span class="ov2-ctx-item">格式 <b>OWL 2 DL / TTL</b></span>
       <span class="ov2-sp"></span>
-      <span class="ov2-hint">TBox 定义模式 · 不存实例数据 · 过滤器只改可见集合</span>
+      <input class="ov2-input ov2-input-sm" v-model="ontoQuery" placeholder="服务端过滤类/关系" @keydown.enter="reloadOntoWindow" />
+      <button class="ov2-btn ov2-btn-sm" :disabled="!oid || loading" @click="reloadOntoWindow">筛选</button>
+      <span class="ov2-hint">已载入 {{ full.classes.length }}/{{ ontoTotals.classes }} 类 · {{ full.rels.length }}/{{ ontoTotals.rels }} 关系</span>
+      <button v-if="ontoHasMore" class="ov2-btn ov2-btn-sm" :disabled="loading" @click="loadMoreOnto">加载更多</button>
+      <span class="ov2-hint">TBox 定义模式 · 过滤器只改可见集合</span>
     </div>
 
     <!-- ==================== 三栏主体 ==================== -->
@@ -615,6 +619,12 @@
                     placeholder="例如：客户与评估之间是什么关系？哪些类表示服务分层？"></textarea>
                 </div>
                 <div class="ov2-row ov2-mt">
+                  <select class="ov2-select ov2-select-sm" v-model="aiSearchMode" title="检索方式">
+                    <option value="fulltext">全文检索</option>
+                    <option value="semantic">语义检索</option>
+                    <option value="rag">RAG 检索</option>
+                    <option value="keyword">关键词检索</option>
+                  </select>
                   <select class="ov2-select ov2-select-sm" v-model.number="aiSearchTopK">
                     <option :value="5">Top 5</option><option :value="10">Top 10</option><option :value="20">Top 20</option>
                   </select>
@@ -683,6 +693,10 @@
               <select class="ov2-select ov2-select-sm" v-model="dataRelFilter"><option value="">全部</option>
                 <option v-for="t in dataStats.edge_types || []" :key="t.type" :value="t.type">{{ t.type }} ({{ t.count }})</option>
               </select>
+              <input class="ov2-input ov2-input-sm" v-model="dataQuery" placeholder="服务端过滤图数据" @keydown.enter="loadAllData" />
+              <button class="ov2-btn ov2-btn-sm" :disabled="dataBusy" @click="loadAllData">筛选</button>
+              <span class="ov2-hint">已载入 {{ (dataGraph.nodes || []).length }}/{{ dataGraph.totals?.nodes || 0 }} 节点</span>
+              <button v-if="dataHasMore" class="ov2-btn ov2-btn-sm" :disabled="dataBusy" @click="loadMoreData">加载更多</button>
               <span class="ov2-sp"></span>
               <span class="ov2-hint">点击节点高亮一跳邻居</span>
             </div>
@@ -701,7 +715,7 @@
                    @click="selectDataNode(n)">
                   <circle :cx="dataPos[n.key]?.x" :cy="dataPos[n.key]?.y"
                           :r="dataSel?.key === n.key ? 21 : 16" :fill="dataNodeColor(n.type)"/>
-                  <text :x="dataPos[n.key]?.x" :y="dataPos[n.key]?.y + 3">{{ n.label.length > 5 ? n.label.slice(0, 5) + '…' : n.label }}</text>
+                  <text v-if="dataPos[n.key]" :x="dataPos[n.key].x" :y="dataPos[n.key].y + 3">{{ n.label.length > 5 ? n.label.slice(0, 5) + '…' : n.label }}</text>
                 </g>
               </svg>
               <div v-if="!filteredDataNodes.length" class="ov2-data-empty">当前数据源无节点数据（可切换到物理数据或检查数据源配置）</div>
@@ -1034,6 +1048,8 @@ const pipeline = ['建模变更', '提交版本', '测试环境验证', '回归�
 /* ===== 状态 ===== */
 const spaces = ref([]), ontos = ref([]), oid = ref(0), cur = ref(null), ctxSpace = ref(0)
 const full = ref({ ontology: {}, classes: [], rels: [], mappings: [] })
+const ontoQuery = ref(''), ontoLimit = ref(500)
+const ontoTotals = ref({ classes: 0, rels: 0, mappings: 0 })
 const module = ref('classes'), step = ref(4), reasoner = ref('HermiT'), env = ref('staging')
 const selected = ref('Customer'), selectedEvent = ref(''), selectedVersion = ref('')
 const propKind = ref('obj'), ruleView = ref('swrl'), axiomFilter = ref('all'), layout = ref('force')
@@ -1058,15 +1074,26 @@ const aiPanelStep = ref(0), aiStageResults = reactive({})
 const workView = ref('stage')
 const datasources = ref([]), dsId = ref(0), dataBusy = ref(false)
 const dataMode = ref('physical'), dataGraph = ref({ nodes: [], edges: [] }), dataStats = ref({})
+const dataQuery = ref(''), dataLimit = ref(500)
 const dataTypeFilter = ref(''), dataRelFilter = ref(''), dataSel = ref(null), dataSelEdge = ref(null)
 const dataHighlight = ref(new Set()), nbDepth = ref(1), nbResult = ref(null), dataPage = ref(1)
 /* 组成要素过滤（下拉 + 关键词）：只改可见集合，不改本体定义 */
 const filterState = reactive({ kind: '', group: '', status: '', q: '' })
-/* AI / RAG 自然语言检索 */
+/* 统一检索：全文 / 语义 / RAG / 关键词 */
 const aiSearchQ = ref(''), aiSearchHits = ref(null), aiSearchBusy = ref(false), aiSearchTopK = ref(10)
+const aiSearchMode = ref('rag')
 const DATA_COLORS = ['#ea580c', '#2b65cc', '#16a34a', '#7c3aed', '#0891b2', '#c2410c', '#65a30d', '#be185d']
 const PAGE_SIZE = 8
 let toastTimer = null
+let ontoFilterTimer = null, dataFilterTimer = null
+watch(ontoQuery, () => {
+  clearTimeout(ontoFilterTimer)
+  ontoFilterTimer = setTimeout(() => { if (oid.value) reloadOntoWindow() }, 450)
+})
+watch(dataQuery, () => {
+  clearTimeout(dataFilterTimer)
+  dataFilterTimer = setTimeout(() => { if (workView.value === 'data' && dsId.value) loadAllData() }, 450)
+})
 
 function toast(msg) { toastMsg.value = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastMsg.value = '' }, 2800) }
 function pushLog(msg, cls = 'INFO') {
@@ -1080,6 +1107,12 @@ function logClass(line) {
   return ''
 }
 const currentModuleName = computed(() => modules.find(m => m.key === module.value)?.name || '')
+const ontoHasMore = computed(() =>
+  ontoTotals.value.classes > full.value.classes.length || ontoTotals.value.rels > full.value.rels.length)
+const dataHasMore = computed(() => {
+  const t = dataGraph.value.totals || {}
+  return !!(t.nodes > (dataGraph.value.nodes || []).length || t.edges > (dataGraph.value.edges || []).length)
+})
 const currentDef = computed(() => defs.value.find(d => d.def_key === module.value) || null)
 const defPoints = computed(() => (currentDef.value?.points || '').split('\n').map(s => s.trim()).filter(Boolean))
 const currentStage = computed(() => stages.value[step.value] || process.value[step.value] || { name: '', desc: '' })
@@ -1127,15 +1160,27 @@ async function loadBase() {
   }, '加载本体列表')
 }
 
+async function loadOntoWindow() {
+  const url = '/api/onto/v2/' + oid.value + '/full?limit=' + ontoLimit.value +
+    '&q=' + encodeURIComponent(ontoQuery.value)
+  const r = await api(url)
+  if (r.code !== 0) throw new Error(r.message || r.detail || '加载失败')
+  cur.value = r.data.ontology
+  full.value = r.data
+  ontoTotals.value = r.data.totals || {
+    classes: (r.data.classes || []).length, rels: (r.data.rels || []).length,
+    mappings: (r.data.mappings || []).length,
+  }
+  if (!selected.value || !(r.data.classes || []).some(c => c.name === selected.value)) {
+    selected.value = r.data.classes[0]?.name || ''
+  }
+  return r.data
+}
 async function selectOnto(o) {
   ctxSpace.value = o.space_id || ctxSpace.value
   oid.value = o.id
   await run(async () => {
-    const r = await api('/api/onto/v2/' + o.id + '/full')
-    if (r.code !== 0) throw new Error(r.message || r.detail || '加载失败')
-    cur.value = r.data.ontology
-    full.value = r.data
-    selected.value = r.data.classes[0]?.name || ''
+    const d = await loadOntoWindow()
     reasonResult.value = null; shaclResult.value = null; ruleCheck.value = null; individualResult.value = null
     versionDiff.value = []
     defEditing.value = false; stageEditing.value = false; entityFormOpen.value = false
@@ -1143,9 +1188,25 @@ async function selectOnto(o) {
     Object.keys(loadedModules).forEach(k => delete loadedModules[k])
     await Promise.all([loadDefs(), loadStages()])
     pushLog('载入 ontology/' + (cur.value?.namespace || cur.value?.name || o.name), 'INFO')
-    pushLog('OWL 2 DL · ' + r.data.classes.length + ' classes · ' + r.data.rels.length + ' relations', 'INFO')
+    pushLog('OWL 2 DL · 窗口 ' + d.classes.length + '/' + ontoTotals.value.classes +
+      ' classes · ' + d.rels.length + '/' + ontoTotals.value.rels + ' relations', 'INFO')
     await loadModuleData(module.value)
   }, '加载本体详情')
+}
+async function reloadOntoWindow() {
+  if (!oid.value) return
+  await run(async () => {
+    const d = await loadOntoWindow()
+    pushLog('本体窗口重算：' + d.classes.length + '/' + ontoTotals.value.classes +
+      ' classes · ' + d.rels.length + '/' + ontoTotals.value.rels + ' relations', 'INFO')
+    toast('已按服务端条件重新加载本体窗口')
+  }, '重新加载本体窗口')
+}
+async function loadMoreOnto() {
+  const next = Math.min(5000, ontoLimit.value + 500)
+  if (next === ontoLimit.value) return
+  ontoLimit.value = next
+  await reloadOntoWindow()
 }
 
 async function loadModuleData(k) {
@@ -1168,7 +1229,7 @@ async function loadRules() {
   if (r.code === 0) rules.value = r.data
 }
 async function loadEvents() {
-  const r = await api('/api/onto/v2/' + oid.value + '/events')
+  const r = await api('/api/onto/v2/' + oid.value + '/events?limit=500')
   if (r.code === 0) events.value = r.data
 }
 async function loadIndividuals() {
@@ -1521,14 +1582,23 @@ async function loadDataSources() {
 }
 async function loadDataGraph() {
   await run(async () => {
+    const qs = 'ds=' + dsId.value + '&limit=' + dataLimit.value +
+      '&q=' + encodeURIComponent(dataQuery.value) +
+      '&type=' + encodeURIComponent(dataTypeFilter.value || '')
     const path = dataMode.value === 'view'
-      ? '/api/onto/v2/' + oid.value + '/view-graph?ds=' + dsId.value
-      : '/api/onto/v2/graph-data?ds=' + dsId.value
+      ? '/api/onto/v2/' + oid.value + '/view-graph?' + qs
+      : '/api/onto/v2/graph-data?' + qs
     const r = await api(path)
     if (r.code !== 0) throw new Error(r.message || '加载图数据失败')
     dataGraph.value = r.data || { nodes: [], edges: [] }
     dataSel.value = null; dataSelEdge.value = null; dataHighlight.value = new Set()
   }, '加载图数据')
+}
+async function loadMoreData() {
+  const next = Math.min(5000, dataLimit.value + 500)
+  if (next === dataLimit.value) return
+  dataLimit.value = next
+  await loadDataGraph()
 }
 async function loadDataStats() {
   await run(async () => {
@@ -1576,11 +1646,12 @@ async function runAiSearch() {
   aiSearchBusy.value = true
   try {
     const r = await api('/api/rag/query', { method: 'POST',
-      body: { source_type: 'onto', source_id: oid.value, q, top_k: aiSearchTopK.value } })
-    if (r.code !== 0) throw new Error(r.message || r.detail || 'AI 检索失败')
+      body: { source_type: 'onto', source_id: oid.value, q,
+              top_k: aiSearchTopK.value, mode: aiSearchMode.value } })
+    if (r.code !== 0) throw new Error(r.message || r.detail || '检索失败')
     aiSearchHits.value = (r.data && r.data.hits) || []
-    pushLog('AI 检索「' + q + '」：命中 ' + aiSearchHits.value.length + ' 项', 'INFO')
-    toast(aiSearchHits.value.length ? 'AI 检索完成：命中 ' + aiSearchHits.value.length + ' 项' : 'AI 检索完成，无命中')
+    pushLog('检索「' + q + '」：命中 ' + aiSearchHits.value.length + ' 项', 'INFO')
+    toast(aiSearchHits.value.length ? '检索完成：命中 ' + aiSearchHits.value.length + ' 项' : '检索完成，无命中')
   } catch (e) { toast('AI 检索失败：' + e.message); aiSearchHits.value = null }
   finally { aiSearchBusy.value = false }
 }
@@ -1968,7 +2039,8 @@ function severityChip(s) { return s === 'warn' ? 'ov2-chip-orange' : s === 'ok' 
 function diffChip(d) { return d.startsWith('+') ? 'ov2-chip-green' : d.startsWith('~') ? 'ov2-chip-orange' : '' }
 
 const degreeOf = name => full.value.rels.filter(r => r.subj_class === name || r.obj_class === name).length
-const visibleClasses = computed(() => full.value.classes.filter(c => degreeOf(c.name) >= degree.value))
+// 视图布局只给前 16 个类计算坐标，visibleClasses 必须同步截断，否则 SVG 文本坐标会出现 NaN
+const visibleClasses = computed(() => full.value.classes.filter(c => degreeOf(c.name) >= degree.value).slice(0, 16))
 const visibleEdges = computed(() => filters.op
   ? full.value.rels.filter(r => visibleClasses.value.some(c => c.name === r.subj_class) && visibleClasses.value.some(c => c.name === r.obj_class))
   : [])
@@ -1977,7 +2049,7 @@ const viewerDatatypes = computed(() => filters.dp || filters.dt
   : [])
 const viewerPos = computed(() => {
   const pos = {}
-  const cs = visibleClasses.value.slice(0, 16)
+  const cs = visibleClasses.value
   if (layout.value === 'grid') {
     cs.forEach((c, i) => { pos[c.name] = { x: 110 + (i % 4) * 185, y: 80 + Math.floor(i / 4) * 155 } })
   } else if (layout.value === 'hierarchy') {
@@ -2045,7 +2117,7 @@ const coverage = computed(() => {
 })
 
 onMounted(loadBase)
-onBeforeUnmount(() => clearTimeout(toastTimer))
+onBeforeUnmount(() => { clearTimeout(toastTimer); clearTimeout(ontoFilterTimer); clearTimeout(dataFilterTimer) })
 </script>
 
 <style scoped>
@@ -2292,6 +2364,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
 .ov2-entity-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
 .ov2-input { width: 100%; border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px;
   font-size: 11px; background: #fff; color: var(--text-primary); }
+.ov2-input-sm { width: 180px; flex-shrink: 0; }
 .ov2-w-full { width: 100%; }
 .ov2-btn.primary { background: #fff0e4; border-color: #ea580c; color: #c2410c; font-weight: 700; }
 

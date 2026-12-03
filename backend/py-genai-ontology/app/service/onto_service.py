@@ -130,15 +130,44 @@ def onto_delete(oid: int) -> None:
                   ("DELETE FROM tb_onto_version WHERE ontology_id=?", (oid,))])
 
 
-def onto_full(oid: int) -> dict:
+def onto_full(oid: int, limit: int = 0, q: str = "") -> dict:
+    """本体详情：默认兼容旧调用（全量），传 limit 后按窗口返回并附总量。
+
+    limit<=0 时不截断，保证旧版页面/脚本行为不变；V2 工作台传 limit=500 做渐进加载。
+    """
     onto = db.one("SELECT * FROM tb_ontology WHERE id=?", (oid,))
     if not onto:
         raise HTTPException(404, "本体不存在")
+    try:
+        limit = max(0, min(5000, int(limit or 0)))
+    except (TypeError, ValueError):
+        limit = 0
+    kw = str(q or "").strip()
+    suffix, args = "", []
+    if kw:
+        suffix, args = " AND (name ILIKE ? OR comment ILIKE ?)", [f"%{kw}%", f"%{kw}%"]
+    class_args = [oid] + args
+    rel_args = [oid] + args
+    tail = " ORDER BY id" + (" LIMIT ?" if limit else "")
+    if limit:
+        class_args.append(limit)
+        rel_args.append(limit)
+    class_total = db.one(
+        "SELECT COUNT(*) c FROM tb_onto_class WHERE ontology_id=?" +
+        (" AND (name ILIKE ? OR comment ILIKE ?)" if kw else ""), tuple([oid] + args))["c"]
+    rel_total = db.one(
+        "SELECT COUNT(*) c FROM tb_onto_rel WHERE ontology_id=?" +
+        (" AND (name ILIKE ? OR comment ILIKE ?)" if kw else ""), tuple([oid] + args))["c"]
     return {
         "ontology": onto,
-        "classes": db.rows("SELECT * FROM tb_onto_class WHERE ontology_id=? ORDER BY id", (oid,)),
-        "rels": db.rows("SELECT * FROM tb_onto_rel WHERE ontology_id=? ORDER BY id", (oid,)),
+        "classes": db.rows("SELECT * FROM tb_onto_class WHERE ontology_id=?" + suffix + tail,
+                           tuple(class_args)),
+        "rels": db.rows("SELECT * FROM tb_onto_rel WHERE ontology_id=?" + suffix + tail,
+                        tuple(rel_args)),
         "mappings": db.rows("SELECT * FROM tb_onto_mapping WHERE ontology_id=? ORDER BY id", (oid,)),
+        "totals": {"classes": class_total, "rels": rel_total, "mappings": db.one(
+            "SELECT COUNT(*) c FROM tb_onto_mapping WHERE ontology_id=?", (oid,))["c"]},
+        "limit": limit, "q": kw,
     }
 
 
@@ -267,7 +296,27 @@ def export_onto(oid: int, format: str = "ttl") -> dict:
 
 
 def check(oid: int) -> list:
-    return check_ontology(oid)
+    """平台基础一致性 + OWL 架构检查（报告会落库）。"""
+    issues = check_ontology(oid)
+    try:
+        from app.common.owl_architecture_checker import check as owl_check
+        report = owl_check(oid, persist=True)
+        for x in report.get("issues", []):
+            if x.get("level") in ("error", "warning"):
+                issues.append(x)
+    except Exception as e:
+        issues.append({"level": "warning", "code": "OWL_CHECK_ERROR", "category": "OWL",
+                       "message": "OWL 架构检查执行失败：" + str(e)[:120]})
+    try:
+        from app.service import foundry_service
+        freport = foundry_service.check(oid)
+        for x in freport.get("issues", []):
+            if x.get("level") in ("error", "warning"):
+                issues.append(x)
+    except Exception as e:
+        issues.append({"level": "warning", "code": "FOUNDRY_CHECK_ERROR", "category": "Foundry",
+                       "message": "Foundry 元模型检查执行失败：" + str(e)[:120]})
+    return issues
 
 
 # ========== 数据源与图数据 ==========
@@ -409,22 +458,56 @@ def audit_list(target_id=None, limit=200):
     return db.audit_list(target_id, limit)
 
 
-def graph_data(ds: int = 1) -> dict:
+def _window_graph_data(data: dict, limit: int = 0, q: str = "", type: str = "") -> dict:
+    """对图数据做服务端类型/关键词过滤与窗口截断（limit<=0 兼容旧全量调用）。"""
+    try:
+        limit = max(0, min(5000, int(limit or 0)))
+    except (TypeError, ValueError):
+        limit = 0
+    kw, tv = str(q or "").strip().lower(), str(type or "").strip()
+    nodes, edges = list(data.get("nodes") or []), list(data.get("edges") or [])
+    if tv:
+        nodes = [n for n in nodes if str(n.get("type") or n.get("entityName") or "") == tv]
+        keep = {str(n.get("id")) for n in nodes}
+        edges = [e for e in edges
+                 if str(e.get("source_id")) in keep and str(e.get("target_id")) in keep]
+    if kw:
+        nodes = [n for n in nodes if kw in json.dumps(n, ensure_ascii=False).lower()]
+        keep = {str(n.get("id")) for n in nodes}
+        edges = [e for e in edges
+                 if str(e.get("source_id")) in keep and str(e.get("target_id")) in keep
+                 or kw in json.dumps(e, ensure_ascii=False).lower()]
+    node_total, edge_total = len(nodes), len(edges)
+    if limit:
+        nodes = nodes[:limit]
+        keep = {str(n.get("id")) for n in nodes}
+        edges = [e for e in edges
+                 if str(e.get("source_id")) in keep and str(e.get("target_id")) in keep][:limit]
+    return {**data, "nodes": nodes, "edges": edges,
+            "totals": {"nodes": node_total, "edges": edge_total},
+            "limit": limit, "q": kw, "type": tv,
+            "hasMore": bool(limit) and (node_total > len(nodes) or edge_total > len(edges))}
+
+
+def graph_data(ds: int = 1, limit: int = 0, q: str = "", type: str = "") -> dict:
     src = db.one("SELECT * FROM tb_data_source WHERE id=?", (ds,))
     if not src:
         raise HTTPException(404, "数据源不存在")
     if src["type"] == "builtin-demo":
         # 内置示例：数据已真实落库到图数据库，这里只读数据库
-        return {**_demo_graph_data(), "source": src["name"], "readonly": True}
-    cfg = json.loads(src["config"] or "{}")
-    if src["type"] == "graph-ref":
-        return {**_graph_ref_data(cfg), "source": src["name"], "readonly": True}
-    # Neo4j 等真实图库：按 config 连接拉取（MVP 阶段返回占位，接入后替换）
-    return {"nodes": [], "edges": [], "source": src["name"], "readonly": True,
-            "message": f"类型 {src['type']} 数据源待接入（config: {cfg.get('uri', '')}）"}
+        data = {**_demo_graph_data(), "source": src["name"], "readonly": True}
+    else:
+        cfg = json.loads(src["config"] or "{}")
+        if src["type"] == "graph-ref":
+            data = {**_graph_ref_data(cfg), "source": src["name"], "readonly": True}
+        else:
+            # Neo4j 等真实图库：按 config 连接拉取（MVP 阶段返回占位，接入后替换）
+            data = {"nodes": [], "edges": [], "source": src["name"], "readonly": True,
+                    "message": f"类型 {src['type']} 数据源待接入（config: {cfg.get('uri', '')}）"}
+    return _window_graph_data(data, limit, q, type)
 
 
-def view_graph(oid: int, ds: int = 1) -> dict:
+def view_graph(oid: int, ds: int = 1, limit: int = 0, q: str = "", type: str = "") -> dict:
     """本体视图投影：按本体映射将物理图数据投影为本体视角（MVP：映射类型过滤）"""
     maps = db.rows("SELECT * FROM tb_onto_mapping WHERE ontology_id=?", (oid,))
     node_types = {m["physical_type"] for m in maps if m["kind"] == "node"}
@@ -441,7 +524,7 @@ def view_graph(oid: int, ds: int = 1) -> dict:
         data["nodes"] = [n for n in data["nodes"] if n["type"] in node_types]
     if edge_types:
         data["edges"] = [e for e in data["edges"] if e["type"] in edge_types]
-    return data
+    return _window_graph_data(data, limit, q, type)
 
 
 # ========== 数据关系视图：统一取数 / 统计 / 后端 BFS 邻域 ==========
@@ -770,10 +853,14 @@ def onto_reason(body):
 
 
 # ---------- SHACL 约束 ----------
-def constraint_list(oid):
+def constraint_list(oid, limit=500):
     _ensure_v2_seed(oid)
+    try:
+        limit = max(1, min(5000, int(limit or 500)))
+    except (TypeError, ValueError):
+        limit = 500
     return db.rows("SELECT id,ontology_id,name,ctype,expr,severity,ok,created_at FROM tb_onto_constraint "
-                   "WHERE ontology_id=? ORDER BY id", (oid,))
+                   "WHERE ontology_id=? ORDER BY id LIMIT ?", (oid, limit))
 
 
 def constraint_add(oid, body):
@@ -815,9 +902,13 @@ def constraint_validate(oid):
 
 
 # ---------- SWRL 规则 ----------
-def rule_list(oid):
+def rule_list(oid, limit=500):
     _ensure_v2_seed(oid)
-    return db.rows("SELECT * FROM tb_onto_rule WHERE ontology_id=? ORDER BY id", (oid,))
+    try:
+        limit = max(1, min(5000, int(limit or 500)))
+    except (TypeError, ValueError):
+        limit = 500
+    return db.rows("SELECT * FROM tb_onto_rule WHERE ontology_id=? ORDER BY id LIMIT ?", (oid, limit))
 
 
 def rule_add(oid, body):
@@ -918,9 +1009,13 @@ def event_list(oid, limit=200):
 
 
 # ---------- 个体检测 ----------
-def individual_list(oid):
+def individual_list(oid, limit=500):
     _ensure_v2_seed(oid)
-    return db.rows("SELECT * FROM tb_onto_individual WHERE ontology_id=? ORDER BY id", (oid,))
+    try:
+        limit = max(1, min(5000, int(limit or 500)))
+    except (TypeError, ValueError):
+        limit = 500
+    return db.rows("SELECT * FROM tb_onto_individual WHERE ontology_id=? ORDER BY id LIMIT ?", (oid, limit))
 
 
 def individual_check(oid):
@@ -948,9 +1043,13 @@ def individual_check(oid):
 
 
 # ---------- 时间 / 版本模块 ----------
-def timeline(oid):
+def timeline(oid, limit=500):
     _ensure_v2_seed(oid)
-    return db.rows("SELECT * FROM tb_onto_temporal WHERE ontology_id=? ORDER BY pos", (oid,))
+    try:
+        limit = max(1, min(5000, int(limit or 500)))
+    except (TypeError, ValueError):
+        limit = 500
+    return db.rows("SELECT * FROM tb_onto_temporal WHERE ontology_id=? ORDER BY pos LIMIT ?", (oid, limit))
 
 
 def _next_version_label(oid):
@@ -1262,8 +1361,22 @@ def ai_command(body):
     add_event = bool(re.search(r"(事件|event)", text, re.I))
     validate = bool(re.search(r"(校验|检查|一致性|validate|check)", text, re.I))
     reason = bool(re.search(r"(推理|推断|reason|infer)", text, re.I))
+    query = bool(re.search(r"(查询|列出|显示|查看|检索|找出|有哪些|哪些|什么|show|list|query|select|describe)", text, re.I))
+    explicit_write = bool(re.search(r"(新增|添加|创建|建立|新建|定义|删除|移除|去掉|ADD|CREATE|DELETE|REMOVE)", text, re.I))
 
-    if delete_class:
+    # 只读自然语言查询优先：避免“客户与评估之间是什么关系”被误判成 ADD RELATION
+    if query and not explicit_write and not validate and not reason:
+        q = re.sub(
+            r"(?:请问|帮我|麻烦|一下|关于|本体中|本体里|本体的|有哪些|哪些|什么|哪些类|所有|全部|一切|查询|列出|显示|查看|检索|找出|"
+            r"show|list|query|select|describe|是|的|吗|呢|？|\?)", " ", text, flags=re.I)
+        q = re.sub(r"[\s,，、；;:：]+", " ", q).strip()
+        command = "SHOW" + ((" " + q) if q else "")
+        preview = "将只读检索本体" + (("中与「%s」相关的内容" % q) if q else "中的所有组成要素")
+        risk, typ, params = "low", "snapshot", {"q": q}
+
+    if typ == "snapshot":
+        pass
+    elif delete_class:
         cls = _pick(text, [r"(?:删除|移除|去掉)\s*(?:类|CLASS)\s*[:：]?\s*" + _Q + name_pat,
                            r"DELETE\s+CLASS\s+" + _Q + name_pat,
                            r"(?:删除|移除)\s*" + _Q + name_pat + r"\s*(?:类|实体)?"])
@@ -1531,8 +1644,14 @@ def _parse_command(cmd):
         return {"type": "validate", "mutating": False}
     if re.match(r"^(?:REASON|INFER|推理)$", cmd, re.I):
         return {"type": "reason", "mutating": False}
-    if re.match(r"^(?:SHOW|SELECT|MATCH|查询)\b", cmd, re.I):
-        return {"type": "snapshot", "mutating": False}
+    m = re.match(r"^SHOW(?:\s+(.+))?$", cmd, re.I | re.S)
+    if m:
+        q = (m.group(1) or "").strip()
+        if q.upper() in ("ALL", "全部", "所有"):
+            q = ""
+        return {"type": "snapshot", "q": q, "mutating": False}
+    if re.match(r"^(?:SELECT|MATCH|查询)\b", cmd, re.I):
+        return {"type": "snapshot", "q": cmd, "mutating": False}
     return None
 
 
@@ -1600,10 +1719,31 @@ def execute(oid, body):
         data["reason"] = onto_reason(ReasonIn(onto_id=oid))
         msg = "推理完成"
     elif typ == "snapshot":
-        data = {"ontology": db.one("SELECT name, namespace FROM tb_ontology WHERE id=?", (oid,)),
-                "classes": db.rows("SELECT name, parent_name FROM tb_onto_class WHERE ontology_id=? ORDER BY id", (oid,)),
-                "rels": db.rows("SELECT name, subj_class, obj_class FROM tb_onto_rel WHERE ontology_id=? ORDER BY id", (oid,))}
-        msg = "只读查询：" + str(len(data["classes"])) + " 类 / " + str(len(data["rels"])) + " 关系"
+        q = (parsed.get("q") or "").strip()
+        sections = {
+            "ontology": db.rows("SELECT name, namespace, scope, authority, version, status, comment FROM tb_ontology WHERE id=?", (oid,)),
+            "classes": db.rows("SELECT name, parent_name, comment FROM tb_onto_class WHERE ontology_id=? ORDER BY id", (oid,)),
+            "rels": db.rows("SELECT name, subj_class, obj_class, cardinality, comment FROM tb_onto_rel WHERE ontology_id=? ORDER BY id", (oid,)),
+            "mappings": db.rows("SELECT onto_type, physical_type, kind FROM tb_onto_mapping WHERE ontology_id=? ORDER BY id", (oid,)),
+            "constraints": db.rows("SELECT name, ctype, expr, severity FROM tb_onto_constraint WHERE ontology_id=? ORDER BY id", (oid,)),
+            "rules": db.rows("SELECT rule_code, name, swrl, priority, enabled FROM tb_onto_rule WHERE ontology_id=? ORDER BY id", (oid,)),
+            "events": db.rows("SELECT event_code, name, kind, description, rule_ref FROM tb_onto_event WHERE ontology_id=? ORDER BY id", (oid,)),
+            "individuals": db.rows("SELECT iri, type_name, props, check_result, note FROM tb_onto_individual WHERE ontology_id=? ORDER BY id", (oid,)),
+            "timeline": db.rows("SELECT name, ttype, rel, owner FROM tb_onto_temporal WHERE ontology_id=? ORDER BY id", (oid,)),
+            "stages": db.rows("SELECT stage_key, name, description, deliverables, status FROM tb_onto_stage WHERE ontology_id=? ORDER BY sort_order", (oid,)),
+            "defs": db.rows("SELECT def_key, title, content, points FROM tb_onto_def WHERE ontology_id=? ORDER BY def_key", (oid,)),
+        }
+        if q:
+            tokens = [q] + [t for t in re.split(
+                r"[\s,，、；;:：/\\?？。!！]+|与|和|之间|是什么|有哪些|哪些|什么", q, flags=re.I) if t]
+            def _hit(row):
+                blob = " ".join(str(v) for v in row.values() if v is not None).lower()
+                return any(tok.lower() in blob for tok in tokens)
+            data = {k: [r for r in rows if _hit(r)] for k, rows in sections.items()}
+        else:
+            data = sections
+        counts = {k: len(v) for k, v in data.items() if v}
+        msg = "只读检索：" + (" / ".join(f"{k} {v}" for k, v in counts.items()) if counts else "未命中")
 
     _event(oid, "CommandExecuted", "命令执行", msg + "（来源 " + source + "）", severity="ok")
     return {"ok": True, "command_type": typ, "command": cmd, "source": source, "message": msg, "data": data}

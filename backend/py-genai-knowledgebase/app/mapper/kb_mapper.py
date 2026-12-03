@@ -103,8 +103,22 @@ def migrate_ensure_answer():
         CREATE TABLE IF NOT EXISTS tb_kb_answer(
           id INT AUTO_INCREMENT PRIMARY KEY, kb_id INT NOT NULL, doc_id INT DEFAULT 0,
           question TEXT, reason TEXT, answer TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          question_vector MEDIUMTEXT, reason_vector MEDIUMTEXT, answer_vector MEDIUMTEXT,
+          vector_dim INT DEFAULT 1024, vector_model VARCHAR(128) DEFAULT '',
           KEY idx_kb_answer_kb (kb_id));
         """)
+    # 存量表补列（平滑升级，不丢数据）
+    for sql in (
+        "ALTER TABLE tb_kb_answer ADD COLUMN question_vector MEDIUMTEXT",
+        "ALTER TABLE tb_kb_answer ADD COLUMN reason_vector MEDIUMTEXT",
+        "ALTER TABLE tb_kb_answer ADD COLUMN answer_vector MEDIUMTEXT",
+        "ALTER TABLE tb_kb_answer ADD COLUMN vector_dim INT DEFAULT 1024",
+        "ALTER TABLE tb_kb_answer ADD COLUMN vector_model VARCHAR(128) DEFAULT ''",
+    ):
+        try:
+            run(sql)
+        except Exception:
+            pass  # 列已存在，忽略
 
 
 def rows(sql, args=()):
@@ -788,12 +802,39 @@ def answer_out(r):
         "id": r["id"], "kbId": r.get("kb_id"), "docId": r.get("doc_id"),
         "question": r.get("question") or "", "reason": r.get("reason") or "",
         "answer": r.get("answer") or "", "createdAt": _fmt(r.get("created_at")),
+        "vectorDim": r.get("vector_dim") or 0,
+        "vectorModel": r.get("vector_model") or "",
+        "hasQuestionVector": bool(r.get("question_vector")),
+        "hasReasonVector": bool(r.get("reason_vector")),
+        "hasAnswerVector": bool(r.get("answer_vector")),
     }
 
 
+def _embed_pack(texts):
+    """把问题/原因/回复三个文本转成 1024 维向量（JSON 数组）。
+
+    向量服务不可用时返回 (None, None, None)，不影响主流程写入。
+    """
+    try:
+        from ..service import kb_vector
+        vecs = []
+        for t in texts:
+            v = kb_vector.embed_one(t) if (t or "").strip() else None
+            vecs.append(json.dumps(v, ensure_ascii=False) if v else None)
+        return tuple(vecs)
+    except Exception:
+        return (None, None, None)
+
+
 def answer_create(kid, doc_id, question, reason, answer):
-    aid = run("INSERT INTO tb_kb_answer(kb_id,doc_id,question,reason,answer) VALUES(?,?,?,?,?)",
-              (kid, doc_id, question, reason, answer))
+    qv, rv, av = _embed_pack([question, reason, answer])
+    from ..config.settings import settings
+    aid = run(
+        "INSERT INTO tb_kb_answer(kb_id,doc_id,question,reason,answer,"
+        "question_vector,reason_vector,answer_vector,vector_dim,vector_model) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (kid, doc_id, question, reason, answer, qv, rv, av,
+         1024 if qv else 0, settings.embedding_model if qv else ""))
     return answer_out(one("SELECT * FROM tb_kb_answer WHERE id=?", (aid,)))
 
 
@@ -809,13 +850,73 @@ def answer_list(kid, page=1, size=10):
 
 
 def answer_update(kid, aid, question, reason, answer):
-    run("UPDATE tb_kb_answer SET question=?,reason=?,answer=? WHERE id=? AND kb_id=?",
-        (question, reason, answer, aid, kid))
+    qv, rv, av = _embed_pack([question, reason, answer])
+    from ..config.settings import settings
+    run("UPDATE tb_kb_answer SET question=?,reason=?,answer=?,"
+        "question_vector=?,reason_vector=?,answer_vector=?,vector_dim=?,vector_model=? "
+        "WHERE id=? AND kb_id=?",
+        (question, reason, answer, qv, rv, av,
+         1024 if qv else 0, settings.embedding_model if qv else "", aid, kid))
     return answer_get(kid, aid)
 
 
 def answer_delete(kid, aid):
     run("DELETE FROM tb_kb_answer WHERE id=? AND kb_id=?", (aid, kid))
+
+
+def answer_backfill_vectors(kid=0, limit=0):
+    """为历史问答补齐 question/reason/answer 三字段 1024 维向量（幂等）。"""
+    sql = ("SELECT * FROM tb_kb_answer WHERE "
+           "question_vector IS NULL OR question_vector='' OR "
+           "reason_vector IS NULL OR reason_vector='' OR "
+           "answer_vector IS NULL OR answer_vector=''")
+    args = []
+    if kid:
+        sql += " AND kb_id=?"
+        args.append(kid)
+    sql += " ORDER BY id"
+    if limit:
+        sql += " LIMIT ?"
+        args.append(limit)
+    pending = rows(sql, tuple(args))
+    from ..config.settings import settings
+    filled, failed = 0, []
+    for r in pending:
+        qv, rv, av = _embed_pack([r.get("question"), r.get("reason"), r.get("answer")])
+        if not (qv and rv and av):
+            failed.append({"id": r["id"], "question": (r.get("question") or "")[:80]})
+            continue
+        run("UPDATE tb_kb_answer SET question_vector=?,reason_vector=?,answer_vector=?,"
+            "vector_dim=?,vector_model=? WHERE id=?",
+            (qv, rv, av, 1024, settings.embedding_model, r["id"]))
+        filled += 1
+    return {"total": len(pending), "filled": filled, "failed": failed,
+            "dim": 1024, "model": settings.embedding_model}
+
+
+def answers_for_vector_search(kid, field="question"):
+    """取带指定字段向量的问答记录（字段来自白名单，避免拼接注入）。"""
+    col = {"question": "question_vector", "reason": "reason_vector",
+           "answer": "answer_vector"}.get(field)
+    if not col:
+        raise ValueError("field 仅支持 question / reason / answer")
+    return rows(
+        f"SELECT * FROM tb_kb_answer WHERE kb_id=? AND {col} IS NOT NULL AND {col}<>''",
+        (kid,))
+
+
+def answer_vector_stats(kid=0):
+    sql = ("SELECT COUNT(*) total, "
+           "SUM(question_vector IS NOT NULL AND question_vector<>'') q,"
+           "SUM(reason_vector IS NOT NULL AND reason_vector<>'') r,"
+           "SUM(answer_vector IS NOT NULL AND answer_vector<>'') a,"
+           "SUM(vector_dim=1024) dim1024 FROM tb_kb_answer")
+    args = ()
+    if kid:
+        sql += " WHERE kb_id=?"
+        args = (kid,)
+    r = one(sql, args) or {}
+    return {k: int(v or 0) for k, v in r.items()}
 
 
 def insert_answer_chunks(kb, kid, doc_id, doc_name, chunks, question, answer):

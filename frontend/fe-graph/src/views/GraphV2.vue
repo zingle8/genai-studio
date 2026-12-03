@@ -13,8 +13,14 @@
       </div>
       <div class="v2-search">
         <div class="v2-qmode">
-          <button :class="{ on: queryMode === 'ai' }" @click="queryMode = 'ai'" title="自然语言检索图谱">AI</button>
+          <button :class="{ on: queryMode === 'ai' }" @click="queryMode = 'ai'" title="统一检索图谱">检索</button>
           <button :class="{ on: queryMode === 'cypher' }" @click="queryMode = 'cypher'" title="Cypher 查询">SQL</button>
+          <select v-if="queryMode === 'ai'" v-model="aiMode" class="v2-select sm" title="检索方式">
+            <option value="fulltext">全文检索</option>
+            <option value="semantic">语义检索</option>
+            <option value="rag">RAG 检索</option>
+            <option value="keyword">关键词检索</option>
+          </select>
         </div>
         <input v-model="queryText" class="v2-input"
                :placeholder="queryMode === 'ai' ? '用自然语言提问，如：谁与孙悟空是师徒关系？' : '搜索实体，或直接输入 MATCH (n) RETURN n LIMIT 10'"
@@ -31,6 +37,7 @@
         <button :class="{ on: view === 'table' }" @click="view = 'table'">表格</button>
         <button :class="{ on: view === 'model' }" @click="view = 'model'">实体类</button>
         <button :class="{ on: view === 'data' }" @click="view = 'data'">数据</button>
+        <button :class="{ on: view === 'legal' }" @click="view = 'legal'">法规</button>
       </div>
       <button class="v2-btn" @click="openSceneSave">保存场景</button>
       <button class="v2-btn" @click="exportScene">导出场景</button>
@@ -50,8 +57,14 @@
       <button class="v2-btn sm" @click="openGraphModal('new')">＋ 新建</button>
       <button class="v2-btn sm" :disabled="!curGraph" @click="openGraphModal('rename')">重命名</button>
       <button class="v2-btn sm danger" :disabled="!curGraph || curGraph.editable === false" @click="removeGraph">删除</button>
+      <input v-model="graphQ" class="v2-input sm" placeholder="服务端过滤节点/关系" @keydown.enter="reloadGraph" />
+      <button class="v2-btn sm" :disabled="loading" @click="reloadGraph">筛选</button>
       <div class="v2-spacer"></div>
-      <span class="v2-ctx-meta" v-if="curGraph">{{ backendLabel }} · {{ curGraph.version || 'v1' }} · {{ curGraph.nodeCount }} 节点</span>
+      <span class="v2-ctx-meta" v-if="curGraph">
+        已载入 {{ visibleNodes.length }}/{{ graphTotals.nodes }} 节点 · {{ visibleEdges.length }}/{{ graphTotals.edges }} 关系
+        <template v-if="forceDowngraded"> · 大图已降级为网格布局</template>
+      </span>
+      <button v-if="graphHasMore" class="v2-btn sm" :disabled="loading" @click="loadMoreGraph">加载更多</button>
     </div>
 
     <div v-if="error" class="v2-error">{{ error }}<button @click="error = ''">×</button></div>
@@ -161,12 +174,12 @@
                 </marker>
               </defs>
               <g :transform="camTransform">
-                <g v-for="e in visibleEdges" :key="'e' + e.id" class="v2-edge-wrap" @click.stop="onEdgeClick(e)">
+                <g v-for="e in renderEdges" :key="'e' + e.id" class="v2-edge-wrap" @click.stop="onEdgeClick(e)">
                   <line class="v2-edge" :class="edgeClass(e)" :x1="px(e.source_id)" :y1="py(e.source_id)"
                         :x2="px(e.target_id)" :y2="py(e.target_id)" marker-end="url(#v2-arrow)" />
                   <text class="v2-elabel" :class="{ show: edgeHot(e) || edgeOnPath(e) }" :x="ex(e)" :y="ey(e) - 4" text-anchor="middle">{{ e.rel }}</text>
                 </g>
-                <g v-for="n in visibleNodes" :key="'n' + n.id" class="v2-node" :class="nodeClass(n)"
+                <g v-for="n in renderNodes" :key="'n' + n.id" class="v2-node" :class="nodeClass(n)"
                    :transform="`translate(${px(n.id)},${py(n.id)})`"
                    @mousedown.stop="onNodeDown(n, $event)" @click.stop="onNodeClick(n, $event)">
                   <circle :r="nodeRadius(n)" :fill="nodeColor(n)" :stroke="nodeStroke(n)" :stroke-width="nodeStrokeWidth(n)" />
@@ -179,7 +192,7 @@
               <div class="v2-mini-title">全图概览</div>
               <svg viewBox="0 0 138 90">
                 <rect x="1" y="1" width="136" height="88" fill="#fbfcfe" stroke="#e3e9f1" />
-                <circle v-for="n in visibleNodes" :key="'m' + n.id" :cx="mpx(n)" :cy="mpy(n)" r="2.4" :fill="nodeColor(n)" />
+                <circle v-for="n in miniNodes" :key="'m' + n.id" :cx="mpx(n)" :cy="mpy(n)" r="2.4" :fill="nodeColor(n)" />
                 <rect :x="miniVx" :y="miniVy" :width="miniVw" :height="miniVh" fill="none" stroke="#0d9488" stroke-width="1.4" rx="2" />
               </svg>
             </div>
@@ -341,6 +354,103 @@
               </table>
             </div>
             <div v-if="loading" class="v2-loading"><span class="v2-spinner"></span> 正在加载数据…</div>
+          </div>
+
+          <!-- ===== 法规语义层 + 图谱快捷入口（方案 B） ===== -->
+          <div v-else-if="view === 'legal'" class="v2-legal">
+            <div class="v2-legal-head">
+              <div class="v2-model-title">
+                <span class="v2-mini-tag accent">LEGAL</span><b>法规语义层 · 条文图谱</b>
+                <span class="v2-hint">语义表 + 图谱投影；条文可反查 kb_id / chunk_id</span>
+              </div>
+              <div class="v2-spacer"></div>
+              <button class="v2-btn sm" :disabled="legalLoading" @click="loadLegalData">{{ legalLoading ? '加载中…' : '刷新' }}</button>
+            </div>
+
+            <div class="v2-legal-quick">
+              <span class="v2-label">法规图谱</span>
+              <button v-for="g in legalGraphs" :key="g.graphId" class="v2-legal-graph-btn"
+                      :class="{ on: Number(graphId) === Number(g.graphId) }" @click="openLegalGraph(g)">
+                <b>{{ g.spaceName }}</b>
+                <small>{{ g.nodes }} 节点 · {{ g.edges }} 关系</small>
+              </button>
+              <span v-if="!legalGraphs.length" class="v2-hint">尚未生成法规图谱，可执行后端 ingest 后刷新</span>
+            </div>
+
+            <div class="v2-legal-stats">
+              <div><span>法律</span><b>{{ legalCounts.laws }}</b></div>
+              <div><span>条文</span><b>{{ legalCounts.articles }}</b></div>
+              <div><span>要素</span><b>{{ legalCounts.elements }}</b></div>
+              <div><span>引用</span><b>{{ legalCounts.citations }}</b></div>
+            </div>
+
+            <div class="v2-legal-grid">
+              <section class="v2-legal-panel">
+                <div class="v2-panel-title">法律列表 <span class="v2-hint">{{ legalLaws.length }} 部</span></div>
+                <div class="v2-legal-filter">
+                  <select v-model="legalJurisdiction" class="v2-select sm" @change="loadLegalData">
+                    <option value="">全部法域</option>
+                    <option v-for="j in legalJurisdictions" :key="j" :value="j">{{ j }}</option>
+                  </select>
+                  <input v-model="legalLawQ" class="v2-input" placeholder="搜索法律名称" @keydown.enter="loadLegalData" />
+                  <button class="v2-btn sm" @click="loadLegalData">搜索</button>
+                </div>
+                <div class="v2-legal-list">
+                  <div v-for="l in legalLaws" :key="l.id" class="v2-legal-law" :class="{ on: selectedLawId === l.id }" @click="selectLaw(l)">
+                    <span class="v2-mini-tag">{{ l.jurisdiction }}</span>
+                    <div class="v2-legal-law-main">
+                      <b>{{ l.title }}</b>
+                      <small>{{ l.articleCount || 0 }} 条文 · kb {{ l.kb_id || 0 }}</small>
+                    </div>
+                  </div>
+                  <div v-if="!legalLaws.length" class="v2-empty-sm">没有匹配的法律</div>
+                </div>
+              </section>
+
+              <section class="v2-legal-panel">
+                <div class="v2-panel-title">条文与要素 <span class="v2-hint">{{ legalArticles.length }} 条 · {{ legalElements.length }} 要素</span></div>
+                <div class="v2-legal-filter">
+                  <span class="v2-mini-tag accent">{{ selectedLaw ? selectedLaw.title : '全部法律' }}</span>
+                  <input v-model="legalArticleQ" class="v2-input" placeholder="搜索条号/正文" @keydown.enter="loadLegalArticles" />
+                  <select v-model="legalElemType" class="v2-select sm" @change="loadLegalArticles">
+                    <option value="">全部要素</option>
+                    <option v-for="t in legalElemTypes" :key="t" :value="t">{{ t }}</option>
+                  </select>
+                  <button class="v2-btn sm" @click="loadLegalArticles">搜索</button>
+                  <button class="v2-btn sm" @click="resetLegalFilters">重置</button>
+                </div>
+                <div class="v2-legal-table-wrap">
+                  <table class="v2-legal-table">
+                    <thead><tr><th>条号</th><th>层级 / 状态</th><th>正文</th><th>知识库绑定</th><th>操作</th></tr></thead>
+                    <tbody>
+                      <tr v-for="a in legalArticles" :key="'la' + a.id">
+                        <td><b>{{ a.article_no }}</b></td>
+                        <td><span class="v2-hint">{{ a.chapter_path || '—' }}</span><br /><span class="v2-mini-tag green" v-if="a.status">{{ a.status }}</span></td>
+                        <td class="v2-legal-content">{{ a.content }}</td>
+                        <td class="v2-hint">kb {{ a.kb_id || 0 }} / chunk {{ a.chunk_id || 0 }}</td>
+                        <td><button class="v2-btn sm" @click="locateLegalArticle(a)">图谱定位</button></td>
+                      </tr>
+                      <tr v-if="!legalArticles.length"><td colspan="5" class="v2-empty-sm">没有符合条件的条文</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="v2-legal-elements">
+                  <div class="v2-panel-title">抽取要素 <span class="v2-hint">可复核的规则化结果</span></div>
+                  <table class="v2-legal-table">
+                    <thead><tr><th>类型</th><th>关键词</th><th>文本</th><th>条文 ID</th></tr></thead>
+                    <tbody>
+                      <tr v-for="e in legalElements" :key="'le' + e.id">
+                        <td><span class="v2-mini-tag accent">{{ e.elem_type }}</span></td>
+                        <td>{{ e.keyword }}</td>
+                        <td class="v2-legal-content">{{ e.text }}</td>
+                        <td class="v2-hint">#{{ e.article_id }}</td>
+                      </tr>
+                      <tr v-if="!legalElements.length"><td colspan="4" class="v2-empty-sm">暂无要素</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
           </div>
 
           <!-- ===== 原表格视图（保留） ===== -->
@@ -693,6 +803,8 @@ import {
   graphAiCommand, graphExecute, graphCommandAudit,
   entityModel, dataBrowser, entityCreate, entityUpdate, entityDelete,
   ragQuery,
+  legalStats as legalStatsApi, legalLaws as legalLawsApi,
+  legalArticles as legalArticlesApi, legalElements as legalElementsApi,
 } from '../api'
 
 const PALETTE = ['#0d9488', '#e08a0c', '#2563eb', '#dc4a63', '#7c3aed', '#64748b', '#0891b2', '#be123c']
@@ -725,12 +837,20 @@ const perspective = ref('全部视角')
 const queryText = ref('')
 const queryResult = ref(null)
 const queryBackend = ref('Cypher / nGQL')
-const queryMode = ref('cypher')      // cypher | ai
-const aiHits = ref(null)              // AI/RAG 命中列表
+const queryMode = ref('cypher')      // cypher | ai（ai = 统一检索）
+const aiMode = ref('rag')            // fulltext | semantic | rag | keyword
+const aiHits = ref(null)              // 统一检索命中列表
 const aiBackend = ref('RAG')
 const aiTopK = ref(8)
 const lastLatency = ref(0)
 const busy = reactive({ query: false, ai: false, cmd: false, exec: false })
+// 大图渐进加载：首屏只取窗口，不把全量节点/边塞进浏览器
+const graphPage = ref(1)
+const graphSize = ref(400)
+const graphQ = ref('')
+const graphTotals = ref({ nodes: 0, edges: 0 })
+const graphHasMore = ref(false)
+const FORCE_LAYOUT_LIMIT = 400
 
 // ===== 实体类模型 + 数据节点关系浏览器 =====
 const modelData = ref({ entities: [], edges_by_type: [], orphan_nodes: 0, nodeCount: 0, edgeCount: 0 })
@@ -742,6 +862,19 @@ const browserStatus = ref('')
 const browserPage = ref(1)
 const browserSize = ref(20)
 const browserTab = ref('nodes')
+
+// ===== 法规语义层视图（方案 B） =====
+const legalData = ref({ legal: {}, graphs: [] })
+const legalLaws = ref([])
+const legalArticles = ref([])
+const legalElements = ref([])
+const legalLoading = ref(false)
+const legalLawQ = ref('')
+const legalArticleQ = ref('')
+const legalJurisdiction = ref('')
+const legalElemType = ref('')
+const selectedLawId = ref(0)
+
 const foldedEntities = reactive({})
 const entityModal = ref(false)
 const entityMode = ref('new')
@@ -835,6 +968,18 @@ const nodeById = computed(() => {
 const visibleNodes = computed(() => allNodes.value.filter(n => !hiddenTypes[n.type] && !hiddenNodes[n.id]))
 const visibleIds = computed(() => new Set(visibleNodes.value.map(n => n.id)))
 const visibleEdges = computed(() => allEdges.value.filter(e => visibleIds.value.has(e.source_id) && visibleIds.value.has(e.target_id)))
+const RENDER_NODE_LIMIT = 800
+const RENDER_EDGE_LIMIT = 1600
+const renderNodes = computed(() => visibleNodes.value.slice(0, RENDER_NODE_LIMIT))
+const renderEdges = computed(() => {
+  const ids = new Set(renderNodes.value.map(n => n.id))
+  return visibleEdges.value.filter(e => ids.has(e.source_id) && ids.has(e.target_id)).slice(0, RENDER_EDGE_LIMIT)
+})
+const miniNodes = computed(() => {
+  const step = Math.max(1, Math.ceil(visibleNodes.value.length / 300))
+  return visibleNodes.value.filter((_, i) => i % step === 0)
+})
+const forceDowngraded = computed(() => visibleNodes.value.length > FORCE_LAYOUT_LIMIT && layout.value === 'force')
 const degreeOf = (id) => visibleEdges.value.filter(e => e.source_id === id || e.target_id === id).length
 const degMap = computed(() => {
   const d = {}
@@ -939,6 +1084,19 @@ const browserPages = computed(() => {
     ? (browserData.value.nodeTotal || 0) : (browserData.value.edgeTotal || 0)
   return Math.max(1, Math.ceil(total / Math.max(1, browserSize.value)))
 })
+const legalCounts = computed(() => {
+  const l = legalData.value.legal || {}
+  return { laws: l.laws || 0, articles: l.articles || 0, elements: l.elements || 0, citations: l.citations || 0 }
+})
+const legalGraphs = computed(() => (legalData.value.graphs || []).map(g => ({
+  ...g,
+  spaceName: (spaces.value.find(s => Number(s.id) === Number(g.spaceId)) || {}).name || `空间 ${g.spaceId}`,
+})))
+const legalJurisdictions = computed(() => (legalData.value.legal && legalData.value.legal.byJurisdiction || [])
+  .map(r => r.jurisdiction).filter(Boolean))
+const legalElemTypes = computed(() => (legalData.value.legal && legalData.value.legal.byElementType || [])
+  .map(r => r.elem_type).filter(Boolean))
+const selectedLaw = computed(() => legalLaws.value.find(l => Number(l.id) === Number(selectedLawId.value)) || null)
 
 // ===== 画布与布局 =====
 function seeded(i) { const x = Math.sin(i * 12.9898 + 3.17) * 43758.5453; return x - Math.floor(x) }
@@ -985,6 +1143,19 @@ function computeLayout() {
         })
       })
     }
+    positions.value = pos
+    return
+  }
+  // 大图自动降级为网格布局：力导向是 O(n²)×260 次迭代，节点过多会卡死浏览器
+  if (layout.value === 'force' && ns.length > FORCE_LAYOUT_LIMIT) {
+    const cols = Math.max(1, Math.ceil(Math.sqrt(ns.length * Math.max(1, w) / Math.max(1, h))))
+    const rows = Math.max(1, Math.ceil(ns.length / cols))
+    ns.forEach((n, k) => {
+      pos[n.id] = {
+        x: 80 + (k % cols) * ((Math.max(220, w) - 160) / Math.max(1, cols - 1)),
+        y: 70 + Math.floor(k / cols) * ((Math.max(180, h) - 140) / Math.max(1, rows - 1)),
+      }
+    })
     positions.value = pos
     return
   }
@@ -1174,14 +1345,15 @@ async function runQuery() {
   const t0 = performance.now()
   try {
     if (queryMode.value === 'ai') {
-      const r = await ragQuery({ source_type: 'graph', source_id: graphId.value, q, top_k: aiTopK.value })
-      if (r.code !== 0) throw new Error(r.detail || 'AI 检索失败')
+      const r = await ragQuery({ source_type: 'graph', source_id: graphId.value, q,
+                                 top_k: aiTopK.value, mode: aiMode.value })
+      if (r.code !== 0) throw new Error(r.detail || '检索失败')
       const d = r.data || {}
       aiHits.value = d.hits || []
       aiBackend.value = d.backend || 'graph'
       queryResult.value = null
       lastLatency.value = Math.round(performance.now() - t0)
-      toast(aiHits.value.length ? `AI 检索完成：${aiHits.value.length} 条命中` : 'AI 检索完成，无命中')
+      toast(aiHits.value.length ? `检索完成：${aiHits.value.length} 条命中` : '检索完成，无命中')
       return
     }
     const r = await graphQuery(graphId.value, q)
@@ -1232,32 +1404,55 @@ async function loadBase() {
   } catch (e) { error.value = '加载失败：' + e.message }
   finally { loading.value = false }
 }
-async function loadGraph() {
+async function loadGraph(opts = {}) {
   if (!graphId.value) return
+  const append = !!opts.append
+  if (!append) graphPage.value = 1
   loading.value = true; error.value = ''
   const t0 = performance.now()
   try {
     const [rn, re1, rst, rsc] = await Promise.all([
-      graphNodes(graphId.value), graphEdges(graphId.value), graphStats(graphId.value), graphScenes(graphId.value),
+      graphNodes(graphId.value, { page: graphPage.value, size: graphSize.value, q: graphQ.value }),
+      graphEdges(graphId.value, { page: graphPage.value, size: graphSize.value * 2, q: graphQ.value }),
+      graphStats(graphId.value), graphScenes(graphId.value),
     ])
     if (rn.code !== 0) throw new Error(rn.detail || '节点加载失败')
     if (re1.code !== 0) throw new Error(re1.detail || '关系加载失败')
-    nodes.value = (rn.data && rn.data.nodes) || []
-    edges.value = re1.data || []
-    entities.value = (rn.data && rn.data.entities) || []
+    const ndata = rn.data || {}, edata = re1.data || {}
+    const nextNodes = ndata.nodes || []
+    const nextEdges = edata.edges || []
+    nodes.value = append ? nodes.value.concat(nextNodes) : nextNodes
+    edges.value = append ? edges.value.concat(nextEdges) : nextEdges
+    entities.value = ndata.entities || []
+    graphTotals.value = { nodes: ndata.total || 0, edges: edata.total || 0 }
+    graphHasMore.value = !!(ndata.hasMore || edata.hasMore)
     stats.value = rst.code === 0 ? rst.data : null
     scenes.value = rsc.code === 0 ? (rsc.data || []) : []
     lastLatency.value = Math.round(performance.now() - t0)
-    selected.value = null; selectedEdge.value = null; pathInfo.value = null; queryResult.value = null; aiHits.value = null
-    Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
-    Object.keys(hiddenNodes).forEach(k => delete hiddenNodes[k])
-    zoom.value = 1; pan.x = 0; pan.y = 0
-    const first = allNodes.value[0]
-    if (first) selected.value = first.id
+    if (!append) {
+      selected.value = null; selectedEdge.value = null; pathInfo.value = null
+      queryResult.value = null; aiHits.value = null
+      Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
+      Object.keys(hiddenNodes).forEach(k => delete hiddenNodes[k])
+      zoom.value = 1; pan.x = 0; pan.y = 0
+      const first = allNodes.value[0]
+      if (first) selected.value = first.id
+    }
     await nextTick(); measure(); layoutKey.value++
   } catch (e) { error.value = '加载图谱失败：' + e.message }
   finally { loading.value = false }
 }
+function reloadGraph() { loadGraph() }
+async function loadMoreGraph() {
+  if (!graphHasMore.value || loading.value) return
+  graphPage.value++
+  await loadGraph({ append: true })
+}
+let graphFilterTimer = null
+watch(graphQ, () => {
+  clearTimeout(graphFilterTimer)
+  graphFilterTimer = setTimeout(() => { if (graphId.value) loadGraph() }, 450)
+})
 async function onSpaceChange() {
   const list = spaceGraphs.value
   graphId.value = list.length ? list[0].id : 0
@@ -1306,6 +1501,73 @@ function browserGo(step) {
   browserPage.value = next
   loadBrowser()
 }
+
+// ===== 法规语义层：统计 / 法律 / 条文 / 要素 / 图谱跳转 =====
+async function loadLegalData() {
+  legalLoading.value = true
+  try {
+    const [rs, rl] = await Promise.all([
+      legalStatsApi(),
+      legalLawsApi({ jurisdiction: legalJurisdiction.value, q: legalLawQ.value }),
+    ])
+    if (rs.code !== 0) throw new Error(rs.detail || '法规统计加载失败')
+    if (rl.code !== 0) throw new Error(rl.detail || '法律列表加载失败')
+    legalData.value = rs.data || { legal: {}, graphs: [] }
+    legalLaws.value = rl.data || []
+    if (selectedLawId.value && !legalLaws.value.some(l => Number(l.id) === Number(selectedLawId.value))) selectedLawId.value = 0
+    await loadLegalArticles()
+  } catch (e) { toast('法规数据加载失败：' + e.message) }
+  finally { legalLoading.value = false }
+}
+async function loadLegalArticles() {
+  try {
+    const [ra, re] = await Promise.all([
+      legalArticlesApi({ lawId: selectedLawId.value, q: legalArticleQ.value, limit: 200 }),
+      legalElementsApi({ elemType: legalElemType.value, limit: 200 }),
+    ])
+    if (ra.code !== 0) throw new Error(ra.detail || '条文加载失败')
+    if (re.code !== 0) throw new Error(re.detail || '要素加载失败')
+    legalArticles.value = ra.data || []
+    legalElements.value = re.data || []
+  } catch (e) { toast('条文/要素加载失败：' + e.message) }
+}
+function selectLaw(l) {
+  selectedLawId.value = Number(selectedLawId.value) === Number(l.id) ? 0 : Number(l.id)
+  legalArticleQ.value = ''
+  loadLegalArticles()
+}
+function resetLegalFilters() {
+  selectedLawId.value = 0
+  legalArticleQ.value = ''
+  legalElemType.value = ''
+  loadLegalArticles()
+}
+async function openLegalGraph(g) {
+  spaceId.value = Number(g.spaceId)
+  graphId.value = Number(g.graphId)
+  view.value = 'graph'
+  await loadGraph()
+  toast(`已切换：${g.spaceName} / ${g.name}`)
+}
+async function locateLegalArticle(a) {
+  const g = legalGraphs.value.find(x => Number(x.graphId) === Number(graphId.value)) || legalGraphs.value[0]
+  if (!g) { toast('尚未生成法规图谱'); return }
+  if (Number(graphId.value) !== Number(g.graphId)) {
+    spaceId.value = Number(g.spaceId)
+    graphId.value = Number(g.graphId)
+    await loadGraph()
+  }
+  browserType.value = ''
+  browserRel.value = ''
+  browserStatus.value = ''
+  browserQ.value = String(a.article_no || '')
+  browserTab.value = 'nodes'
+  browserPage.value = 1
+  view.value = 'data'
+  await loadBrowser()
+  toast(`已在「${g.spaceName}」数据视图查找条号 ${a.article_no || a.id}`)
+}
+
 function toggleEntityFold(id) { foldedEntities[id] = !foldedEntities[id] }
 function distWidth(count) {
   const max = Math.max(1, ...(modelData.value.edges_by_type || []).map(r => r.count || 0))
@@ -1386,6 +1648,7 @@ async function delEntity(entity) {
 watch(view, (v) => {
   if (v === 'model') loadEntityModel()
   else if (v === 'data') loadBrowser()
+  else if (v === 'legal') loadLegalData()
 })
 watch(graphId, () => {
   Object.keys(foldedEntities).forEach(k => delete foldedEntities[k])
@@ -1703,7 +1966,7 @@ onMounted(async () => {
     ro.observe(stageRef.value)
   }
 })
-onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
+onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer); clearTimeout(graphFilterTimer) })
 </script>
 
 <style scoped>
@@ -1755,6 +2018,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
   width: 100%; height: 32px; border: 1px solid var(--line); border-radius: 6px;
   padding: 0 10px; font-size: 12.5px; outline: none; background: #fff; color: var(--ink);
 }
+.v2-input.sm { width: 190px; height: 30px; font-size: 11.5px }
 .v2-input:focus { border-color: var(--kg); box-shadow: 0 0 0 3px var(--kg-soft) }
 .v2-textarea { height: auto; padding: 8px 10px; resize: vertical; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.5 }
 .v2-btn {
@@ -2087,4 +2351,38 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer) })
 .v2-prop-cell { max-width: 300px; overflow: hidden; text-overflow: ellipsis; color: #64748b; font-size: 11px }
 .v2-triple { display: inline-flex; align-items: center; gap: 6px }
 .v2-triple em { font-style: normal; color: var(--kg); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px }
+/* 法规语义层视图（法规图谱） */
+.v2-legal { position: relative; width: 100%; height: 100%; overflow: auto; display: flex; flex-direction: column; background: #fbfcfe }
+.v2-legal-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #fff; border-bottom: 1px solid var(--line); flex-shrink: 0 }
+.v2-legal-quick { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--line2); flex-shrink: 0; flex-wrap: wrap }
+.v2-legal-graph-btn {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 6px 12px; border: 1px solid var(--line); border-radius: 7px; background: #fff; cursor: pointer;
+}
+.v2-legal-graph-btn:hover { border-color: var(--kg); background: #fbfefd }
+.v2-legal-graph-btn.on { border-color: var(--kg); background: var(--kg-soft) }
+.v2-legal-graph-btn b { font-size: 12px; color: var(--ink) }
+.v2-legal-graph-btn small { font-size: 10px; color: var(--faint) }
+.v2-legal-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 10px 14px; flex-shrink: 0 }
+.v2-legal-stats > div { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px }
+.v2-legal-stats span { font-size: 10.5px; color: #64748b }
+.v2-legal-stats b { display: block; font-size: 18px; color: var(--kg-dark); margin-top: 2px; font-variant-numeric: tabular-nums }
+.v2-legal-grid { flex: 1; min-height: 360px; display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); gap: 10px; padding: 0 14px 14px }
+.v2-legal-panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: #fff; border: 1px solid var(--line); border-radius: 8px; overflow: hidden }
+.v2-legal-filter { display: flex; align-items: center; gap: 6px; padding: 0 10px 8px; border-bottom: 1px solid var(--line2); flex-shrink: 0; flex-wrap: wrap }
+.v2-legal-filter .v2-input { width: 130px; height: 30px }
+.v2-legal-filter .v2-select.sm { width: 120px; height: 30px }
+.v2-legal-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px }
+.v2-legal-law { display: flex; align-items: flex-start; gap: 7px; padding: 7px 8px; border-radius: 6px; cursor: pointer; font-size: 11.5px }
+.v2-legal-law:hover { background: #f7fafe }
+.v2-legal-law.on { background: var(--kg-soft) }
+.v2-legal-law-main { min-width: 0; flex: 1 }
+.v2-legal-law-main b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px }
+.v2-legal-law-main small { display: block; color: var(--faint); margin-top: 2px; font-size: 10px }
+.v2-legal-table-wrap { flex: 1; min-height: 180px; overflow: auto }
+.v2-legal-table { width: 100%; border-collapse: collapse; font-size: 11px }
+.v2-legal-table th { position: sticky; top: 0; background: #f7fafe; text-align: left; padding: 7px 9px; color: #64748b; font-weight: 500; border-bottom: 1px solid var(--line); white-space: nowrap }
+.v2-legal-table td { padding: 7px 9px; border-bottom: 1px solid var(--line2); vertical-align: top }
+.v2-legal-content { max-width: 460px; color: #475569; line-height: 1.55; white-space: normal; word-break: break-word }
+.v2-legal-elements { max-height: 180px; overflow: auto; border-top: 1px solid var(--line) }
 </style>

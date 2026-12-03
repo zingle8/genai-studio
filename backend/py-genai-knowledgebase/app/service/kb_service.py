@@ -56,6 +56,9 @@ class KbService(abc.ABC):
     def semantic_search(self, kid: int, q: str, top_k: int = 5) -> dict: ...
 
     @abc.abstractmethod
+    def keyword_search(self, kid: int, q: str, top_k: int = 5) -> dict: ...
+
+    @abc.abstractmethod
     def search_multi(self, space_id: int = 0, kb_id: int = 0, q: str = "", top_k: int = 5, mode: str = "kw") -> dict: ...
 
     # ===== v2 增量能力 =====
@@ -98,6 +101,27 @@ class KbService(abc.ABC):
     @abc.abstractmethod
     def hits(self, kid: int) -> dict: ...
 
+    # ===== 金融法律法规（真实抓取官方正文，分层入库）=====
+    @abc.abstractmethod
+    def legal_sources(self) -> dict: ...
+
+    @abc.abstractmethod
+    def legal_ingest(self, scope: str = "cn", db_type: str = "pg") -> dict: ...
+
+    # ===== 婚姻法大全（独立空间）=====
+    @abc.abstractmethod
+    def marriage_sources(self) -> dict: ...
+
+    # ===== 向量化（问题/原因/回复 各一个 1024 维向量）=====
+    @abc.abstractmethod
+    def kb_vectors(self, kid: int) -> dict: ...
+
+    @abc.abstractmethod
+    def kb_vectorize(self, kid: int, batch: int = 500) -> dict: ...
+
+    @abc.abstractmethod
+    def kb_vector_search(self, kid: int, q: str, top_k: int = 5, field: str = "reply") -> dict: ...
+
     # ===== 黄金答案库（golden_answer）=====
     @abc.abstractmethod
     def answer_create(self, kid: int, b) -> dict: ...
@@ -107,6 +131,12 @@ class KbService(abc.ABC):
 
     @abc.abstractmethod
     def answer_list(self, kid: int, page: int = 1, size: int = 10) -> dict: ...
+
+    @abc.abstractmethod
+    def answer_vectorize(self, kid: int = 0, limit: int = 0) -> dict: ...
+
+    @abc.abstractmethod
+    def answer_vector_search(self, kid: int, q: str, top_k: int = 5, field: str = "question") -> dict: ...
 
     @abc.abstractmethod
     def answer_update(self, kid: int, aid: int, b) -> dict: ...

@@ -80,6 +80,41 @@ def create_routers(service):
     async def kb_create(b: KbIn):
         return {"code": 0, "data": service.kb_create(b)}
 
+    @router.get("/api/kb/legal/sources")
+    async def legal_sources():
+        """列出已配置的法律来源与抓取自检结果"""
+        return {"code": 0, "data": service.legal_sources()}
+
+    @router.post("/api/kb/legal/ingest")
+    async def legal_ingest(scope: str = "cn", db_type: str = "pg"):
+        """抓取并入库法律正文。
+
+        scope: cn（中国大陆+上海+深圳）/ all（含港澳台新澳）/ marriage（婚姻法大全，独立空间）
+        """
+        return {"code": 0, "data": service.legal_ingest(scope, db_type)}
+
+    @router.get("/api/kb/legal/marriage/sources")
+    async def marriage_sources():
+        """列出「婚姻法大全」各法域法律来源清单"""
+        return {"code": 0, "data": service.marriage_sources()}
+
+    # ===== 向量化（问题/原因/回复 各一个 1024 维向量）=====
+    # 需注册在 /api/kb/{kid} 之前，避免 kid 抢占路径
+    @router.get("/api/kb/{kid}/vectors")
+    async def kb_vectors(kid: int):
+        """向量表统计：分块数、q/a/reply 三个向量列非空数、维度"""
+        return {"code": 0, "data": service.kb_vectors(kid)}
+
+    @router.post("/api/kb/{kid}/vectorize")
+    async def kb_vectorize(kid: int, batch: int = 500):
+        """为全部分块生成向量（幂等，可增量补齐）"""
+        return {"code": 0, "data": service.kb_vectorize(kid, batch)}
+
+    @router.get("/api/kb/{kid}/vector_search")
+    async def kb_vector_search(kid: int, q: str, top_k: int = 5, field: str = "reply"):
+        """向量检索：按 q/a/reply 向量列做 pgvector 余弦相似度检索"""
+        return {"code": 0, "data": service.kb_vector_search(kid, q, top_k, field)}
+
     @router.put("/api/kb/{kid}")
     async def kb_update(kid: int, b: KbIn):
         return {"code": 0, "data": service.kb_update(kid, b)}
@@ -162,6 +197,16 @@ def create_routers(service):
     async def answer_list(kid: int, page: int = 1, size: int = 20):
         return {"code": 0, "data": service.answer_list(kid, page, size)}
 
+    @router.post("/api/kb/{kid}/answers/vectorize")
+    async def answer_vectorize(kid: int, limit: int = 0):
+        """补齐历史问答的 question/reason/answer 三字段 1024 维向量（幂等）"""
+        return {"code": 0, "data": service.answer_vectorize(kid, limit)}
+
+    @router.get("/api/kb/{kid}/answers/vector_search")
+    async def answer_vector_search(kid: int, q: str, top_k: int = 5, field: str = "question"):
+        """基于向量的黄金答案检索；field=question|reason|answer"""
+        return {"code": 0, "data": service.answer_vector_search(kid, q, top_k, field)}
+
     @router.put("/api/kb/{kid}/answers/{aid}")
     async def answer_update(kid: int, aid: int, b: AnswerIn):
         return {"code": 0, "data": service.answer_update(kid, aid, b)}
@@ -206,6 +251,14 @@ def create_routers(service):
         if not q.strip():
             raise HTTPException(400, "q 不能为空")
         r = service.semantic_search(kid, q, top_k)
+        return {"code": 0, "data": r["hits"], "total": len(r["hits"]), "backend": r["backend"]}
+
+    @router.get("/api/kb/{kid}/keyword_search")
+    async def kb_keyword_search(kid: int, q: str, top_k: int = 5):
+        """关键词检索：名称/标签/QA 结构化字段优先，区别于正文全文检索"""
+        if not q.strip():
+            raise HTTPException(400, "q 不能为空")
+        r = service.keyword_search(kid, q, top_k)
         return {"code": 0, "data": r["hits"], "total": len(r["hits"]), "backend": r["backend"]}
 
     return _mount_v2_alias(router, "/api/kb")

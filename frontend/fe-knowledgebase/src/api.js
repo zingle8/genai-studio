@@ -115,6 +115,18 @@ export async function kbSearchFull(kid, q, topK = 5, semantic = false) {
   }
 }
 
+/* 金融法律法规（真实抓取官方正文，按地域→法律→章节→条款分层入库） */
+export function kbLegalSources() { return reqKb('/api/kb/legal/sources') }
+export function kbLegalIngest(scope = 'cn', dbType = 'pg') {
+  return reqKb(`/api/kb/legal/ingest?scope=${encodeURIComponent(scope)}&db_type=${encodeURIComponent(dbType)}`, { method: 'POST' })
+}
+
+/* 婚姻法大全（独立空间；中国/澳门/香港/台湾/法国/美国/德国/新加坡） */
+export function kbMarriageSources() { return reqKb('/api/kb/legal/marriage/sources') }
+export function kbMarriageIngest(dbType = 'pg') {
+  return reqKb(`/api/kb/legal/ingest?scope=marriage&db_type=${encodeURIComponent(dbType)}`, { method: 'POST' })
+}
+
 /* 统一 RAG 查询（38109）：source_type = kb | graph | onto
    返回 { backend, hits: [{ title, content, score, meta }] } */
 export async function ragQuery(body) {

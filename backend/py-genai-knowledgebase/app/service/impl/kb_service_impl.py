@@ -9,6 +9,18 @@ from app.mapper import kb_mapper as storage
 from app.service.kb_service import KbService
 
 
+# 历史法规 → 现行法兜底：旧《婚姻法》已被《民法典》婚姻家庭编取代
+CURRENT_LAW_TRIGGERS = ("冷静期", "离婚登记", "协议离婚", "撤回离婚登记", "离婚证", "婚姻家庭编")
+
+
+def _needs_current_law_expansion(q: str, kb_name: str) -> bool:
+    if not kb_name or "民法典" in kb_name or "婚姻家庭编" in kb_name:
+        return False
+    if "婚姻法" not in kb_name:
+        return False
+    return any(t in (q or "") for t in CURRENT_LAW_TRIGGERS)
+
+
 class KbServiceImpl(KbService):
 
     # ===== 选项与连通性 =====
@@ -330,7 +342,162 @@ class KbServiceImpl(KbService):
         kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
         if not kb:
             raise HTTPException(404, "知识库不存在")
-        return self._search_sem_multi([kb], q, top_k)
+        r = self._search_sem_multi([kb], q, top_k)
+        if not _needs_current_law_expansion(q, kb.get("name") or ""):
+            return r
+
+        # 历史《婚姻法》库不含现行冷静期规则，补充同法域《民法典》命中并标注来源
+        jurisdiction = (kb.get("name") or "").split("_", 1)[0]
+        siblings = storage.rows(
+            "SELECT * FROM tb_kb WHERE space_id=? AND id<>? ORDER BY id",
+            (kb.get("space_id", 0), kid))
+        targets = [s for s in siblings
+                   if (s.get("name") or "").startswith(jurisdiction + "_")
+                   and ("民法典" in s.get("name", "") or "婚姻家庭编" in s.get("name", ""))][:2]
+        extra = []
+        for s in targets:
+            try:
+                sr = self._search_sem_multi([s], q, top_k)
+                for h in sr.get("hits", []):
+                    h = dict(h)
+                    h["meta"] = f"现行法·{s.get('name') or ''} / chunk #{h.get('idx', '?')}"
+                    extra.append(h)
+            except Exception:
+                continue
+        if extra:
+            extra.sort(key=lambda x: -(x.get("score") or 0))
+            r["hits"] = (extra[:top_k] + r.get("hits", []))[:top_k]
+            r["backend"] = (r.get("backend") or "semantic") + "+current-law"
+        return r
+
+    def keyword_search(self, kid: int, q: str, top_k: int = 5) -> dict:
+        """关键词检索：分块名称/标签/QA 结构化字段优先，正文命中次之。"""
+        kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if not kb:
+            raise HTTPException(404, "知识库不存在")
+        terms = storage._split_terms(q)
+        chunks = storage.rows(
+            "SELECT id, doc_id, idx, content, name, qa, tags FROM tb_kb_chunk WHERE kb_id=?", (kid,))
+        scored = []
+        for c in chunks:
+            name = (c.get("name") or "").lower()
+            qa = (c.get("qa") or "").lower()
+            tags = (c.get("tags") or "").lower()
+            content = (c.get("content") or "").lower()
+            score = 0
+            for t in terms:
+                tl = (t or "").lower()
+                if not tl:
+                    continue
+                if tl in name:
+                    score += 3
+                if tl in tags:
+                    score += 2
+                if tl in qa:
+                    score += 2
+                if tl in content:
+                    score += 1
+            if score <= 0:
+                continue
+            doc = storage.one("SELECT name FROM tb_kb_doc WHERE id=?", (c["doc_id"],))
+            scored.append({"chunkId": c["id"], "docId": c["doc_id"],
+                           "doc": doc["name"] if doc else "", "idx": c["idx"],
+                           "score": score, "content": (c.get("content") or "")[:400],
+                           "meta": "keyword"})
+        scored.sort(key=lambda x: -x["score"])
+        return {"hits": scored[:top_k], "backend": "keyword"}
+
+    # ===== 向量化：问题/原因/回复 三字段各一个 1024 维向量 =====
+    def kb_vectors(self, kid: int) -> dict:
+        """知识库向量表统计：分块数、q/a/reply 三个向量列的非空数、维度。"""
+        from app.service import kb_vector
+        kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if not kb:
+            raise HTTPException(404, "知识库不存在")
+        if kb.get("db_type") != "pg":
+            return {"kbId": kid, "kbName": kb["name"], "backend": kb.get("db_type"),
+                    "supported": False, "reason": "仅 pg 存储支持 pgvector"}
+        try:
+            st = kb_vector.vec_stats(kb, kid)
+        except Exception as e:
+            return {"kbId": kid, "kbName": kb["name"], "backend": "pg", "supported": True,
+                    "error": f"{type(e).__name__}: {e}"}
+        st.update({"kbId": kid, "kbName": kb["name"], "backend": "pg", "supported": True,
+                   "model": settings.embedding_model, "dim": kb_vector.EMBED_DIM})
+        return st
+
+    def kb_vectorize(self, kid: int, batch: int = 500) -> dict:
+        """为知识库全部分块生成向量（问题 q / 原因 a / 回复 reply 各 1024 维）。
+
+        已存在的向量会跳过（按 chunk_id 幂等），可反复调用增量补齐。
+        """
+        from app.service import kb_vector
+        kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if not kb:
+            raise HTTPException(404, "知识库不存在")
+        if kb.get("db_type") != "pg":
+            raise HTTPException(400, "仅 pg 存储支持向量化")
+
+        chunks = storage.rows(
+            "SELECT id, doc_id, content, chunk_type, name, qa FROM tb_kb_chunk "
+            "WHERE kb_id=? ORDER BY doc_id, idx", (kid,))
+        if not chunks:
+            return {"kbId": kid, "kbName": kb["name"], "vectors": 0, "skipped": 0,
+                    "total": 0, "dim": kb_vector.EMBED_DIM, "model": settings.embedding_model}
+
+        try:
+            done = set()
+            with kb_vector._pg_conn_ctx(kb) as c:
+                cur = c.cursor()
+                cur.execute(f"SELECT chunk_id FROM kb_{kid}_vectors WHERE chunk_id IS NOT NULL")
+                done = {r[0] for r in cur.fetchall()}
+        except Exception:
+            done = set()
+
+        todo = [c for c in chunks if c["id"] not in done]
+        written, failed = 0, []
+        for i in range(0, len(todo), batch):
+            part = todo[i:i + batch]
+            vrows = []
+            for c in part:
+                try:
+                    qa = json.loads(c.get("qa") or "{}")
+                except Exception:
+                    qa = {}
+                vrows.append({
+                    "doc_id": c.get("doc_id"), "chunk_id": c["id"],
+                    "chunk_type": c.get("chunk_type") or "general",
+                    "name": c.get("name") or "",
+                    "content": c.get("content") or "",
+                    "q": qa.get("q") or "", "a": qa.get("a") or "",
+                    "reply": c.get("content") or "",
+                })
+            try:
+                written += kb_vector.insert_vectors(kb, kid, vrows)
+            except Exception as e:
+                failed.append(f"{type(e).__name__}: {e}")
+        st = kb_vector.vec_stats(kb, kid)
+        return {"kbId": kid, "kbName": kb["name"], "vectors": written,
+                "skipped": len(done), "total": len(chunks),
+                "dim": kb_vector.EMBED_DIM, "model": settings.embedding_model,
+                "qVec": st.get("qVec"), "aVec": st.get("aVec"),
+                "replyVec": st.get("replyVec"), "failed": failed}
+
+    def kb_vector_search(self, kid: int, q: str, top_k: int = 5,
+                         field: str = "reply") -> dict:
+        """向量检索：按 q/a/reply 三个向量列之一做 pgvector 余弦相似度检索。"""
+        from app.service import kb_vector
+        kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if not kb:
+            raise HTTPException(404, "知识库不存在")
+        if kb.get("db_type") != "pg":
+            raise HTTPException(400, "仅 pg 存储支持向量检索")
+        try:
+            hits = kb_vector.vector_search(kb, kid, q, top_k=top_k, field=field)
+        except Exception as e:
+            raise HTTPException(503, f"向量检索失败：{type(e).__name__}: {e}")
+        return {"hits": hits, "field": field, "backend": "pgvector:" + settings.embedding_model,
+                "dim": kb_vector.EMBED_DIM}
 
     @staticmethod
     def _normalize(vec) -> list:
@@ -474,6 +641,46 @@ class KbServiceImpl(KbService):
         self._require_kb(kid)
         return storage.answer_list(kid, page, size)
 
+    def answer_vectorize(self, kid=0, limit=0) -> dict:
+        """补齐历史问答的 question/reason/answer 三字段向量（幂等）。"""
+        if kid:
+            self._require_kb(kid)
+        r = storage.answer_backfill_vectors(kid, limit)
+        r["stats"] = storage.answer_vector_stats(kid)
+        return r
+
+    def answer_vector_search(self, kid, q, top_k=5, field="question") -> dict:
+        """基于 bge-m3 向量的黄金答案检索（question/reason/answer 三选一）。"""
+        self._require_kb(kid)
+        from app.service import kb_vector
+        if field not in ("question", "reason", "answer"):
+            raise HTTPException(400, "field 仅支持 question / reason / answer")
+        try:
+            qv = kb_vector.embed_one(q)
+        except Exception as e:
+            raise HTTPException(503, f"向量生成失败：{type(e).__name__}: {e}")
+        if not qv:
+            raise HTTPException(503, "向量服务未返回向量")
+        qn = self._normalize(qv)
+        col = {"question": "question_vector", "reason": "reason_vector",
+               "answer": "answer_vector"}[field]
+        hits = []
+        for r in storage.answers_for_vector_search(kid, field):
+            try:
+                v = json.loads(r.get(col) or "[]")
+            except Exception:
+                continue
+            if not v:
+                continue
+            score = sum(a * b for a, b in zip(qn, self._normalize(v)))
+            out = storage.answer_out(r)
+            out["score"] = round(score, 4)
+            out["matchField"] = field
+            hits.append(out)
+        hits.sort(key=lambda x: x["score"], reverse=True)
+        return {"hits": hits[:top_k], "field": field,
+                "backend": "bge-m3:cosine", "dim": kb_vector.EMBED_DIM}
+
     def answer_update(self, kid, aid, b) -> dict:
         kb = self._require_kb(kid)
         old = storage.answer_get(kid, aid)
@@ -506,3 +713,113 @@ class KbServiceImpl(KbService):
                 pass  # 后端不可用不阻断问答删除
             storage.run("DELETE FROM tb_kb_doc WHERE id=? AND kb_id=?", (old["docId"], kid))
         storage.answer_delete(kid, aid)
+
+    # ===== 金融法律法规（真实抓取官方正文，按地域→法律→章节→条款分层入库）=====
+    # 各法域的正文模块：模块名 → (导出变量, 法域键)
+    _LEGAL_MODULES = (
+        ("legal_sources_tw", "TW_LEGAL_DOCS", "tw"),
+        ("legal_sources_hk_data", "HK_LEGAL_DOCS", "hk"),
+        ("legal_sources_sg_data", "SG_LEGAL_DOCS", "sg"),
+        ("legal_sources_mo_data", "MO_LEGAL_DOCS", "mo"),
+    )
+
+    # ===== 婚姻法大全（独立空间，中国/澳门/香港/台湾/法国/美国/德国/新加坡）=====
+    _MARRIAGE_MODULE = ("legal_sources_marriage_data", "MARRIAGE_LEGAL_DOCS")
+
+    def legal_sources(self) -> dict:
+        """列出已配置的法律来源清单（含官方来源 URL 与期望条文数）"""
+        from app.service.legal_fetcher_cn import CN_LAW_SOURCES, CN_EXPECT_ARTICLES
+        out = {"cn": [{"jurisdiction": j, "law": l, "sourceUrl": u,
+                       "expectArticles": CN_EXPECT_ARTICLES.get(l)}
+                      for j, l, u in CN_LAW_SOURCES]}
+        for mod_name, attr, region in self._LEGAL_MODULES:
+            try:
+                mod = __import__(f"app.service.{mod_name}", fromlist=[attr])
+                docs = getattr(mod, attr, []) or []
+                out[region] = [
+                    {"jurisdiction": d.get("jurisdiction"), "law": d.get("law"),
+                     "articleCount": sum(len(c.get("articles") or []) for c in d.get("chapters") or []),
+                     "sourceUrl": d.get("source_url", "")} for d in docs]
+            except Exception as e:
+                out[region] = {"error": f"{type(e).__name__}: {e}"}
+        # 婚姻法大全来源清单
+        try:
+            mod_name, attr = self._MARRIAGE_MODULE
+            mod = __import__(f"app.service.{mod_name}", fromlist=[attr])
+            docs = getattr(mod, attr, []) or []
+            out["marriage"] = [
+                {"jurisdiction": d.get("jurisdiction"), "law": d.get("law"),
+                 "articleCount": sum(len(c.get("articles") or []) for c in d.get("chapters") or []),
+                 "sourceUrl": d.get("source_url", "")} for d in docs]
+        except Exception as e:
+            out["marriage"] = {"error": f"{type(e).__name__}: {e}"}
+        return out
+
+    def marriage_sources(self) -> dict:
+        """列出「婚姻法大全」的来源清单（各法域法律与官方来源 URL、条文数）。"""
+        mod_name, attr = self._MARRIAGE_MODULE
+        mod = __import__(f"app.service.{mod_name}", fromlist=[attr])
+        docs = getattr(mod, attr, []) or []
+        by_juris = {}
+        for d in docs:
+            by_juris.setdefault(d.get("jurisdiction"), []).append({
+                "law": d.get("law"),
+                "articleCount": sum(len(c.get("articles") or []) for c in d.get("chapters") or []),
+                "sourceUrl": d.get("source_url", "")})
+        return {"spaceName": "婚姻法大全",
+                "lawCount": len(docs),
+                "articleCount": sum(sum(len(c.get("articles") or []) for c in d.get("chapters") or [])
+                                    for d in docs),
+                "jurisdictions": by_juris}
+
+    def legal_ingest(self, scope: str = "cn", db_type: str = "pg") -> dict:
+        """抓取法律正文并分层入库，返回统计与逐条结果"""
+        from app.service import legal_ingest as ing
+
+        # ===== 婚姻法大全：独立空间，不复用金融法规空间 =====
+        if scope in ("marriage", "marriage_all"):
+            return self._marriage_ingest(db_type)
+
+        from app.service.legal_fetcher_cn import collect_cn
+
+        docs, failed = [], []
+        if scope in ("cn", "all"):
+            d, f = collect_cn()
+            docs += d
+            failed += [("中国/地方", law, err) for law, err in f]
+
+        for mod_name, attr, region in self._LEGAL_MODULES:
+            if scope not in ("all", region):
+                continue
+            try:
+                mod = __import__(f"app.service.{mod_name}", fromlist=[attr])
+                docs += list(getattr(mod, attr, []) or [])
+            except Exception as e:
+                failed.append((mod_name, "-", f"{type(e).__name__}: {e}"))
+
+        if not docs:
+            return {"spaceName": ing.LEGAL_SPACE_NAME, "kbCount": 0, "totalChunks": 0,
+                    "results": [], "failed": failed}
+        r = ing.ingest_all(docs, db_type)
+        r["failed"] = failed + list(r.get("failed") or [])
+        return r
+
+    def _marriage_ingest(self, db_type: str = "pg") -> dict:
+        """把「婚姻法大全」各法域法律入库（独立空间 + 三向量写入）。"""
+        from app.service import legal_ingest as ing
+        mod_name, attr = self._MARRIAGE_MODULE
+        failed = []
+        try:
+            mod = __import__(f"app.service.{mod_name}", fromlist=[attr])
+            docs = list(getattr(mod, attr, []) or [])
+        except Exception as e:
+            return {"spaceName": ing.MARRIAGE_SPACE_NAME, "kbCount": 0, "totalChunks": 0,
+                    "results": [], "failed": [(mod_name, "-", f"{type(e).__name__}: {e}")]}
+        if not docs:
+            return {"spaceName": ing.MARRIAGE_SPACE_NAME, "kbCount": 0, "totalChunks": 0,
+                    "results": [], "failed": failed}
+        space_id = ing.ensure_marriage_space()
+        r = ing.ingest_all(docs, db_type, space_id=space_id, domain_tag="婚姻法大全")
+        r["failed"] = failed + list(r.get("failed") or [])
+        r["vectorCount"] = sum(x.get("vectors", 0) for x in r.get("results") or [])
+        return r

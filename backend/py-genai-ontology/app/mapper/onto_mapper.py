@@ -424,6 +424,50 @@ def init_db():
           id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL, name TEXT NOT NULL,
           ttype TEXT DEFAULT 'Interval', rel TEXT DEFAULT '', owner TEXT DEFAULT '',
           pos INTEGER DEFAULT 0, width INTEGER DEFAULT 10, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS tb_foundry_object_type(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL,
+          api_name TEXT NOT NULL, label TEXT DEFAULT '', primary_key TEXT DEFAULT '',
+          source_table TEXT DEFAULT '', description TEXT DEFAULT '',
+          required_props TEXT DEFAULT '[]', meta TEXT DEFAULT '{}',
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(ontology_id, api_name));
+        CREATE TABLE IF NOT EXISTS tb_foundry_link_type(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL,
+          api_name TEXT NOT NULL, label TEXT DEFAULT '',
+          source_object TEXT NOT NULL, target_object TEXT NOT NULL,
+          cardinality TEXT DEFAULT 'many', inverse_name TEXT DEFAULT '',
+          required INTEGER DEFAULT 0, description TEXT DEFAULT '', meta TEXT DEFAULT '{}',
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(ontology_id, api_name));
+        CREATE TABLE IF NOT EXISTS tb_foundry_property_type(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL,
+          api_name TEXT NOT NULL, object_type TEXT NOT NULL,
+          data_type TEXT DEFAULT 'string', cardinality TEXT DEFAULT 'one',
+          required INTEGER DEFAULT 0, source_column TEXT DEFAULT '',
+          description TEXT DEFAULT '', meta TEXT DEFAULT '{}',
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(ontology_id, api_name, object_type));
+        CREATE TABLE IF NOT EXISTS tb_foundry_action_type(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL,
+          api_name TEXT NOT NULL, label TEXT DEFAULT '', object_type TEXT DEFAULT '',
+          status_from TEXT DEFAULT '', status_to TEXT DEFAULT '',
+          side_effect TEXT DEFAULT '', rule_ref TEXT DEFAULT '',
+          description TEXT DEFAULT '', meta TEXT DEFAULT '{}',
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(ontology_id, api_name));
+        CREATE TABLE IF NOT EXISTS tb_foundry_lineage(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL,
+          source_kind TEXT DEFAULT 'table', source_name TEXT DEFAULT '', source_field TEXT DEFAULT '',
+          target_kind TEXT DEFAULT 'property', target_name TEXT DEFAULT '', target_field TEXT DEFAULT '',
+          transform TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS tb_owl_check_report(
+          id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL,
+          profile TEXT DEFAULT 'OWL 2 DL', consistent INTEGER DEFAULT 1,
+          errors INTEGER DEFAULT 0, warnings INTEGER DEFAULT 0,
+          report TEXT DEFAULT '{}', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS idx_foundry_obj_onto ON tb_foundry_object_type(ontology_id);
+        CREATE INDEX IF NOT EXISTS idx_foundry_link_onto ON tb_foundry_link_type(ontology_id);
+        CREATE INDEX IF NOT EXISTS idx_owl_report_onto ON tb_owl_check_report(ontology_id, id DESC);
         CREATE TABLE IF NOT EXISTS tb_audit_log(
           id SERIAL PRIMARY KEY,
           module TEXT NOT NULL DEFAULT 'ontology',

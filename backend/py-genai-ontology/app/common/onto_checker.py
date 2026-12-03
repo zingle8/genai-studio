@@ -5,6 +5,13 @@ from app.mapper.onto_mapper import rows
 # 基数严格度：one(非空一对一) > many > many(可空)；nullable 放宽 = 更松
 _STRICT = {("one", 0): 3, ("one", 1): 2, ("many", 0): 1, ("many", 1): 0}
 
+# xsd/rdf/owl 前缀为数据类型值域，不是本体类；数据属性不应参与类引用与对象属性基数冲突检查
+_DATATYPE_PREFIXES = ("xsd:", "rdf:", "owl:")
+
+
+def is_datatype(name):
+    return str(name or "").startswith(_DATATYPE_PREFIXES)
+
 
 def strictness(card, nullable):
     return _STRICT.get((card, 1 if nullable else 0), 0)
@@ -31,7 +38,7 @@ def check_ontology(oid):
         if r["subj_class"] not in names:
             issues.append({"level": "error", "code": "MISSING_CLASS",
                            "message": f"关系 {r['name']} 的主体类 {r['subj_class']} 未定义"})
-        if r["obj_class"] not in names:
+        if r["obj_class"] not in names and not is_datatype(r["obj_class"]):
             issues.append({"level": "error", "code": "MISSING_CLASS",
                            "message": f"关系 {r['name']} 的客体类 {r['obj_class']} 未定义"})
 
@@ -62,6 +69,8 @@ def check_ontology(oid):
     # 5. 同一 (subj, obj) 对上同一物理语义的基数矛盾（不同关系名但同对类，给出提示）
     pair = {}
     for r in rels:
+        if is_datatype(r["obj_class"]):
+            continue
         pair.setdefault((r["subj_class"], r["obj_class"]), []).append(r)
     for (s, o), rs in pair.items():
         strict_vals = {strictness(r["cardinality"], r["nullable"]) for r in rs if not r["inherits_from"]}

@@ -41,8 +41,16 @@ export async function graphList() { return api(gpath('/api/graphs/v2')) }
 export async function graphCreate(body) { return api(gpath('/api/graphs/v2'), { method: 'POST', body }) }
 export async function graphUpdate(gid, body) { return api(gpath(`/api/graphs/v2/${gid}`), { method: 'PUT', body }) }
 export async function graphDelete(gid) { return api(gpath(`/api/graphs/v2/${gid}`), { method: 'DELETE' }) }
-export async function graphNodes(gid) { return api(gpath(`/api/graphs/v2/${gid}/nodes`)) }
-export async function graphEdges(gid) { return api(gpath(`/api/graphs/v2/${gid}/edges`)) }
+export async function graphNodes(gid, params = {}) {
+  const { page = 1, size = 400, q = '', type = '' } = params || {}
+  const qs = `page=${page}&size=${size}&q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}`
+  return api(gpath(`/api/graphs/v2/${gid}/nodes?${qs}`))
+}
+export async function graphEdges(gid, params = {}) {
+  const { page = 1, size = 800, rel = '', q = '' } = params || {}
+  const qs = `page=${page}&size=${size}&rel=${encodeURIComponent(rel)}&q=${encodeURIComponent(q)}`
+  return api(gpath(`/api/graphs/v2/${gid}/edges?${qs}`))
+}
 export async function graphEntities(gid) { return api(gpath(`/api/graphs/v2/${gid}/entities`)) }
 export async function graphScenes(gid) { return api(gpath(`/api/graphs/v2/${gid}/scenes`)) }
 export async function graphSceneCreate(gid, body) { return api(gpath(`/api/graphs/v2/${gid}/scenes`), { method: 'POST', body }) }
@@ -84,3 +92,19 @@ export async function entityDelete(gid, eid) { return api(gpath(`/api/graphs/v2/
 /** ===== V2 AI / RAG 自然语言检索（统一 RAG 服务 38109） ===== */
 /** source_type: kb | graph | onto；返回 { backend, hits:[{title,content,score,meta}] } */
 export async function ragQuery(body) { return api(gpath('/api/rag/query'), { method: 'POST', body }) }
+
+/** ===== 法规图谱语义层（方案 B：语义表 + 图谱投影） ===== */
+export async function legalStats() { return api(gpath('/api/graphs/legal/stats')) }
+export async function legalLaws(params = {}) {
+  const { jurisdiction = '', q = '' } = params || {}
+  return api(gpath(`/api/graphs/legal/laws?jurisdiction=${encodeURIComponent(jurisdiction)}&q=${encodeURIComponent(q)}`))
+}
+export async function legalArticles(params = {}) {
+  const { lawId = 0, q = '', chapter = '', limit = 100 } = params || {}
+  return api(gpath(`/api/graphs/legal/articles?lawId=${lawId}&q=${encodeURIComponent(q)}&chapter=${encodeURIComponent(chapter)}&limit=${limit}`))
+}
+export async function legalElements(params = {}) {
+  const { articleId = 0, elemType = '', limit = 200 } = params || {}
+  return api(gpath(`/api/graphs/legal/elements?articleId=${articleId}&elemType=${encodeURIComponent(elemType)}&limit=${limit}`))
+}
+export async function legalArticleByChunk(kbId, chunkId) { return api(gpath(`/api/graphs/legal/article/by-chunk?kbId=${kbId}&chunkId=${chunkId}`)) }

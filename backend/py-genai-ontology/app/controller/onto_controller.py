@@ -78,9 +78,53 @@ def create_routers(service) -> APIRouter:
         service.onto_delete(oid)
         return {"code": 0}
 
+    # ========== DTS 金融交易本体（9+2 要素 + 7 阶段） ==========
+    @router.get("/api/onto/dts/stats")
+    async def dts_stats():
+        from app.service import dts_ontology_service as dts
+        return {"code": 0, "data": dts.stats()}
+
+    @router.post("/api/onto/dts/seed")
+    async def dts_seed():
+        """幂等创建/重建 dts金融交易 本体空间、本体与 OntoV2 9+2 要素。"""
+        from app.service import dts_ontology_service as dts
+        return {"code": 0, "data": dts.seed()}
+
+    # ========== OWL 架构检查 + Foundry 风格元模型 ==========
+    @router.get("/api/onto/owl/{oid}/check")
+    async def owl_check(oid: int):
+        from app.common.owl_architecture_checker import check as owl_checker
+        return {"code": 0, "data": owl_checker(oid, persist=True)}
+
+    @router.get("/api/onto/owl/{oid}/report")
+    async def owl_report(oid: int):
+        from app.common.owl_architecture_checker import latest
+        return {"code": 0, "data": latest(oid)}
+
+    @router.get("/api/onto/foundry/{oid}/model")
+    async def foundry_model(oid: int):
+        from app.service import foundry_service
+        m = foundry_service.model(oid)
+        m.pop("_objectNames", None); m.pop("_propByObj", None)
+        return {"code": 0, "data": m}
+
+    @router.post("/api/onto/foundry/{oid}/seed")
+    async def foundry_seed(oid: int, body: dict = {}):
+        from app.service import foundry_service
+        return {"code": 0, "data": foundry_service.seed_from_ontology(
+            oid, object_map=body.get("objectMap"), pk_map=body.get("pkMap"),
+            action_specs=body.get("actions"), lineage_specs=body.get("lineage"),
+            source_tables=body.get("sourceTables"), comment=body.get("comment", ""))}
+
+    @router.get("/api/onto/foundry/{oid}/check")
+    async def foundry_check(oid: int):
+        from app.service import foundry_service
+        return {"code": 0, "data": foundry_service.check(oid)}
+
     @router.get("/api/onto/{oid}/full")
-    async def onto_full(oid: int):
-        return {"code": 0, "data": service.onto_full(oid)}
+    async def onto_full(oid: int, limit: int = 0, q: str = ""):
+        """本体详情：limit>0 时按窗口返回（V2 工作台默认渐进加载）。"""
+        return {"code": 0, "data": service.onto_full(oid, limit, q)}
 
     # ========== 类 / 关系规则 / 映射 CRUD ==========
     @router.post("/api/onto/classes")
@@ -169,12 +213,14 @@ def create_routers(service) -> APIRouter:
         return {"code": 0}
 
     @router.get("/api/onto/graph-data")
-    async def graph_data(ds: int = 1):
-        return {"code": 0, "data": service.graph_data(ds)}
+    async def graph_data(ds: int = 1, limit: int = 0, q: str = "", type: str = ""):
+        """图数据窗口查询：limit>0 时只返回窗口并带 totals。"""
+        return {"code": 0, "data": service.graph_data(ds, limit, q, type)}
 
     @router.get("/api/onto/{oid}/view-graph")
-    async def view_graph(oid: int, ds: int = 1):
-        return {"code": 0, "data": service.view_graph(oid, ds)}
+    async def view_graph(oid: int, ds: int = 1, limit: int = 0, q: str = "", type: str = ""):
+        """本体投影图数据窗口查询。"""
+        return {"code": 0, "data": service.view_graph(oid, ds, limit, q, type)}
 
     # ========== 数据关系视图：统计 / 邻域（v2 别名自动挂载） ==========
     @router.get("/api/onto/{oid}/data-stats")
@@ -223,8 +269,8 @@ def create_routers(service) -> APIRouter:
 
     # ========== SHACL 依赖约束 ==========
     @router.get("/api/onto/{oid}/constraints")
-    async def constraints_list(oid: int):
-        return {"code": 0, "data": service.constraint_list(oid)}
+    async def constraints_list(oid: int, limit: int = 500):
+        return {"code": 0, "data": service.constraint_list(oid, limit)}
 
     @router.post("/api/onto/{oid}/constraints")
     async def constraints_add(oid: int, body: ConstraintIn):
@@ -249,8 +295,8 @@ def create_routers(service) -> APIRouter:
 
     # ========== SWRL 规则 ==========
     @router.get("/api/onto/{oid}/rules")
-    async def rules_list(oid: int):
-        return {"code": 0, "data": service.rule_list(oid)}
+    async def rules_list(oid: int, limit: int = 500):
+        return {"code": 0, "data": service.rule_list(oid, limit)}
 
     @router.post("/api/onto/{oid}/rules")
     async def rules_add(oid: int, body: RuleIn):
@@ -290,8 +336,8 @@ def create_routers(service) -> APIRouter:
         return {"code": 0, "data": service.event_delete(oid, eid)}
 
     @router.get("/api/onto/{oid}/individuals")
-    async def individuals_list(oid: int):
-        return {"code": 0, "data": service.individual_list(oid)}
+    async def individuals_list(oid: int, limit: int = 500):
+        return {"code": 0, "data": service.individual_list(oid, limit)}
 
     @router.post("/api/onto/{oid}/individuals")
     async def individuals_add(oid: int, body: IndividualIn):
@@ -310,8 +356,8 @@ def create_routers(service) -> APIRouter:
         return {"code": 0, "data": service.individual_check(oid)}
 
     @router.get("/api/onto/{oid}/timeline")
-    async def timeline(oid: int):
-        return {"code": 0, "data": service.timeline(oid)}
+    async def timeline(oid: int, limit: int = 500):
+        return {"code": 0, "data": service.timeline(oid, limit)}
 
     @router.post("/api/onto/{oid}/timeline")
     async def timeline_add(oid: int, body: TimelineIn):

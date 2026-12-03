@@ -94,6 +94,57 @@ def _query_terms(q: str) -> list:
     return terms
 
 
+# 历史法规 → 现行法兜底：旧《婚姻法》已被《民法典》婚姻家庭编取代，
+# 涉及协议离婚/冷静期等现行制度的问题需要补充同法域现行法召回。
+CURRENT_LAW_TRIGGERS = ("冷静期", "离婚登记", "协议离婚", "撤回离婚登记", "离婚证", "婚姻家庭编")
+
+
+def _needs_current_law_expansion(q: str, kb_name: str) -> bool:
+    if not kb_name or "民法典" in kb_name or "婚姻家庭编" in kb_name:
+        return False
+    if "婚姻法" not in kb_name:
+        return False
+    return any(t in (q or "") for t in CURRENT_LAW_TRIGGERS)
+
+
+SEARCH_MODES = ("fulltext", "semantic", "rag", "keyword")
+SEM_MAX_ITEMS = 500
+
+
+def _normalize_mode(mode):
+    m = (mode or "rag").strip().lower()
+    return {"full": "fulltext", "kw": "keyword", "ai": "rag"}.get(m, m)
+
+
+def _norm_vec(v):
+    vals = [float(x) for x in (v or [])]
+    n = sum(x * x for x in vals) ** 0.5
+    return [x / n for x in vals] if n else [0.0] * len(vals)
+
+
+async def _semantic_rank(cli, q, items, text_of, hit_of, top_k, model="bge-m3"):
+    """对任意候选集合做 embedding 余弦排序（供 graph / onto 语义模式复用）。"""
+    if not items:
+        return []
+    texts = [q] + [(text_of(x) or "")[:512] for x in items]
+    try:
+        r = await cli.post(EM_BASE + "/v1/embeddings",
+                           json={"input": texts, "model": model})
+        if r.status_code != 200:
+            raise RuntimeError(r.text[:120])
+        vecs = [d["embedding"] for d in r.json()["data"]]
+    except Exception as e:
+        raise HTTPException(503, f"语义检索不可用（embedding 服务）：{e}")
+    qv = _norm_vec(vecs[0])
+    scored = []
+    for item, v in zip(items, vecs[1:]):
+        vv = _norm_vec(v)
+        cos = sum(a * b for a, b in zip(qv, vv))
+        scored.append(hit_of(item, round(cos, 4)))
+    scored.sort(key=lambda h: -h["score"])
+    return scored[:top_k]
+
+
 class PipelineIn(BaseModel):
     name: str
     kb_id: int = 0
@@ -111,6 +162,7 @@ class QueryIn(BaseModel):
     source_id: int
     q: str
     top_k: int = 5
+    mode: str = "rag"                # fulltext | semantic | rag | keyword
 
 
 class EvalCase(BaseModel):
@@ -258,74 +310,224 @@ def create_router():
 
     @r.post("/api/rag/query")
     async def rag_query(b: QueryIn):
-        """统一 RAG 查询：kb 全文检索 / graph 关键词匹配节点+邻域子图 / onto 类目匹配"""
+        """统一查询：kb / graph / onto 均支持 fulltext / semantic / rag / keyword 四种模式。"""
         import re as _re, json as _json
         if not b.q.strip():
             raise HTTPException(400, "q 不能为空")
+        mode = _normalize_mode(b.mode)
+        if mode not in SEARCH_MODES:
+            raise HTTPException(400, f"mode 仅支持 {', '.join(SEARCH_MODES)}")
         terms = _query_terms(b.q)
         try:
-            async with httpx.AsyncClient(timeout=8) as cli:
+            async with httpx.AsyncClient(timeout=60) as cli:
                 if b.source_type == "kb":
-                    res = await cli.get(f"{KB_BASE}/api/kb/{b.source_id}/search",
-                                        params={"q": b.q, "top_k": b.top_k})
-                    if res.status_code != 200:
-                        raise HTTPException(400, "知识库检索失败：" + res.text[:120])
-                    j = res.json()
-                    hits = [{"title": h.get("doc", ""), "content": h.get("content", ""),
-                             "score": h.get("score", 0), "meta": f"chunk #{h.get('idx', '?')}"}
-                            for h in j.get("data", [])]
-                    return {"code": 0, "data": {"backend": j.get("backend", "kb"), "hits": hits}}
+                    kb_name, space_id = "", 0
+                    try:
+                        dres = await cli.get(f"{KB_BASE}/api/kb/v2/{b.source_id}")
+                        if dres.status_code == 200:
+                            d = dres.json().get("data") or {}
+                            kb_name, space_id = d.get("name", ""), d.get("space_id", 0)
+                    except Exception:
+                        pass
+
+                    def _to_hits(items, prefix=""):
+                        return [{"title": h.get("doc") or h.get("title") or "",
+                                 "content": h.get("content", ""),
+                                 "score": h.get("score", 0),
+                                 "meta": h.get("meta") or f"{prefix}chunk #{h.get('idx', '?')}"}
+                                for h in items]
+
+                    async def _fetch(path):
+                        res = await cli.get(path, params={"q": b.q, "top_k": b.top_k})
+                        if res.status_code != 200:
+                            raise RuntimeError(res.text[:120])
+                        j = res.json()
+                        return j.get("data") or [], j.get("backend") or "kb"
+
+                    semantic_ok = False
+                    if mode == "rag":
+                        # RAG：语义优先，向量服务异常时降级为全文；现行法问题补充同法域《民法典》
+                        try:
+                            raw_hits, backend = await _fetch(
+                                f"{KB_BASE}/api/kb/v2/{b.source_id}/semantic_search")
+                            semantic_ok = True
+                        except Exception:
+                            raw_hits, backend = await _fetch(
+                                f"{KB_BASE}/api/kb/v2/{b.source_id}/search")
+                    elif mode == "semantic":
+                        raw_hits, backend = await _fetch(
+                            f"{KB_BASE}/api/kb/v2/{b.source_id}/semantic_search")
+                    elif mode == "fulltext":
+                        raw_hits, backend = await _fetch(
+                            f"{KB_BASE}/api/kb/v2/{b.source_id}/search")
+                    else:
+                        try:
+                            raw_hits, backend = await _fetch(
+                                f"{KB_BASE}/api/kb/v2/{b.source_id}/keyword_search")
+                        except Exception:
+                            raw_hits, backend = await _fetch(
+                                f"{KB_BASE}/api/kb/v2/{b.source_id}/search")
+                            backend = "keyword-fallback:" + backend
+
+                    hits = _to_hits(raw_hits)
+                    if (mode == "rag" and semantic_ok and "+current-law" not in backend
+                            and _needs_current_law_expansion(b.q, kb_name)):
+                        try:
+                            lres = await cli.get(f"{KB_BASE}/api/kb/v2/list", params={"space_id": space_id})
+                            siblings = lres.json().get("data", []) if lres.status_code == 200 else []
+                        except Exception:
+                            siblings = []
+                        jurisdiction = kb_name.split("_", 1)[0]
+                        targets = [s for s in siblings
+                                   if s.get("id") != b.source_id
+                                   and s.get("name", "").startswith(jurisdiction + "_")
+                                   and ("民法典" in s.get("name", "") or "婚姻家庭编" in s.get("name", ""))][:2]
+                        extra = []
+                        for s in targets:
+                            try:
+                                xres = await cli.get(f"{KB_BASE}/api/kb/v2/{s['id']}/semantic_search",
+                                                     params={"q": b.q, "top_k": b.top_k})
+                                if xres.status_code != 200:
+                                    continue
+                                extra.extend(_to_hits(xres.json().get("data") or [],
+                                                      f"现行法·{s['name']} / "))
+                            except Exception:
+                                continue
+                        if extra:
+                            extra.sort(key=lambda h: -h["score"])
+                            hits = extra[:b.top_k] + hits
+                            backend += "+current-law"
+
+                    return {"code": 0, "data": {"backend": backend, "hits": hits[:b.top_k]}}
                 if b.source_type == "graph":
-                    res = await cli.get(f"{GRAPH_BASE}/api/graphs/{b.source_id}/nodes")
-                    nodes = (res.json().get("data") or {}).get("nodes", [])
-                    res = await cli.get(f"{GRAPH_BASE}/api/graphs/{b.source_id}/edges")
-                    edges = res.json().get("data") or []
+                    async def _graph_list(path, key):
+                        out = []
+                        for params in ({"page": 1, "size": 500, "q": b.q},
+                                       {"page": 1, "size": 500}):
+                            r = await cli.get(path, params=params)
+                            d = r.json().get("data")
+                            items = d.get(key, []) if isinstance(d, dict) else (d or [])
+                            items = [x for x in items if isinstance(x, dict)]
+                            out.extend(items)
+                            if len(items) >= 50:
+                                break
+                        seen, uniq = set(), []
+                        for x in out:
+                            k = x.get("id")
+                            if k in seen:
+                                continue
+                            seen.add(k)
+                            uniq.append(x)
+                        return uniq
+
+                    nodes = await _graph_list(f"{GRAPH_BASE}/api/graphs/{b.source_id}/nodes", "nodes")
+                    edges = await _graph_list(f"{GRAPH_BASE}/api/graphs/{b.source_id}/edges", "edges")
                     nm = {n["id"]: n.get("name", "?") for n in nodes}
                     ql = (b.q or "").lower()
-                    hits = []
-                    for n in nodes:
-                        name = str(n.get("name") or "")
-                        blob = _json.dumps(n, ensure_ascii=False).lower()
-                        hit_name = name.strip().lower() in ql
-                        hit_kw = any(t in blob for t in terms)
-                        if not (hit_name or hit_kw):
-                            continue
+
+                    def _node_content(n):
                         rels = [e for e in edges
-                                if e.get("source_id") == n["id"] or e.get("target_id") == n["id"]][: 8]
-                        content = "\n".join(f"{nm.get(e.get('source_id'), '?')} -[{e.get('rel_type')}]-> "
-                                            f"{nm.get(e.get('target_id'), '?')}" for e in rels) or "（无关系边）"
-                        hits.append({"title": name, "content": content,
-                                     "score": 1.0 if hit_name else 0.8,
-                                     "meta": f"graph node #{n['id']}"})
-                    # 关系类型被直接问及时，把该类型的三元组也作为命中返回
-                    for e in edges:
-                        rt = str(e.get("rel_type") or "")
-                        if not rt or rt.strip().lower() not in ql:
-                            continue
-                        src, tgt = nm.get(e.get("source_id"), "?"), nm.get(e.get("target_id"), "?")
-                        hits.append({"title": f"{src} -[{rt}]-> {tgt}",
-                                     "content": _json.dumps(e.get("props") or {}, ensure_ascii=False),
-                                     "score": 0.9, "meta": f"graph relation #{e.get('id')}"})
+                                if e.get("source_id") == n.get("id") or e.get("target_id") == n.get("id")][: 8]
+                        return "\n".join(f"{nm.get(e.get('source_id'), '?')} -[{e.get('rel_type')}]-> "
+                                         f"{nm.get(e.get('target_id'), '?')}" for e in rels) or "（无关系边）"
+
+                    hits = []
+                    if mode in ("keyword", "rag"):
+                        for n in nodes:
+                            name = str(n.get("name") or "")
+                            blob = _json.dumps(n, ensure_ascii=False).lower()
+                            hit_name = name.strip().lower() in ql
+                            hit_kw = any(t in blob for t in terms)
+                            if not (hit_name or hit_kw):
+                                continue
+                            hits.append({"title": name, "content": _node_content(n),
+                                         "score": 1.0 if hit_name else 0.8,
+                                         "meta": f"graph node #{n['id']}"})
+                        for e in edges:
+                            rt = str(e.get("rel_type") or "")
+                            if not rt or rt.strip().lower() not in ql:
+                                continue
+                            src, tgt = nm.get(e.get("source_id"), "?"), nm.get(e.get("target_id"), "?")
+                            hits.append({"title": f"{src} -[{rt}]-> {tgt}",
+                                         "content": _json.dumps(e.get("props") or {}, ensure_ascii=False),
+                                         "score": 0.9, "meta": f"graph relation #{e.get('id')}"})
+                    elif mode == "fulltext":
+                        for n in nodes:
+                            blob = _json.dumps(n, ensure_ascii=False).lower()
+                            score = sum(blob.count(t) for t in terms)
+                            if score:
+                                hits.append({"title": str(n.get("name") or "?"), "content": _node_content(n),
+                                             "score": round(score, 4), "meta": f"graph node #{n['id']}"})
+                        for e in edges:
+                            blob = _json.dumps(e, ensure_ascii=False).lower()
+                            score = sum(blob.count(t) for t in terms)
+                            if score:
+                                src, tgt = nm.get(e.get("source_id"), "?"), nm.get(e.get("target_id"), "?")
+                                hits.append({"title": f"{src} -[{e.get('rel_type')}]-> {tgt}",
+                                             "content": _json.dumps(e.get("props") or {}, ensure_ascii=False),
+                                             "score": round(score, 4), "meta": f"graph relation #{e.get('id')}"})
+                    else:
+                        candidates = nodes[:SEM_MAX_ITEMS]
+                        hits = await _semantic_rank(
+                            cli, b.q, candidates,
+                            lambda n: str(n.get("name") or "") + " " + _json.dumps(n.get("props") or {}, ensure_ascii=False),
+                            lambda n, s: {"title": str(n.get("name") or "?"), "content": _node_content(n),
+                                          "score": s, "meta": f"semantic · graph node #{n['id']}"},
+                            b.top_k)
                     hits.sort(key=lambda h: -h["score"])
-                    return {"code": 0, "data": {"backend": "graph", "hits": hits[: b.top_k]}}
+                    return {"code": 0, "data": {"backend": f"graph-{mode}", "hits": hits[: b.top_k]}}
                 if b.source_type == "onto":
-                    res = await cli.get(f"{ONTO_BASE}/api/onto/{b.source_id}/full")
+                    res = await cli.get(f"{ONTO_BASE}/api/onto/{b.source_id}/full",
+                                        params={"limit": SEM_MAX_ITEMS})
                     data = res.json().get("data") or {}
                     classes = data.get("classes", [])
+                    rels = data.get("rels") or data.get("relations") or []
                     ql = (b.q or "").lower()
                     hits = []
-                    for c in classes:
-                        name = str(c.get("name") or "")
-                        desc = (c.get("comment") or "") + (c.get("description") or "")
-                        blob = (name + " " + desc).lower()
-                        hit_name = name.strip().lower() in ql
-                        hit_kw = any(t in blob for t in terms)
-                        if not (hit_name or hit_kw):
-                            continue
-                        hits.append({"title": name, "content": c.get("comment") or c.get("description") or "（无描述）",
-                                     "score": 1.0 if hit_name else 0.8, "meta": f"onto class #{c.get('id')}"})
+                    if mode in ("keyword", "rag"):
+                        for c in classes:
+                            name = str(c.get("name") or "")
+                            desc = (c.get("comment") or "") + (c.get("description") or "")
+                            blob = (name + " " + desc).lower()
+                            hit_name = name.strip().lower() in ql
+                            hit_kw = any(t in blob for t in terms)
+                            if not (hit_name or hit_kw):
+                                continue
+                            hits.append({"title": name, "content": desc or "（无描述）",
+                                         "score": 1.0 if hit_name else 0.8,
+                                         "meta": f"onto class #{c.get('id')}"})
+                        for rel in rels:
+                            rt = str(rel.get("name") or "")
+                            if not rt or rt.strip().lower() not in ql:
+                                continue
+                            hits.append({"title": rt, "content": rel.get("comment") or "（无描述）",
+                                         "score": 0.9, "meta": f"onto relation #{rel.get('id')}"})
+                    elif mode == "fulltext":
+                        for c in classes:
+                            blob = _json.dumps(c, ensure_ascii=False).lower()
+                            score = sum(blob.count(t) for t in terms)
+                            if score:
+                                hits.append({"title": str(c.get("name") or "?"),
+                                             "content": (c.get("comment") or c.get("description") or "（无描述）"),
+                                             "score": round(score, 4), "meta": f"onto class #{c.get('id')}"})
+                        for rel in rels:
+                            blob = _json.dumps(rel, ensure_ascii=False).lower()
+                            score = sum(blob.count(t) for t in terms)
+                            if score:
+                                hits.append({"title": str(rel.get("name") or "?"),
+                                             "content": rel.get("comment") or "（无描述）",
+                                             "score": round(score, 4), "meta": f"onto relation #{rel.get('id')}"})
+                    else:
+                        hits = await _semantic_rank(
+                            cli, b.q, classes,
+                            lambda c: str(c.get("name") or "") + " " + str(c.get("comment") or "")
+                                      + " " + str(c.get("description") or ""),
+                            lambda c, s: {"title": str(c.get("name") or "?"),
+                                          "content": c.get("comment") or c.get("description") or "（无描述）",
+                                          "score": s, "meta": f"semantic · onto class #{c.get('id')}"},
+                            b.top_k)
                     hits.sort(key=lambda h: -h["score"])
-                    return {"code": 0, "data": {"backend": "ontology", "hits": hits[: b.top_k]}}
+                    return {"code": 0, "data": {"backend": f"ontology-{mode}", "hits": hits[: b.top_k]}}
         except HTTPException:
             raise
         except Exception as e:

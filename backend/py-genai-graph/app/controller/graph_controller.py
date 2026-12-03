@@ -28,6 +28,70 @@ def _mount_v2_alias(router, base):
 def create_routers(service):
     router = APIRouter()
 
+    # ===== 法规知识图谱（方案 B：语义层 + 图谱投影）=====
+    # 需注册在 /api/graphs/{gid} 之前，避免 gid 抢占路径
+    @router.get("/api/graphs/legal/stats")
+    async def legal_stats():
+        from app.service import legal_graph_service as lgs
+        return {"code": 0, "data": lgs.domain_stats()}
+
+    @router.get("/api/graphs/legal/laws")
+    async def legal_laws(jurisdiction: str = "", q: str = ""):
+        from app.mapper import legal_mapper as lm
+        return {"code": 0, "data": lm.laws(jurisdiction, q)}
+
+    @router.get("/api/graphs/legal/articles")
+    async def legal_articles(lawId: int = 0, q: str = "", chapter: str = "", limit: int = 100):
+        from app.mapper import legal_mapper as lm
+        return {"code": 0, "data": lm.articles(lawId, q, chapter, limit)}
+
+    @router.get("/api/graphs/legal/elements")
+    async def legal_elements(articleId: int = 0, elemType: str = "", limit: int = 200):
+        from app.mapper import legal_mapper as lm
+        return {"code": 0, "data": lm.elements(articleId, elemType, "", limit)}
+
+    @router.get("/api/graphs/legal/article/by-chunk")
+    async def legal_article_by_chunk(kbId: int, chunkId: int):
+        from app.mapper import legal_mapper as lm
+        row = lm.article_by_chunk(kbId, chunkId)
+        if not row:
+            raise HTTPException(404, "未找到对应条文")
+        return {"code": 0, "data": row}
+
+    @router.post("/api/graphs/legal/ingest")
+    async def legal_ingest(domain: str = "marriage"):
+        """从 KB 法规数据构建法规语义层 + 图谱（幂等，重复执行会覆盖）。"""
+        from app.service import legal_graph_service as lgs
+        from app.service import legal_data_adapter as ad
+        if domain == "marriage":
+            docs = ad.marriage_docs()
+            fn = lgs.ingest_marriage
+        elif domain == "finance":
+            docs = ad.finance_docs()
+            fn = lgs.ingest_finance
+        else:
+            raise HTTPException(400, "domain 必须为 marriage 或 finance")
+        if not docs:
+            raise HTTPException(400, "未找到法规数据")
+        return {"code": 0, "data": fn(docs)}
+
+    # ===== DTS 金融交易 / 转账支付 / 反洗钱监控图谱 =====
+    @router.get("/api/graphs/dts/stats")
+    async def dts_stats():
+        from app.service import dts_graph_service as dts
+        return {"code": 0, "data": dts.stats()}
+
+    @router.get("/api/graphs/dts/transactions")
+    async def dts_transactions(risk: str = "", limit: int = 50):
+        from app.mapper import dts_mapper as dm
+        return {"code": 0, "data": dm.transactions(risk, limit)}
+
+    @router.post("/api/graphs/dts/ingest")
+    async def dts_ingest(count: int = 1200, seed: int = 20261203, reset: bool = True):
+        """重建 DTS 交易/AML 图谱；重复执行按同一 seed 幂等覆盖。"""
+        from app.service import dts_graph_service as dts
+        return {"code": 0, "data": dts.ingest(count, seed, reset)}
+
     # ===== 图谱空间（必须在 /api/graphs/{gid} 模板之前注册） =====
     @router.get("/api/graphs/spaces")
     async def space_list():
@@ -94,8 +158,9 @@ def create_routers(service):
 
     # ===== 节点 & 属性 =====
     @router.get("/api/graphs/{gid}/nodes")
-    async def node_list(gid: int):
-        return {"code": 0, "data": service.node_list(gid)}
+    async def node_list(gid: int, page: int = 1, size: int = 400, q: str = "", type: str = ""):
+        """节点窗口查询：默认只返回第一页，避免大图一次性压垮前端。"""
+        return {"code": 0, "data": service.node_list(gid, page, size, q, type)}
 
     @router.post("/api/graphs/{gid}/nodes")
     async def node_create(gid: int, b: NodeIn):
@@ -112,8 +177,9 @@ def create_routers(service):
 
     # ===== 关系边 =====
     @router.get("/api/graphs/{gid}/edges")
-    async def edge_list(gid: int):
-        return {"code": 0, "data": service.edge_list(gid)}
+    async def edge_list(gid: int, page: int = 1, size: int = 800, rel: str = "", q: str = ""):
+        """关系窗口查询：默认只返回第一页，支持按关系类型/名称过滤。"""
+        return {"code": 0, "data": service.edge_list(gid, page, size, rel, q)}
 
     @router.post("/api/graphs/{gid}/edges")
     async def edge_create(gid: int, b: EdgeIn):

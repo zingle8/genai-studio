@@ -15,6 +15,8 @@
       <span class="kbv2-chip gray">{{ (kb && kb.embedding_model) || 'bge-m3' }}</span>
     </div>
     <div class="kbv2-top-actions">
+      <button class="kbv2-btn" @click="openLegalModal">⚖ 金融法律法规</button>
+      <button class="kbv2-btn" @click="openMarriageModal">💍 婚姻法大全</button>
       <button class="kbv2-btn" @click="syncAll">数据源同步</button>
       <button class="kbv2-btn primary" @click="openUpload">＋ 上传文档</button>
     </div>
@@ -250,31 +252,34 @@
 
         <!-- ---------- Tab 3：AI 语义检索（RAG） ---------- -->
         <template v-else-if="tab === 'search'">
-          <div class="kbv2-sumline">
-            <span class="kbv2-chip pink">自然语言检索</span>
-            <span class="kbv2-chip gray">{{ searchBackend || 'RAG' }}</span>
-            <span class="kbv2-chip gray">命中 {{ searchHits.length }} 条</span>
-            <span class="kbv2-grow"></span>
-            <span class="kbv2-faint">TopK {{ searchTopK }} · 检索方式 {{ searchMode === 'semantic' ? '语义向量' : '全文倒排' }}</span>
+          <div class="kbv2-search-panel">
+            <div class="kbv2-sumline kbv2-search-sum">
+              <span class="kbv2-chip pink">自然语言检索</span>
+              <span class="kbv2-chip gray">{{ searchBackend || 'RAG' }}</span>
+              <span class="kbv2-chip gray">命中 {{ searchHits.length }} 条</span>
+              <span class="kbv2-grow"></span>
+              <span class="kbv2-faint">TopK {{ searchTopK }} · 检索方式 {{ searchMode === 'rag' ? 'RAG（语义优先）' : (searchMode === 'semantic' ? '语义向量' : (searchMode === 'keyword' ? '关键词' : '全文倒排')) }}</span>
+            </div>
+            <div class="kbv2-sec-h flat">提问</div>
+            <div class="row kbv2-search-bar">
+              <input class="kbv2-input kbv2-search-input" v-model="searchQ" placeholder="用自然语言提问，例如：请假流程是怎样的？"
+                     @keydown.enter="runSearch">
+              <select class="kbv2-select kbv2-search-select" v-model="searchMode">
+                <option value="fulltext">全文检索</option>
+                <option value="semantic">语义检索</option>
+                <option value="rag">RAG 检索</option>
+                <option value="keyword">关键词检索</option>
+              </select>
+              <select class="kbv2-select kbv2-search-select" v-model.number="searchTopK">
+                <option :value="5">Top 5</option><option :value="10">Top 10</option><option :value="20">Top 20</option>
+              </select>
+              <button class="kbv2-btn primary kbv2-search-btn" :disabled="searchBusy || !kbId || !searchQ.trim()" @click="runSearch">
+                {{ searchBusy ? '检索中…' : '🔍 检索' }}
+              </button>
+            </div>
           </div>
           <div class="kbv2-row top">
             <div class="kbv2-col">
-              <div class="kbv2-sec-h flat">提问</div>
-              <div class="kbv2-row">
-                <input class="kbv2-input grow" v-model="searchQ" placeholder="用自然语言提问，例如：请假流程是怎样的？"
-                       @keydown.enter="runSearch">
-                <select class="kbv2-select" v-model="searchMode">
-                  <option value="full">全文检索</option>
-                  <option value="semantic">语义检索</option>
-                  <option value="rag">统一 RAG</option>
-                </select>
-                <select class="kbv2-select" v-model.number="searchTopK">
-                  <option :value="5">Top 5</option><option :value="10">Top 10</option><option :value="20">Top 20</option>
-                </select>
-                <button class="kbv2-btn primary" :disabled="searchBusy || !kbId || !searchQ.trim()" @click="runSearch">
-                  {{ searchBusy ? '检索中…' : '🔍 检索' }}
-                </button>
-              </div>
               <div v-if="!searchHits.length && !searchBusy" class="kbv2-empty">
                 输入问题后检索当前知识库的分块内容，命中结果会显示来源文档、分块位置与相关度。
               </div>
@@ -292,9 +297,9 @@
                 </div>
               </div>
               <div v-if="searchBusy" class="kbv2-empty">检索中…</div>
-              <div class="kbv2-notice"><b>检索走统一 RAG 服务</b>：<span class="mono">POST /api/rag/query</span>
-                （source_type=kb）或知识库自身的 <span class="mono">/search</span> / <span class="mono">/semantic_search</span>。
-                召回的是分块内容而非文档名，命中卡片可直接跳回来源文档查看原文与分块明细。</div>
+              <div class="kbv2-notice"><b>统一检索入口</b>：<span class="mono">POST /api/rag/query</span>
+                （source_type=kb，mode=fulltext / semantic / rag / keyword），四种模式均由后端分派。
+                RAG 命中历史法规（如《婚姻法》）且问题涉及现行制度时，会自动补充同法域现行法（如《民法典》）并标注来源。</div>
             </div>
             <div class="kbv2-col">
               <div class="kbv2-sec-h flat">检索范围</div>
@@ -693,6 +698,151 @@
     </div>
   </div>
 
+  <!-- ================= 弹窗：金融法律法规入库 ================= -->
+  <div v-if="legalModal" class="kbv2-mask" @click.self="closeLegalModal">
+    <div class="kbv2-modal wide">
+      <div class="kbv2-modal-h"><b>金融法律法规 · 官方正文抓取入库</b><span class="kbv2-grow"></span><button class="kbv2-btn sm ghost" @click="closeLegalModal">×</button></div>
+      <div class="kbv2-modal-b">
+        <div class="kbv2-notice inset">
+          正文均从官方网站实时抓取（人大网 / 政府网 / 各地金融监管局），按
+          <b>地域 → 法律 → 章节 → 条款 → 正文</b> 分层切块，写入「金融法律法规」空间，
+          知识库命名规则为 <b>地域_法律名</b>。重复执行会覆盖同名旧分块。
+        </div>
+
+        <div class="kbv2-field" style="margin-top:11px">
+          <label>抓取范围</label>
+          <div class="kbv2-row wrap">
+            <label class="kbv2-check"><input type="radio" value="cn" v-model="legalScope" :disabled="legalBusy"><span>中国大陆（11 部）</span></label>
+            <label class="kbv2-check"><input type="radio" value="tw" v-model="legalScope" :disabled="legalBusy"><span>台湾（6 部）</span></label>
+            <label class="kbv2-check"><input type="radio" value="hk" v-model="legalScope" :disabled="legalBusy"><span>香港（6 部）</span></label>
+            <label class="kbv2-check"><input type="radio" value="sg" v-model="legalScope" :disabled="legalBusy"><span>新加坡（6 部）</span></label>
+            <label class="kbv2-check"><input type="radio" value="mo" v-model="legalScope" :disabled="legalBusy"><span>澳门</span></label>
+            <label class="kbv2-check"><input type="radio" value="all" v-model="legalScope" :disabled="legalBusy"><span>全部法域</span></label>
+          </div>
+        </div>
+
+        <div class="kbv2-field">
+          <label>索引存储</label>
+          <select class="kbv2-select" v-model="legalDbType" :disabled="legalBusy">
+            <option value="pg">PostgreSQL（向量 + 全文）</option>
+            <option value="es">Elasticsearch</option>
+          </select>
+        </div>
+
+        <div class="kbv2-field">
+          <label>来源清单</label>
+          <div v-if="legalLoading" class="kbv2-loading">加载来源清单…</div>
+          <div v-else-if="!legalGroups.length" class="kbv2-empty small">暂无来源清单</div>
+          <table v-else class="kbv2-table">
+            <thead><tr><th>法域</th><th>法律名称</th><th>条文数</th><th>官方来源</th></tr></thead>
+            <tbody>
+              <tr v-for="(g, gi) in legalGroups" :key="gi">
+                <td><b>{{ g.jurisdiction }}</b></td>
+                <td>{{ g.law }}</td>
+                <td class="mono">{{ g.count }}</td>
+                <td><a :href="g.sourceUrl" target="_blank" rel="noopener" class="kbv2-link">{{ g.sourceUrl }}</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div v-if="legalResult" class="kbv2-field">
+          <label>入库结果</label>
+          <div class="kbv2-notice">
+            新建知识库 <b>{{ legalResult.kbCount }}</b> 个 · 写入分块 <b>{{ legalResult.totalChunks }}</b> 条
+            <span v-if="legalResult.failed && legalResult.failed.length"> · 失败 <b>{{ legalResult.failed.length }}</b> 项</span>
+          </div>
+          <table v-if="legalResult.results && legalResult.results.length" class="kbv2-table" style="margin-top:7px">
+            <thead><tr><th>知识库</th><th>分块数</th><th>存储</th></tr></thead>
+            <tbody>
+              <tr v-for="(r, i) in legalResult.results" :key="i">
+                <td>{{ r.kbName }}</td><td class="mono">{{ r.chunks }}</td><td>{{ r.backend }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="legalResult.failed && legalResult.failed.length" class="kbv2-notice inset" style="border-left-color:#c2620b">
+            <b>失败项</b>
+            <div v-for="(f, i) in legalResult.failed" :key="i" class="mono" style="font-size:10.5px">{{ Array.isArray(f) ? f.join(' / ') : f }}</div>
+          </div>
+        </div>
+      </div>
+      <div class="kbv2-modal-f">
+        <span class="kbv2-grow"><span v-if="legalBusy" class="kbv2-loading">抓取中，请稍候…（全量约需数分钟）</span></span>
+        <button class="kbv2-btn" @click="closeLegalModal" :disabled="legalBusy">关闭</button>
+        <button class="kbv2-btn primary" @click="runLegalIngest" :disabled="legalBusy || legalLoading">{{ legalBusy ? '入库中…' : '开始抓取入库' }}</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 弹窗：婚姻法大全入库 ================= -->
+  <div v-if="marriageModal" class="kbv2-mask" @click.self="closeMarriageModal">
+    <div class="kbv2-modal wide">
+      <div class="kbv2-modal-h"><b>婚姻法大全 · 官方正文抓取入库</b><span class="kbv2-grow"></span><button class="kbv2-btn sm ghost" @click="closeMarriageModal">×</button></div>
+      <div class="kbv2-modal-b">
+        <div class="kbv2-notice inset">
+          收录 <b>中国 / 澳门 / 香港 / 台湾 / 法国 / 美国 / 德国 / 新加坡</b> 的婚姻家庭法律正文，
+          全部从官方网站实时抓取（人大网 / 最高人民检察院 / 香港电子版香港法例 / 澳门印务局 /
+          台湾全国法规资料库 / Legifrance 开放数据 / gesetze-im-internet.de / OLRC 美国法典 /
+          Singapore Statutes Online），按 <b>地域 → 法律 → 章节 → 条款 → 正文</b> 分层切块，
+          写入独立的「<b>婚姻法大全</b>」空间，命名规则为 <b>地域_法律名</b>。
+          正文保留官方原文语言（未翻译），并为每个分块生成问题 / 原因 / 回复三个 1024 维向量。
+        </div>
+
+        <div class="kbv2-field" style="margin-top:11px">
+          <label>索引存储</label>
+          <select class="kbv2-select" v-model="marriageDbType" :disabled="marriageBusy">
+            <option value="pg">PostgreSQL（向量 + 全文）</option>
+            <option value="es">Elasticsearch</option>
+          </select>
+        </div>
+
+        <div class="kbv2-field">
+          <label>来源清单</label>
+          <div v-if="marriageLoading" class="kbv2-loading">加载来源清单…</div>
+          <div v-else-if="!marriageGroups.length" class="kbv2-empty small">暂无来源清单</div>
+          <table v-else class="kbv2-table">
+            <thead><tr><th>法域</th><th>法律名称</th><th>条文数</th><th>官方来源</th></tr></thead>
+            <tbody>
+              <tr v-for="(g, gi) in marriageGroups" :key="gi">
+                <td><b>{{ g.jurisdiction }}</b></td>
+                <td>{{ g.law }}</td>
+                <td class="mono">{{ g.count }}</td>
+                <td><a :href="g.sourceUrl" target="_blank" rel="noopener" class="kbv2-link">{{ g.sourceUrl }}</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div v-if="marriageResult" class="kbv2-field">
+          <label>入库结果</label>
+          <div class="kbv2-notice">
+            新建知识库 <b>{{ marriageResult.kbCount }}</b> 个 · 写入分块 <b>{{ marriageResult.totalChunks }}</b> 条
+            <span v-if="marriageResult.vectorCount"> · 写入向量 <b>{{ marriageResult.vectorCount }}</b> 条</span>
+            <span v-if="marriageResult.failed && marriageResult.failed.length"> · 失败 <b>{{ marriageResult.failed.length }}</b> 项</span>
+          </div>
+          <table v-if="marriageResult.results && marriageResult.results.length" class="kbv2-table" style="margin-top:7px">
+            <thead><tr><th>知识库</th><th>分块数</th><th>向量</th><th>存储</th></tr></thead>
+            <tbody>
+              <tr v-for="(r, i) in marriageResult.results" :key="i">
+                <td>{{ r.kbName }}</td><td class="mono">{{ r.chunks }}</td>
+                <td class="mono">{{ r.vectors }}</td><td>{{ r.backend }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="marriageResult.failed && marriageResult.failed.length" class="kbv2-notice inset" style="border-left-color:#c2620b">
+            <b>失败项</b>
+            <div v-for="(f, i) in marriageResult.failed" :key="i" class="mono" style="font-size:10.5px">{{ Array.isArray(f) ? f.join(' / ') : f }}</div>
+          </div>
+        </div>
+      </div>
+      <div class="kbv2-modal-f">
+        <span class="kbv2-grow"><span v-if="marriageBusy" class="kbv2-loading">抓取中，请稍候…（全量约需数分钟）</span></span>
+        <button class="kbv2-btn" @click="closeMarriageModal" :disabled="marriageBusy">关闭</button>
+        <button class="kbv2-btn primary" @click="runMarriageIngest" :disabled="marriageBusy || marriageLoading">{{ marriageBusy ? '入库中…' : '开始抓取入库' }}</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= Toast ================= -->
   <div class="kbv2-toasts">
     <div v-for="t in toasts" :key="t.id" class="kbv2-toast" :class="t.type">{{ t.msg }}</div>
@@ -984,6 +1134,139 @@ const isFileKb = computed(() => !!kb.value && kb.value.kb_type === 'file')
 const answerPageCount = computed(() => Math.max(1, Math.ceil(answerTotal.value / answerSize.value)))
 const searchMaxScore = computed(() => Math.max(1, ...searchHits.value.map(h => Number(h.score) || 0)))
 
+/* ---------------- 金融法律法规入库 ---------------- */
+const legalModal = ref(false)
+const legalLoading = ref(false)
+const legalBusy = ref(false)
+const legalScope = ref('cn')
+const legalDbType = ref('pg')
+const legalSources = ref(null)
+const legalResult = ref(null)
+
+/* 后端返回 { cn: [...], tw: [...], mo/hk_sg_mo: [...] }，各法域分组展示 */
+const legalGroups = computed(() => {
+  const src = legalSources.value
+  if (!src) return []
+  const out = []
+  const push = (items, fallbackRegion) => {
+    if (!Array.isArray(items)) return
+    items.forEach(it => {
+      out.push({
+        jurisdiction: it.jurisdiction || fallbackRegion,
+        law: it.law,
+        count: it.expectArticles != null ? it.expectArticles : (it.articleCount != null ? it.articleCount : '—'),
+        sourceUrl: it.sourceUrl || ''
+      })
+    })
+  }
+  push(src.cn, '中国')
+  push(src.tw, '台湾')
+  push(src.hk, '香港')
+  push(src.sg, '新加坡')
+  push(src.mo, '澳门')
+  push(src.hk_sg_mo, '港澳新')
+  return out
+})
+
+async function openLegalModal() {
+  legalModal.value = true
+  legalResult.value = null
+  legalLoading.value = true
+  const r = await safe(() => api.kbLegalSources(), '加载法规来源失败')
+  legalLoading.value = false
+  if (r) legalSources.value = r
+}
+function closeLegalModal() {
+  if (legalBusy.value) return
+  legalModal.value = false
+}
+async function runLegalIngest() {
+  legalBusy.value = true
+  legalResult.value = null
+  try {
+    const r = await api.kbLegalIngest(legalScope.value, legalDbType.value)
+    legalResult.value = r
+    const failed = (r && r.failed && r.failed.length) || 0
+    toast(failed ? `入库完成，但有 ${failed} 项失败` : `入库完成：${r.kbCount} 个知识库 / ${r.totalChunks} 条分块`,
+      failed ? 'error' : 'info')
+    // 刷新空间与知识库列表，便于直接查看新建的法规知识库
+    await loadSpaces()
+    const legalSpace = spaces.value.find(s => s.name === '金融法律法规')
+    if (legalSpace) {
+      spaceId.value = legalSpace.id
+      await loadKbs()
+    }
+  } catch (e) {
+    const msg = (e && e.message) || '法规入库失败'
+    globalError.value = msg
+    toast(msg, 'error')
+  } finally {
+    legalBusy.value = false
+  }
+}
+
+/* ---------------- 婚姻法大全入库（独立空间）---------------- */
+const marriageModal = ref(false)
+const marriageLoading = ref(false)
+const marriageBusy = ref(false)
+const marriageDbType = ref('pg')
+const marriageSources = ref(null)
+const marriageResult = ref(null)
+
+/* 后端返回 { spaceName, lawCount, articleCount, jurisdictions: {法域: [{law, articleCount, sourceUrl}]} } */
+const marriageGroups = computed(() => {
+  const src = marriageSources.value
+  if (!src || !src.jurisdictions) return []
+  const out = []
+  Object.keys(src.jurisdictions).forEach(j => {
+    ;(src.jurisdictions[j] || []).forEach(it => {
+      out.push({
+        jurisdiction: j,
+        law: it.law,
+        count: it.articleCount != null ? it.articleCount : '—',
+        sourceUrl: it.sourceUrl || ''
+      })
+    })
+  })
+  return out
+})
+
+async function openMarriageModal() {
+  marriageModal.value = true
+  marriageResult.value = null
+  marriageLoading.value = true
+  const r = await safe(() => api.kbMarriageSources(), '加载婚姻法来源失败')
+  marriageLoading.value = false
+  if (r) marriageSources.value = r
+}
+function closeMarriageModal() {
+  if (marriageBusy.value) return
+  marriageModal.value = false
+}
+async function runMarriageIngest() {
+  marriageBusy.value = true
+  marriageResult.value = null
+  try {
+    const r = await api.kbMarriageIngest(marriageDbType.value)
+    marriageResult.value = r
+    const failed = (r && r.failed && r.failed.length) || 0
+    toast(failed ? `入库完成，但有 ${failed} 项失败` : `婚姻法入库完成：${r.kbCount} 个知识库 / ${r.totalChunks} 条分块`,
+      failed ? 'error' : 'info')
+    await loadSpaces()
+    const ms = spaces.value.find(s => s.name === '婚姻法大全')
+    if (ms) {
+      spaceId.value = ms.id
+      await loadKbs()
+    }
+  } catch (e) {
+    const msg = (e && e.message) || '婚姻法入库失败'
+    globalError.value = msg
+    toast(msg, 'error')
+  } finally {
+    marriageBusy.value = false
+  }
+}
+
 /* ---------------- 数据加载 ---------------- */
 async function loadSpaces() {
   const r = await safe(() => api.kbSpaces(), '加载空间失败')
@@ -1071,22 +1354,14 @@ async function runSearch() {
   searchBusy.value = true
   try {
     let hits = [], backend = ''
-    if (searchMode.value === 'rag') {
-      const r = await api.ragQuery({ source_type: 'kb', source_id: kbId.value, q, top_k: searchTopK.value })
-      const d = r || {}
-      backend = d.backend || 'rag'
-      hits = (d.hits || []).map(h => ({
-        title: h.title, content: h.content, score: h.score, meta: h.meta,
-        docId: allDocs.value.find(x => x.name === h.title)?.id || 0
-      }))
-    } else {
-      const r = await api.kbSearchFull(kbId.value, q, searchTopK.value, searchMode.value === 'semantic')
-      backend = r.backend
-      hits = (r.list || []).map(h => ({
-        title: h.doc || h.title || '片段', content: h.content || '', score: h.score || 0,
-        meta: 'chunk #' + (h.idx !== undefined ? h.idx : '?'), docId: h.docId || 0
-      }))
-    }
+    const r = await api.ragQuery({ source_type: 'kb', source_id: kbId.value, q,
+                                   top_k: searchTopK.value, mode: searchMode.value })
+    const d = r || {}
+    backend = d.backend || searchMode.value
+    hits = (d.hits || []).map(h => ({
+      title: h.title, content: h.content, score: h.score, meta: h.meta,
+      docId: allDocs.value.find(x => x.name === h.title)?.id || 0
+    }))
     searchHits.value = hits
     searchBackend.value = backend
     toast(hits.length ? '检索完成：命中 ' + hits.length + ' 条' : '检索完成，无命中')
@@ -1446,6 +1721,14 @@ onMounted(async () => {
 .kbv2 .col { flex: 1; min-width: 280px; }
 .kbv2 .gap4 { gap: 4px; }
 
+/* AI 语义检索区：放大输入框与间距，独占整行空间 */
+.kbv2-search-panel { flex: 0 0 auto; padding: 14px 16px 4px; border-bottom: 1px solid var(--line2); background: var(--surface); }
+.kbv2-search-sum { margin-bottom: 14px; gap: 10px; }
+.kbv2 .kbv2-search-bar { gap: 12px; margin: 10px 0 16px; flex-wrap: nowrap; }
+.kbv2 .kbv2-search-input { height: 42px; font-size: 14px; padding: 0 14px; border-radius: 8px; min-width: 220px; flex: 1 1 auto; }
+.kbv2 .kbv2-search-select { height: 42px; font-size: 13.5px; padding: 0 13px; border-radius: 8px; min-width: 132px; flex: 0 0 auto; }
+.kbv2 .kbv2-search-btn { height: 42px; padding: 0 26px; font-size: 13.5px; border-radius: 8px; flex: 0 0 auto; }
+
 /* 页头 */
 .kbv2-top { height: 52px; flex: 0 0 52px; display: flex; align-items: center; gap: 16px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .kbv2-brand { display: flex; align-items: center; gap: 10px; min-width: 250px; }
@@ -1471,9 +1754,9 @@ onMounted(async () => {
 
 /* 三栏 */
 .kbv2-body { flex: 1; display: flex; min-height: 0; }
-.kbv2-left { flex: 0 0 226px; width: 226px; background: var(--surface); border-right: 1px solid var(--line); overflow-y: auto; }
-.kbv2-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
-.kbv2-right { flex: 0 0 288px; width: 288px; background: var(--surface); border-left: 1px solid var(--line); overflow-y: auto; }
+.kbv2-left { flex: 0 0 200px; width: 200px; background: var(--surface); border-right: 1px solid var(--line); overflow-y: auto; }
+.kbv2-main { flex: 1; min-width: 420px; display: flex; flex-direction: column; overflow: hidden; }
+.kbv2-right { flex: 0 0 260px; width: 260px; background: var(--surface); border-left: 1px solid var(--line); overflow-y: auto; }
 .kbv2-status { height: 30px; flex: 0 0 30px; display: flex; align-items: center; gap: 16px; padding: 0 14px; background: var(--surface); border-top: 1px solid var(--line); font-size: 10.5px; color: var(--muted); }
 .kbv2-status b { color: var(--text); }
 
@@ -1497,6 +1780,10 @@ onMounted(async () => {
 .kbv2-field label { font-size: 10.5px; color: var(--muted); }
 .kbv2-field label b { color: var(--text); font-variant-numeric: tabular-nums; }
 .kbv2-form-help { font-size: 10px; color: var(--faint); line-height: 1.6; }
+.kbv2-check { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text); cursor: pointer; }
+.kbv2-check input { accent-color: var(--accent); }
+.kbv2-link { color: var(--accent); text-decoration: none; word-break: break-all; font-size: 10.5px; }
+.kbv2-link:hover { text-decoration: underline; }
 .kbv2-chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .kbv2-chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 5px; background: var(--soft); color: var(--accent); font-size: 10px; font-weight: 600; white-space: nowrap; }
 .kbv2-chip.green { background: #e8f7f0; color: var(--green); }

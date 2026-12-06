@@ -13,11 +13,27 @@ const router = createRouter({
   ]
 })
 
-// 登录守卫：未登录（无 token）一律回登录页
+// 登录守卫：无 token 或 token 已过期一律回登录页（过期时清理登录态）
+function isTokenExpired(token) {
+  try {
+    const seg = token.split('.')[1]
+    if (!seg) return false
+    const b64 = seg.replace(/-/g, '+').replace(/_/g, '/')
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
+    const payload = JSON.parse(new TextDecoder().decode(bytes))
+    return typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()
+  } catch (e) {
+    return false
+  }
+}
+
 router.beforeEach((to) => {
+  if (to.path === '/login') return
   const token = localStorage.getItem('genai_token')
-  if (to.path !== '/login' && !token) {
-    return { path: '/login' }
+  if (!token || isTokenExpired(token)) {
+    localStorage.removeItem('genai_token')
+    localStorage.removeItem('genai_user')
+    return { path: '/login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
   }
 })
 
@@ -44,6 +60,9 @@ registerMicroApps([
   { name: 'fe-docs', entry: '//localhost:38208', container: '#subapp-container', activeRule: '/fe-docs' },
   { name: 'fe-admin', entry: '//localhost:38209', container: '#subapp-container', activeRule: '/fe-admin' }
 ])
+
+// 供 qiankun 子应用做跨模块跳转（子应用通过 window.proxy.__genaiNavigate 调用）
+window.__genaiNavigate = (path) => router.push(path)
 
 createApp(App).use(router).mount('#app')
 start({ prefetch: false })

@@ -409,7 +409,7 @@ def init_db():
           ok INTEGER DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS tb_onto_rule(
           id SERIAL PRIMARY KEY, ontology_id INTEGER NOT NULL, rule_code TEXT DEFAULT '',
-          name TEXT NOT NULL, swrl TEXT DEFAULT '', priority INTEGER DEFAULT 0, severity TEXT DEFAULT 'P1',
+          name TEXT NOT NULL, swrl TEXT DEFAULT '', priority TEXT DEFAULT 'P1', severity TEXT DEFAULT 'P1',
           enabled INTEGER DEFAULT 1, hits INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
           updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS tb_onto_event(

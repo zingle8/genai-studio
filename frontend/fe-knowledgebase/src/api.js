@@ -1,4 +1,5 @@
 /** 统一请求封装（qiankun 环境下直连后端端口，独立访问走 vite 代理） */
+import { genaiHeaders } from './utils/aiContext'
 const IS_QK = true  // 后端已开 CORS，统一直连后端端口（独立/嵌入环境均可用）
 const BASES = {
   '/api/kb': IS_QK ? 'http://localhost:38126' : '',
@@ -11,11 +12,18 @@ export function withBase(path) {
 }
 export async function api(path, options = {}) {
   const token = localStorage.getItem('genai_token') || ''
-  const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) }
+  // 合并：内建头 < 全局 AI 上下文头 < 登录态 < 调用方自定义头
+  const headers = {
+    'Content-Type': 'application/json',
+    ...genaiHeaders(),
+    ...(token ? { Authorization: token } : {}),
+    ...(options.headers || {})
+  }
+  const { headers: _ignored, ...rest } = options
   const canRetry = !options.method || options.method.toUpperCase() === 'GET'
   for (let attempt = 0; attempt < (canRetry ? 2 : 1); attempt++) {
     try {
-      const res = await fetch(withBase(path), { headers, ...options })
+      const res = await fetch(withBase(path), { ...rest, headers })
       if (res.status >= 500 && canRetry && attempt === 0) continue
       return await res.json()
     } catch (e) {
@@ -63,23 +71,55 @@ export function kbDelete(kid) { return delReq(`/api/kb/v2/${kid}`) }
 export function kbDetail(kid) { return reqKb(`/api/kb/v2/${kid}`) }
 
 /* 文档 */
-export function kbDocList(kid, page = 1, size = 10) { return reqKb(`/api/kb/v2/${kid}/docs?page=${page}&size=${size}`) }
+export function kbDocList(kid, page = 1, size = 10, filters = {}) {
+  const qs = new URLSearchParams({ page: String(page), size: String(size) })
+  for (const k of ['status', 'q', 'source', 'tag', 'folder', 'sens']) {
+    if (filters[k]) qs.set(k, String(filters[k]))
+  }
+  return reqKb(`/api/kb/v2/${kid}/docs?${qs.toString()}`)
+}
 export function kbDocDelete(kid, did) { return delReq(`/api/kb/v2/${kid}/docs/${did}`) }
 export function kbDocStatus(kid, did, status) { return putJson(`/api/kb/v2/${kid}/docs/${did}/status`, { status }) }
+export function kbDocReparse(kid, did) { return postJson(`/api/kb/v2/${kid}/docs/${did}/reparse`) }
 export function kbDocMetadata(kid, did, metadata) { return putJson(`/api/kb/v2/${kid}/docs/${did}/metadata`, { metadata }) }
-export function kbDocUpload(kid, name, text, file) {
+export function kbDocUpload(kid, name, text, file, { chunkMode = '', chunkLen = 0, overlap = -1 } = {}) {
   const token = localStorage.getItem('genai_token') || ''
   const fd = new FormData()
   fd.append('name', name)
   if (text) fd.append('text', text)
   if (file) fd.append('file', file)
+  if (chunkMode) fd.append('chunk_mode', chunkMode)
+  if (chunkLen) fd.append('chunk_len', String(chunkLen))
+  if (overlap != null) fd.append('overlap', String(overlap))
   return fetch(withBase(`/api/kb/v2/${kid}/docs`), {
     method: 'POST',
-    headers: token ? { Authorization: token } : {},
+    headers: { ...genaiHeaders(), ...(token ? { Authorization: token } : {}) },
     body: fd
   }).then(r => r.json()).then(r => {
     if (r && r.detail !== undefined && r.code === undefined) throw new Error(String(r.detail))
     if (r && r.code !== undefined && r.code !== 0) throw new Error(r.message || r.detail || '上传失败')
+    return r && r.data !== undefined ? r.data : r
+  })
+}
+
+/* 上传前切分预览（不落库） */
+export function kbDocPreview(kid, { name = '', text = '', file = null, chunkMode = '', chunkLen = 0, overlap = -1, limit = 8 } = {}) {
+  const token = localStorage.getItem('genai_token') || ''
+  const fd = new FormData()
+  if (name) fd.append('name', name)
+  if (text) fd.append('text', text)
+  if (file) fd.append('file', file)
+  if (chunkMode) fd.append('chunk_mode', chunkMode)
+  if (chunkLen) fd.append('chunk_len', String(chunkLen))
+  if (overlap != null) fd.append('overlap', String(overlap))
+  if (limit) fd.append('limit', String(limit))
+  return fetch(withBase(`/api/kb/v2/${kid}/docs/preview`), {
+    method: 'POST',
+    headers: { ...genaiHeaders(), ...(token ? { Authorization: token } : {}) },
+    body: fd
+  }).then(r => r.json()).then(r => {
+    if (r && r.detail !== undefined && r.code === undefined) throw new Error(String(r.detail))
+    if (r && r.code !== undefined && r.code !== 0) throw new Error(r.message || r.detail || '预览失败')
     return r && r.data !== undefined ? r.data : r
   })
 }
@@ -93,6 +133,18 @@ export function kbChunkStatus(kid, did, cid, status) { return putJson(`/api/kb/v
 export function kbChunkRevectorize(kid, did, cid) { return postJson(`/api/kb/v2/${kid}/docs/${did}/chunks/${cid}/revectorize`, {}) }
 export function kbChunkDelete(kid, did, cid) { return delReq(`/api/kb/v2/${kid}/docs/${did}/chunks/${cid}`) }
 
+/* 真向量化 / 向量统计 / pgvector 检索 */
+export function kbVectors(kid) { return reqKb(`/api/kb/v2/${kid}/vectors`) }
+export function kbVectorize(kid, batch = 500, chunkId = 0) {
+  const qs = new URLSearchParams({ batch: String(batch) })
+  if (chunkId) qs.set('chunk_id', String(chunkId))
+  return reqKb(`/api/kb/v2/${kid}/vectorize?${qs.toString()}`, { method: 'POST' })
+}
+export function kbVectorSearch(kid, q, topK = 5, field = 'reply') {
+  return reqKb(`/api/kb/v2/${kid}/vector_search?q=${encodeURIComponent(q)}&top_k=${topK}&field=${field}`)
+}
+export function kbPing(dbType, dbConfig = '', kid = 0) { return postJson('/api/kb/v2/ping', { db_type: dbType, db_config: dbConfig, kid }) }
+
 /* 版本与命中 */
 export function kbVersions(kid) { return reqKb(`/api/kb/v2/${kid}/versions`) }
 export function kbVersionCreate(kid, version, remark) { return postJson(`/api/kb/v2/${kid}/versions`, { version, remark }) }
@@ -101,6 +153,10 @@ export function kbHits(kid) { return reqKb(`/api/kb/v2/${kid}/hits`) }
 
 /* 检索 */
 export function kbSearch(kid, q, topK = 5) { return reqKb(`/api/kb/v2/${kid}/search?q=${encodeURIComponent(q)}&top_k=${topK}`) }
+/** 检索 + 大模型生成答案（需顶栏选择 API Key 与模型，服务端读 X-Genai-* 头） */
+export function kbAnswer(kid, q, topK = 5) {
+  return reqKb(`/api/kb/v2/${kid}/answer?q=${encodeURIComponent(q)}&top_k=${topK}`, { method: 'POST' })
+}
 export function kbSemanticSearch(kid, q, topK = 5) { return reqKb(`/api/kb/v2/${kid}/semantic_search?q=${encodeURIComponent(q)}&top_k=${topK}`) }
 /** 检索（保留 backend 标识）：返回 { list, total, backend } */
 export async function kbSearchFull(kid, q, topK = 5, semantic = false) {
@@ -120,12 +176,18 @@ export function kbLegalSources() { return reqKb('/api/kb/legal/sources') }
 export function kbLegalIngest(scope = 'cn', dbType = 'pg') {
   return reqKb(`/api/kb/legal/ingest?scope=${encodeURIComponent(scope)}&db_type=${encodeURIComponent(dbType)}`, { method: 'POST' })
 }
+/** 异步抓取入库：立即返回 { taskId, status }，用 kbLegalTask 轮询 */
+export function kbLegalIngestAsync(scope = 'cn', dbType = 'pg') {
+  return reqKb(`/api/kb/legal/ingest/async?scope=${encodeURIComponent(scope)}&db_type=${encodeURIComponent(dbType)}`, { method: 'POST' })
+}
+export function kbLegalTask(tid) { return reqKb(`/api/kb/legal/tasks/${encodeURIComponent(tid)}`) }
 
 /* 婚姻法大全（独立空间；中国/澳门/香港/台湾/法国/美国/德国/新加坡） */
 export function kbMarriageSources() { return reqKb('/api/kb/legal/marriage/sources') }
 export function kbMarriageIngest(dbType = 'pg') {
   return reqKb(`/api/kb/legal/ingest?scope=marriage&db_type=${encodeURIComponent(dbType)}`, { method: 'POST' })
 }
+export function kbMarriageIngestAsync(dbType = 'pg') { return kbLegalIngestAsync('marriage', dbType) }
 
 /* 统一 RAG 查询（38109）：source_type = kb | graph | onto
    返回 { backend, hits: [{ title, content, score, meta }] } */
@@ -146,7 +208,7 @@ export function answerBatch(kid, file) {
   if (file) fd.append('file', file)
   return fetch(withBase(`/api/kb/v2/${kid}/answers/batch`), {
     method: 'POST',
-    headers: token ? { Authorization: token } : {},
+    headers: { ...genaiHeaders(), ...(token ? { Authorization: token } : {}) },
     body: fd
   }).then(r => r.json()).then(r => {
     if (r && r.detail !== undefined && r.code === undefined) throw new Error(String(r.detail))

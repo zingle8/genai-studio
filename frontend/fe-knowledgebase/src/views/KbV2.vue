@@ -1,5 +1,5 @@
 <template>
-<div class="kbv2">
+<div class="kbv2" ref="rootEl" :style="shellH ? { height: shellH + 'px' } : null">
   <!-- ================= 页头 ================= -->
   <header class="kbv2-top">
     <div class="kbv2-brand">
@@ -15,9 +15,12 @@
       <span class="kbv2-chip gray">{{ (kb && kb.embedding_model) || 'bge-m3' }}</span>
     </div>
     <div class="kbv2-top-actions">
+      <AiContextBar kind="kb" :embedding="(kb && kb.embedding_model) || ''" />
+      <button class="kbv2-btn sm ghost" :title="leftCollapsed ? '展开左栏' : '收起左栏'" @click="togglePanel('left')">{{ leftCollapsed ? '»' : '«' }}</button>
+      <button class="kbv2-btn sm ghost" :title="rightCollapsed ? '展开右栏' : '收起右栏'" @click="togglePanel('right')">{{ rightCollapsed ? '«' : '»' }}</button>
       <button class="kbv2-btn" @click="openLegalModal">⚖ 金融法律法规</button>
       <button class="kbv2-btn" @click="openMarriageModal">💍 婚姻法大全</button>
-      <button class="kbv2-btn" @click="syncAll">数据源同步</button>
+      <button class="kbv2-btn" disabled title="数据源同步尚未接入，请使用「上传文档」">数据源同步</button>
       <button class="kbv2-btn primary" @click="openUpload">＋ 上传文档</button>
     </div>
   </header>
@@ -49,7 +52,7 @@
     </span>
   </div>
 
-  <div class="kbv2-body">
+  <div class="kbv2-body" :class="{ 'hide-left': leftCollapsed, 'hide-right': rightCollapsed }">
     <!-- ================= 左栏 ================= -->
     <aside class="kbv2-left">
       <div class="kbv2-sec-h">当前空间 · 知识名称 <span class="hint">{{ kbs.length }}</span></div>
@@ -74,8 +77,11 @@
       <div class="kbv2-sec-h">数据源连接 <span class="hint">Datasource</span></div>
       <div class="kbv2-sec-b">
         <div class="kbv2-chips">
-          <span class="kbv2-chip line">本地文件</span><span class="kbv2-chip line">语雀</span>
-          <span class="kbv2-chip line">飞书</span><span class="kbv2-chip line">S3</span><span class="kbv2-chip line">网页抓取</span>
+          <span class="kbv2-chip line on">本地文件</span>
+          <span class="kbv2-chip line off" title="尚未接入">语雀</span>
+          <span class="kbv2-chip line off" title="尚未接入">飞书</span>
+          <span class="kbv2-chip line off" title="尚未接入">S3</span>
+          <span class="kbv2-chip line off" title="尚未接入">网页抓取</span>
         </div>
         <div class="kbv2-kv">
           <div>存储</div><div>{{ (kb && kb.db_type) || '—' }}</div>
@@ -120,11 +126,11 @@
         </select>
         <button class="kbv2-btn sm" @click="resetDocFilters">重置</button>
         <span class="kbv2-grow"></span>
-        <span class="kbv2-faint">显示 {{ filteredDocs.length }} / {{ allDocs.length }} 篇</span>
+        <span class="kbv2-faint">本页 {{ pagedDocs.length }} 篇 · 共 {{ filteredDocs.length }} 篇</span>
       </div>
       <div v-if="tab === 'docs' && checked.length" class="kbv2-batch">
         已选 <b>{{ checked.length }}</b> 篇文档
-        <button class="kbv2-btn sm" @click="batchStatus('parsing')">重新解析</button>
+        <button class="kbv2-btn sm" @click="batchReparse">重新切分</button>
         <button class="kbv2-btn sm" @click="batchTag">打标签「已复核」</button>
         <button class="kbv2-btn sm" @click="batchRemove">移出知识库</button>
         <span class="kbv2-grow"></span><button class="kbv2-btn sm ghost" @click="checked = []">取消选择</button>
@@ -173,9 +179,9 @@
             </tbody>
           </table>
           <div class="kbv2-pager">
-            <button class="kbv2-btn sm" :disabled="docPage <= 1" @click="docPage--">上一页</button>
+            <button class="kbv2-btn sm" :disabled="docPage <= 1" @click="goDocPage(docPage - 1)">上一页</button>
             <span class="kbv2-faint">{{ docPage }} / {{ pageCount }}</span>
-            <button class="kbv2-btn sm" :disabled="docPage >= pageCount" @click="docPage++">下一页</button>
+            <button class="kbv2-btn sm" :disabled="docPage >= pageCount" @click="goDocPage(docPage + 1)">下一页</button>
             <span class="kbv2-grow"></span>
             <span class="kbv2-faint">每页 {{ docSize }} 篇</span>
           </div>
@@ -185,7 +191,9 @@
         <!-- ---------- Tab 2：分块明细 ---------- -->
         <template v-else-if="tab === 'chunks'">
           <div class="kbv2-sumline">
-            <span class="kbv2-chip pink" v-if="inspectorDoc">当前文档：{{ inspectorDoc.name }}</span>
+            <select class="kbv2-select" :value="inspectorDoc ? inspectorDoc.id : ''" aria-label="切换文档" @change="switchChunkDoc($event.target.value)">
+              <option v-for="d in allDocs" :key="d.id" :value="d.id">{{ d.name }}（{{ d.chunks || 0 }} 段）</option>
+            </select>
             <span class="kbv2-chip gray">{{ settings.chunkMode === 'parent' ? '父子模式 · 子块检索 / 父块补全' : '通用模式 · 分段即检索单位' }}</span>
             <span class="kbv2-grow"></span>
             <button class="kbv2-btn sm" @click="loadChunks(true)">按当前规则预览区块</button>
@@ -276,10 +284,24 @@
               <button class="kbv2-btn primary kbv2-search-btn" :disabled="searchBusy || !kbId || !searchQ.trim()" @click="runSearch">
                 {{ searchBusy ? '检索中…' : '🔍 检索' }}
               </button>
+              <button class="kbv2-btn kbv2-search-btn" :disabled="answerBusy || searchBusy || !kbId || !searchQ.trim()" @click="runAnswer"
+                      title="先检索分块，再由顶栏选择的大模型基于片段作答">
+                {{ answerBusy ? '生成中…' : '✦ AI 回答' }}
+              </button>
             </div>
           </div>
           <div class="kbv2-row top">
             <div class="kbv2-col">
+              <div v-if="searchAnswer" class="kbv2-answer">
+                <div class="kbv2-row">
+                  <span class="kbv2-chip pink">AI 回答</span>
+                  <span class="kbv2-chip gray">{{ searchAnswerModel || '模型' }}</span>
+                  <span class="kbv2-grow"></span>
+                  <button class="kbv2-btn sm ghost" @click="searchAnswer = ''">清除</button>
+                </div>
+                <pre class="kbv2-answer-body">{{ searchAnswer }}</pre>
+              </div>
+              <div v-if="answerBusy" class="kbv2-empty">正在结合命中的分块生成回答…</div>
               <div v-if="!searchHits.length && !searchBusy" class="kbv2-empty">
                 输入问题后检索当前知识库的分块内容，命中结果会显示来源文档、分块位置与相关度。
               </div>
@@ -423,7 +445,7 @@
 
     <!-- ================= 右栏 ================= -->
     <aside class="kbv2-right">
-      <div class="kbv2-sec-h">入库流水线 <span class="hint">Ingestion</span></div>
+      <div class="kbv2-sec-h">入库流水线 <span class="hint">按文档状态推导</span></div>
       <div class="kbv2-sec-b">
         <div v-for="(p, i) in pipeSteps" :key="i" class="kbv2-pipe-step" :class="i < pipeStage ? 'done' : (i === pipeStage ? 'active' : '')">
           <span class="n">{{ i < pipeStage ? '✓' : i + 1 }}</span>
@@ -431,7 +453,7 @@
           <span class="kbv2-faint tiny">{{ i < pipeStage ? '完成' : (i === pipeStage ? '进行中' : '等待') }}</span>
         </div>
         <div class="kbv2-bar"><i :style="{ width: (pipeStage / 4 * 100) + '%' }"></i></div>
-        <div class="kbv2-row"><span class="kbv2-faint tiny">{{ pipeStage }}/4 阶段</span><span class="kbv2-grow"></span><button class="kbv2-btn sm" @click="reindex" :disabled="!inspectorDoc">重新索引</button></div>
+        <div class="kbv2-row"><span class="kbv2-faint tiny">{{ pipeStage }}/4 阶段 · 按当前文档与分块状态推导，非实时任务进度</span><span class="kbv2-grow"></span><button class="kbv2-btn sm" @click="reindex" :disabled="!inspectorDoc">重新索引</button></div>
       </div>
 
       <div class="kbv2-sec-h">当前文档 <span class="hint">Inspector</span></div>
@@ -454,7 +476,7 @@
           </div>
           <div class="kbv2-row wrap gap4">
             <button class="kbv2-btn sm" @click="viewChunks(inspectorDoc)">查看分块明细</button>
-            <button class="kbv2-btn sm" @click="setDocStatus(inspectorDoc, 'parsing')">重新解析</button>
+            <button class="kbv2-btn sm" @click="reparseDoc(inspectorDoc)">按当前规则重新切分</button>
             <button class="kbv2-btn sm" @click="setDocStatus(inspectorDoc, inspectorDoc.status === 'off' ? 'ready' : 'off')">{{ inspectorDoc.status === 'off' ? '启用' : '停用' }}</button>
           </div>
         </template>
@@ -471,10 +493,14 @@
       <div class="kbv2-sec-h">索引与分段设置</div>
       <div class="kbv2-sec-b">
         <div class="kbv2-field"><label>分段模式</label>
-          <select class="kbv2-select" v-model="settings.chunkMode"><option value="general">通用模式 General</option><option value="parent">父子模式 Parent-child</option></select>
+          <select class="kbv2-select" v-model="settings.chunkMode">
+            <option value="paragraph">按段落 Paragraph</option>
+            <option value="sentence">按句子 Sentence</option>
+            <option value="fixed">固定长度 Fixed</option>
+          </select>
         </div>
-        <div class="kbv2-field"><label>分段最大长度 <b>{{ settings.chunkSize }} tok</b></label><input type="range" min="128" max="1024" step="64" v-model.number="settings.chunkSize"></div>
-        <div class="kbv2-field"><label>分段重叠 <b>{{ settings.overlap }} tok</b></label><input type="range" min="0" max="200" step="10" v-model.number="settings.overlap"></div>
+        <div class="kbv2-field"><label>分段最大长度 <b>{{ settings.chunkSize }} 字符</b></label><input type="range" min="128" max="1024" step="64" v-model.number="settings.chunkSize"></div>
+        <div class="kbv2-field"><label>分段重叠 <b>{{ settings.overlap }} 字符</b></label><input type="range" min="0" max="200" step="10" v-model.number="settings.overlap"></div>
         <div class="kbv2-field"><label>Embedding 模型</label>
           <select class="kbv2-select" v-model="settings.emb"><option value="bge-m3">bge-m3</option><option value="text-embedding-ada-002">text-embedding-ada-002</option><option value="nomic-embed-text">nomic-embed-text</option><option value="bge-large-zh">bge-large-zh</option></select>
         </div>
@@ -485,6 +511,19 @@
         <button class="kbv2-btn primary block" @click="saveSettings">保存设置</button>
         <div class="kbv2-notice inset">修改分段规则只影响<b>后续入库与重索引</b>；已生成的分段不会自动变化，需重新解析文档。</div>
       </div>
+      <div class="kbv2-sec-h">向量覆盖（pgvector）</div>
+      <div v-if="kb && kb.db_type === 'pg'" class="kbv2-sec-b">
+        <div class="kbv2-row">
+          <span class="kbv2-faint tiny">分块 {{ vectorStats?.total || 0 }} · q {{ vectorStats?.qVec || 0 }} · a {{ vectorStats?.aVec || 0 }} · reply {{ vectorStats?.replyVec || 0 }}</span>
+          <span class="kbv2-grow"></span>
+          <button class="kbv2-btn sm" :disabled="vectorBusy" @click="loadVectorStats">刷新</button>
+        </div>
+        <button class="kbv2-btn primary block" style="margin-top:6px" :disabled="vectorBusy" @click="runVectorize">
+          {{ vectorBusy ? '向量化中…' : '生成 / 补齐向量' }}
+        </button>
+        <div class="kbv2-notice inset">真实调用 Embedding 服务写入 <b>kb_{{ kbId }}_vectors</b>，已存在的分块自动跳过。</div>
+      </div>
+      <div v-else class="kbv2-sec-b"><div class="kbv2-notice inset">当前存储不支持 pgvector 向量化，请切换到 PostgreSQL 存储。</div></div>
     </aside>
   </div>
 
@@ -529,7 +568,7 @@
             <option value="doc">文档知识库（兼容）</option>
           </select><div class="kbv2-form-help">类型决定入库与解析方式；创建后可在文档 Tab 使用专属管理入口。</div></div>
           <div class="kbv2-field"><label>存储类型</label><select class="kbv2-select" v-model="kbForm.db_type"><option value="pg">PostgreSQL</option><option value="es">Elasticsearch</option></select></div>
-          <div class="kbv2-field"><label>连接配置（JSON）</label><textarea class="kbv2-textarea" v-model="kbForm.db_config"></textarea><div class="kbv2-form-help">创建时会校验连接可用性；PG 需 host/port/user/password/dbname，ES 需 url/user/password。</div></div>
+          <div class="kbv2-field"><label>连接配置（JSON）</label><textarea class="kbv2-textarea" v-model="kbForm.db_config"></textarea><div class="kbv2-form-help">创建时可先测试连接；PG 需 host/port/user/password/dbname，ES 需 url/user/password。</div><button class="kbv2-btn sm" style="margin-top:6px" :disabled="connBusy" @click="testConnection">{{ connBusy ? '测试中…' : '测试连接' }}</button></div>
         </template>
       </div>
       <div class="kbv2-modal-b" v-else><div class="kbv2-notice">确认删除知识库「{{ kb && kb.name }}」？其下文档与分块将一并删除，操作不可撤销。</div></div>
@@ -591,7 +630,37 @@
         <div class="kbv2-field"><label>选择文件（可选）</label><input type="file" @change="onFileChange"></div>
         <div class="kbv2-field"><label>或直接粘贴文本</label><textarea class="kbv2-textarea" v-model="uploadForm.text" placeholder="不使用文件时，文本内容必填"></textarea></div>
         <div v-if="isFileKb" class="kbv2-notice inset">文件知识库：支持 txt / json / html / excel / pdf 自动解析为文本；缺依赖时优雅降级并在结果中标注解析方式。</div>
-        <div class="kbv2-notice inset">入库后按知识库的切分方式自动分段并向量化；可在「分块明细」中查看与编辑。</div>
+        <div class="kbv2-sec-h flat" style="margin-top:14px">切分参数与预览</div>
+        <div class="kbv2-preview-form">
+          <div class="kbv2-field"><label>分块方式</label>
+            <select class="kbv2-input" v-model="previewForm.mode">
+              <option value="paragraph">段落优先</option>
+              <option value="sentence">按句切分</option>
+              <option value="fixed">固定长度</option>
+            </select>
+          </div>
+          <div class="kbv2-field"><label>最大长度（字）</label>
+            <input class="kbv2-input" type="number" min="50" max="4000" step="50" v-model.number="previewForm.size">
+          </div>
+          <div class="kbv2-field"><label>重叠（字）</label>
+            <input class="kbv2-input" type="number" min="0" max="2000" step="10" v-model.number="previewForm.overlap">
+          </div>
+          <button class="kbv2-btn" :disabled="previewBusy" @click="runPreview">{{ previewBusy ? '解析中…' : '预览切分' }}</button>
+        </div>
+        <div v-if="previewResult" class="kbv2-notice inset preview">
+          <div class="kbv2-preview-sum">
+            <b>{{ previewResult.chunk_count }}</b> 个分段 · 平均 {{ previewResult.avg_chars }} 字/段 · 解析方式 {{ previewResult.parse_type }}
+            <span v-if="previewResult.parse_note">；{{ previewResult.parse_note }}</span>
+          </div>
+          <div class="kbv2-preview-list">
+            <div v-for="p in previewResult.preview" :key="p.idx" class="kbv2-preview-item">
+              <div class="kbv2-preview-h">#{{ p.idx + 1 }} · {{ p.chars }} 字</div>
+              <div class="kbv2-preview-c">{{ p.content }}{{ p.chars > 400 ? '…' : '' }}</div>
+            </div>
+          </div>
+          <div v-if="previewResult.truncated" class="kbv2-preview-more">仅展示前 {{ previewResult.preview.length }} 段，共 {{ previewResult.chunk_count }} 段</div>
+        </div>
+        <div class="kbv2-notice inset">「上传并入库」将按上方切分参数分段并向量化（仅对本文档生效，不改动知识库全局设置）；入库后可在「分块明细」中查看与编辑。</div>
       </div>
       <div class="kbv2-modal-f"><span class="kbv2-grow"></span><button class="kbv2-btn" @click="uploadModal = null">取消</button><button class="kbv2-btn primary" @click="submitUpload">上传并入库</button></div>
     </div>
@@ -686,7 +755,7 @@
       <div class="kbv2-modal-b">
         <div class="kbv2-notice inset">当前状态：{{ statusText(docMenu.status) }}。停用仅退出召回，不删除文件与分段。</div>
         <div class="kbv2-row wrap" style="margin-top:10px">
-          <button class="kbv2-btn" @click="docAction('parsing')">重新解析</button>
+          <button class="kbv2-btn" @click="docAction('reparse')">按当前规则重新切分</button>
           <button class="kbv2-btn" @click="docAction('error')">标记为异常</button>
           <button class="kbv2-btn" @click="docAction('off')">停用</button>
           <button class="kbv2-btn" @click="docAction('ready')">启用 / 就绪</button>
@@ -767,7 +836,7 @@
         </div>
       </div>
       <div class="kbv2-modal-f">
-        <span class="kbv2-grow"><span v-if="legalBusy" class="kbv2-loading">抓取中，请稍候…（全量约需数分钟）</span></span>
+        <span class="kbv2-grow"><span v-if="legalBusy" class="kbv2-loading">{{ legalProgressText }}</span></span>
         <button class="kbv2-btn" @click="closeLegalModal" :disabled="legalBusy">关闭</button>
         <button class="kbv2-btn primary" @click="runLegalIngest" :disabled="legalBusy || legalLoading">{{ legalBusy ? '入库中…' : '开始抓取入库' }}</button>
       </div>
@@ -836,9 +905,25 @@
         </div>
       </div>
       <div class="kbv2-modal-f">
-        <span class="kbv2-grow"><span v-if="marriageBusy" class="kbv2-loading">抓取中，请稍候…（全量约需数分钟）</span></span>
+        <span class="kbv2-grow"><span v-if="marriageBusy" class="kbv2-loading">{{ marriageProgressText }}</span></span>
         <button class="kbv2-btn" @click="closeMarriageModal" :disabled="marriageBusy">关闭</button>
         <button class="kbv2-btn primary" @click="runMarriageIngest" :disabled="marriageBusy || marriageLoading">{{ marriageBusy ? '入库中…' : '开始抓取入库' }}</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 通用确认弹窗 ================= -->
+  <div v-if="confirmState" class="kbv2-mask" @click.self="resolveConfirm(false)">
+    <div class="kbv2-modal" style="max-width:420px">
+      <div class="kbv2-modal-h">请确认
+        <span class="kbv2-grow"></span>
+        <button class="kbv2-btn sm ghost" @click="resolveConfirm(false)">×</button>
+      </div>
+      <div class="kbv2-modal-b">{{ confirmState.text }}</div>
+      <div class="kbv2-modal-f">
+        <span class="kbv2-grow"></span>
+        <button class="kbv2-btn" @click="resolveConfirm(false)">取消</button>
+        <button class="kbv2-btn" :class="confirmState.danger ? 'danger' : 'primary'" @click="resolveConfirm(true)">{{ confirmState.okText }}</button>
       </div>
     </div>
   </div>
@@ -851,8 +936,10 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import * as api from '../api'
+import AiContextBar from '../components/AiContextBar.vue'
+import { ctxState, setLlm } from '../utils/aiContext'
 
 /* ---------------- 基础状态 ---------------- */
 const tabs = [['docs', '文档管理'], ['chunks', '分块明细'], ['search', 'AI 语义检索'], ['meta', '元数据与标签'], ['version', '版本与权限'], ['hits', '命中分析']]
@@ -880,6 +967,18 @@ const options = ref({})
 const kbsLoading = ref(false)
 const globalError = ref('')
 const tab = ref('docs')
+/* 左右栏折叠（记忆用户偏好，看宽表格时一键收起） */
+const leftCollapsed = ref(localStorage.getItem('kbv2_left_collapsed') === '1')
+const rightCollapsed = ref(localStorage.getItem('kbv2_right_collapsed') === '1')
+function togglePanel(side) {
+  if (side === 'left') {
+    leftCollapsed.value = !leftCollapsed.value
+    localStorage.setItem('kbv2_left_collapsed', leftCollapsed.value ? '1' : '0')
+  } else {
+    rightCollapsed.value = !rightCollapsed.value
+    localStorage.setItem('kbv2_right_collapsed', rightCollapsed.value ? '1' : '0')
+  }
+}
 
 const allDocs = ref([])
 const contentLoading = ref(false)
@@ -894,6 +993,11 @@ const docSensFilter = ref('')
 const docTagFilter = ref('')
 const docPage = ref(1)
 const docSize = ref(8)
+const docTotal = ref(0)
+const DOC_FETCH_LIMIT = 1000   // 单库一次拉取上限，超出提示改用服务端筛选
+const vectorStats = ref(null), vectorBusy = ref(false)
+const connBusy = ref(false)
+let docFilterTimer = null
 const checked = ref([])
 const selectedDocId = ref(0)
 
@@ -911,13 +1015,16 @@ const hitData = ref({ ranking: [], trend: [], zero: [], total: 0, docCount: 0 })
 const versions = ref([])
 const toasts = ref([])
 
-const settings = ref({ chunkMode: 'general', chunkSize: 512, overlap: 50, emb: 'bge-m3', indexMethod: 'high', metaFilter: true })
+const settings = ref({ chunkMode: 'paragraph', chunkSize: 512, overlap: 50, emb: 'bge-m3', indexMethod: 'high', metaFilter: true })
 const spaceModal = ref(null)
 const spaceForm = ref({ name: '', description: '', color: '#db2777' })
 const kbModal = ref(null)
 const kbForm = ref({ name: '', description: '', db_type: 'pg', db_config: '{"host":"localhost","port":5432,"user":"postgres","password":"","dbname":"postgres"}', kb_type: 'doc' })
 const uploadModal = ref(false)
 const uploadForm = ref({ name: '', text: '', file: null })
+const previewForm = ref({ mode: 'paragraph', size: 500, overlap: 0 })
+const previewResult = ref(null)
+const previewBusy = ref(false)
 const metaEditModal = ref(null)
 const versionModal = ref(false)
 const versionForm = ref({ version: '', remark: '' })
@@ -932,6 +1039,10 @@ const searchTopK = ref(10)
 const searchHits = ref([])
 const searchBackend = ref('')
 const searchBusy = ref(false)
+/* AI 回答（检索 + 大模型生成） */
+const searchAnswer = ref('')
+const searchAnswerModel = ref('')
+const answerBusy = ref(false)
 
 /* 黄金答案库 */
 const answerModal = ref(false)
@@ -944,6 +1055,17 @@ const answerFile = ref(null)
 const answerBatchNote = ref('')
 
 /* ---------------- 工具 ---------------- */
+const confirmState = ref(null)
+function askConfirm(text, opts = {}) {
+  return new Promise(resolve => {
+    confirmState.value = { text, okText: opts.okText || '确认', danger: !!opts.danger, resolve }
+  })
+}
+function resolveConfirm(ok) {
+  const s = confirmState.value
+  confirmState.value = null
+  if (s) s.resolve(ok)
+}
 function toast(msg, type = 'info') {
   const id = Date.now() + Math.random()
   toasts.value.push({ id, msg, type })
@@ -1037,7 +1159,8 @@ function docCountBy(fn) { return allDocs.value.filter(fn).length }
 function resetDocFilters() {
   docStatusFilter.value = ''; docSourceFilter.value = ''; docFolderFilter.value = ''
   docSensFilter.value = ''; docTagFilter.value = ''
-  docQ.value = ''; docPage.value = 1
+  docQ.value = ''; docFolder.value = 'all'; docFilter.value = 'all'
+  checked.value = []
 }
 
 /* ---------------- 分块下拉过滤：类型 / 状态 / 标签 ---------------- */
@@ -1079,8 +1202,11 @@ const filteredDocs = computed(() => {
   return list
 })
 const pageCount = computed(() => Math.max(1, Math.ceil(filteredDocs.value.length / docSize.value)))
-const pagedDocs = computed(() => filteredDocs.value.slice((docPage.value - 1) * docSize.value, docPage.value * docSize.value))
-const allChecked = computed(() => pagedDocs.value.length > 0 && pagedDocs.value.every(d => checked.value.includes(d.id)))
+const pagedDocs = computed(() => {
+  const start = (Math.min(docPage.value, pageCount.value) - 1) * docSize.value
+  return filteredDocs.value.slice(start, start + docSize.value)
+})
+const allChecked = computed(() => filteredDocs.value.length > 0 && filteredDocs.value.every(d => checked.value.includes(d.id)))
 const statusStats = computed(() => {
   const s = { ready: 0, parsing: 0, error: 0, off: 0 }
   allDocs.value.forEach(d => { if (s[d.status] !== undefined) s[d.status]++ })
@@ -1142,6 +1268,14 @@ const legalScope = ref('cn')
 const legalDbType = ref('pg')
 const legalSources = ref(null)
 const legalResult = ref(null)
+const legalProgress = ref(null)
+let stopLegalPoll = null
+
+/* 法规抓取进度文案（异步任务） */
+const legalProgressText = computed(() => {
+  const t = legalProgress.value
+  return t ? fmtTaskProgress(t) : '任务已提交，正在抓取…'
+})
 
 /* 后端返回 { cn: [...], tw: [...], mo/hk_sg_mo: [...] }，各法域分组展示 */
 const legalGroups = computed(() => {
@@ -1168,6 +1302,48 @@ const legalGroups = computed(() => {
   return out
 })
 
+/* 异步任务轮询：1.5s 一次，status=done/failed 时停止；连续查询失败 5 次判定任务失联。
+   返回 stop() 以便关窗/卸载时中止 */
+function pollKbTask(tid, { onUpdate, onError, interval = 1500, maxErrors = 5 } = {}) {
+  let stopped = false
+  let errors = 0
+  const tick = async () => {
+    if (stopped) return
+    let t = null
+    try {
+      t = await api.kbLegalTask(tid)
+      errors = 0
+    } catch (e) {
+      errors += 1
+      if (errors >= maxErrors) {
+        stopped = true
+        if (typeof onError === 'function') onError(e)
+        return
+      }
+      setTimeout(tick, interval)
+      return
+    }
+    if (stopped) return
+    if (t && typeof onUpdate === 'function') onUpdate(t)
+    if (t && (t.status === 'done' || t.status === 'failed')) return
+    setTimeout(tick, interval)
+  }
+  setTimeout(tick, interval)
+  return () => { stopped = true }
+}
+function fmtTaskProgress(t) {
+  if (!t) return ''
+  const total = Number(t.total) || 0
+  const done = Number(t.done) || 0
+  const parts = []
+  if (t.stage) parts.push(t.stage)
+  if (total) parts.push(`${done}/${total}（${Math.min(100, Math.round(done / total * 100))}%）`)
+  else if (done) parts.push(`已处理 ${done}`)
+  if (t.label) parts.push(t.label)
+  if (t.elapsed != null) parts.push(`${t.elapsed}s`)
+  return parts.join(' · ')
+}
+
 async function openLegalModal() {
   legalModal.value = true
   legalResult.value = null
@@ -1181,10 +1357,26 @@ function closeLegalModal() {
   legalModal.value = false
 }
 async function runLegalIngest() {
+  if (legalBusy.value) return
   legalBusy.value = true
   legalResult.value = null
+  legalProgress.value = null
   try {
-    const r = await api.kbLegalIngest(legalScope.value, legalDbType.value)
+    const task = await api.kbLegalIngestAsync(legalScope.value, legalDbType.value)
+    const tid = task && task.taskId
+    if (!tid) throw new Error('任务创建失败，请稍后重试')
+    // 后台线程执行抓取入库，这里轮询进度直到完成
+    const r = await new Promise((resolve, reject) => {
+      if (stopLegalPoll) stopLegalPoll()
+      stopLegalPoll = pollKbTask(tid, {
+        onUpdate: t => {
+          legalProgress.value = t
+          if (t.status === 'done') resolve(t.result || {})
+          else if (t.status === 'failed') reject(new Error(t.error || '法规入库失败'))
+        },
+        onError: e => reject(new Error((e && e.message) || '无法获取任务进度，请稍后重试'))
+      })
+    })
     legalResult.value = r
     const failed = (r && r.failed && r.failed.length) || 0
     toast(failed ? `入库完成，但有 ${failed} 项失败` : `入库完成：${r.kbCount} 个知识库 / ${r.totalChunks} 条分块`,
@@ -1202,6 +1394,8 @@ async function runLegalIngest() {
     toast(msg, 'error')
   } finally {
     legalBusy.value = false
+    legalProgress.value = null
+    stopLegalPoll = null
   }
 }
 
@@ -1212,6 +1406,13 @@ const marriageBusy = ref(false)
 const marriageDbType = ref('pg')
 const marriageSources = ref(null)
 const marriageResult = ref(null)
+const marriageProgress = ref(null)
+let stopMarriagePoll = null
+
+const marriageProgressText = computed(() => {
+  const t = marriageProgress.value
+  return t ? fmtTaskProgress(t) : '任务已提交，正在抓取…'
+})
 
 /* 后端返回 { spaceName, lawCount, articleCount, jurisdictions: {法域: [{law, articleCount, sourceUrl}]} } */
 const marriageGroups = computed(() => {
@@ -1244,10 +1445,25 @@ function closeMarriageModal() {
   marriageModal.value = false
 }
 async function runMarriageIngest() {
+  if (marriageBusy.value) return
   marriageBusy.value = true
   marriageResult.value = null
+  marriageProgress.value = null
   try {
-    const r = await api.kbMarriageIngest(marriageDbType.value)
+    const task = await api.kbMarriageIngestAsync(marriageDbType.value)
+    const tid = task && task.taskId
+    if (!tid) throw new Error('任务创建失败，请稍后重试')
+    const r = await new Promise((resolve, reject) => {
+      if (stopMarriagePoll) stopMarriagePoll()
+      stopMarriagePoll = pollKbTask(tid, {
+        onUpdate: t => {
+          marriageProgress.value = t
+          if (t.status === 'done') resolve(t.result || {})
+          else if (t.status === 'failed') reject(new Error(t.error || '婚姻法入库失败'))
+        },
+        onError: e => reject(new Error((e && e.message) || '无法获取任务进度，请稍后重试'))
+      })
+    })
     marriageResult.value = r
     const failed = (r && r.failed && r.failed.length) || 0
     toast(failed ? `入库完成，但有 ${failed} 项失败` : `婚姻法入库完成：${r.kbCount} 个知识库 / ${r.totalChunks} 条分块`,
@@ -1264,6 +1480,8 @@ async function runMarriageIngest() {
     toast(msg, 'error')
   } finally {
     marriageBusy.value = false
+    marriageProgress.value = null
+    stopMarriagePoll = null
   }
 }
 
@@ -1290,22 +1508,43 @@ async function loadKbDetail() {
   if (r) {
     kb.value = r
     settings.value = {
-      chunkMode: r.chunk_mode === 'fixed' ? 'parent' : 'general',
+      chunkMode: ['paragraph', 'sentence', 'fixed'].includes(r.chunk_mode) ? r.chunk_mode : 'paragraph',
       chunkSize: r.chunk_len || 512,
-      overlap: settings.value.overlap,
+      overlap: r.overlap ?? 50,
       emb: r.embedding_model || 'bge-m3',
-      indexMethod: settings.value.indexMethod,
-      metaFilter: settings.value.metaFilter
+      indexMethod: r.index_method || 'high',
+      metaFilter: r.meta_filter === undefined ? true : !!r.meta_filter
     }
   }
 }
 async function loadDocs() {
-  if (!kbId.value) { allDocs.value = []; return }
-  const r = await safe(() => api.kbDocList(kbId.value, 1, 1000), '加载文档失败')
+  if (!kbId.value) { allDocs.value = []; docTotal.value = 0; return }
+  // 一次取全量：目录树计数、状态统计、元数据页与批量全选都需要全库视角，
+  // 分页（docPage/docSize）在前端切片完成，避免"统计只算当前页"的错乱。
+  const r = await safe(() => api.kbDocList(kbId.value, 1, DOC_FETCH_LIMIT, {}), '加载文档失败')
   if (r) {
     allDocs.value = r.list || []
+    docTotal.value = r.total || allDocs.value.length
+    if (r.total > DOC_FETCH_LIMIT) toast('该知识库文档超过 ' + DOC_FETCH_LIMIT + ' 篇，仅加载前 ' + DOC_FETCH_LIMIT + ' 篇', 'error')
     if (!allDocs.value.some(d => d.id === selectedDocId.value)) selectedDocId.value = allDocs.value[0] ? allDocs.value[0].id : 0
   }
+}
+async function loadVectorStats() {
+  if (!kbId.value || !kb.value || kb.value.db_type !== 'pg') { vectorStats.value = null; return null }
+  const r = await safe(() => api.kbVectors(kbId.value), '加载向量统计失败')
+  if (r) vectorStats.value = r
+  return r
+}
+async function runVectorize() {
+  if (!kbId.value) return toast('请先选择知识库', 'error')
+  vectorBusy.value = true
+  try {
+    const r = await safe(() => api.kbVectorize(kbId.value, 500, 0), '生成向量失败')
+    if (!r) return
+    const failed = Array.isArray(r.failed) ? r.failed.length : 0
+    toast('向量化完成：新增 ' + (r.vectors || 0) + ' 条，跳过 ' + (r.skipped || 0) + ' 条' + (failed ? '，失败 ' + failed + ' 条' : ''))
+    await Promise.all([loadVectorStats(), loadKbDetail()])
+  } finally { vectorBusy.value = false }
 }
 async function loadHits() {
   if (!kbId.value) { hitData.value = { ranking: [], trend: [], zero: [], total: 0 }; return }
@@ -1330,6 +1569,7 @@ async function reloadContent() {
   if (!kbId.value) return
   contentLoading.value = true
   await Promise.all([loadKbDetail(), loadDocs(), loadHits(), loadVersions()])
+  await loadVectorStats()
   chunks.value = []
   loadedChunkDocId.value = 0
   contentLoading.value = false
@@ -1341,34 +1581,123 @@ function switchTab(t) {
   checked.value = []
   if (t === 'chunks') loadChunks()
 }
+async function goDocPage(p) {
+  const next = Math.max(1, Math.min(pageCount.value, p))
+  if (next === docPage.value) return
+  docPage.value = next
+  checked.value = []
+  await loadDocs()
+}
 /* ---------------- AI 语义检索（RAG） ---------------- */
 function fmtScore(v) {
   const n = Number(v)
   if (!Number.isFinite(n)) return '—'
   return n.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
 }
+/* 网络层失败（服务未启动/被拒）与业务错误分开：前者可以降级到知识库内置检索 */
+const NET_ERR_RE = /failed to fetch|network ?error|load failed|fetch failed/i
+function isNetErr(e) {
+  return e instanceof TypeError || NET_ERR_RE.test(String((e && e.message) || e))
+}
+async function kbLocalSearch(q) {
+  const sem = searchMode.value === 'semantic'
+  const list = sem
+    ? await api.kbSemanticSearch(kbId.value, q, searchTopK.value)
+    : await api.kbSearch(kbId.value, q, searchTopK.value)
+  return (list || []).map(h => ({
+    title: (h.doc || '') + (h.idx != null ? (' · 分块 #' + (h.idx + 1)) : ''),
+    content: h.content, score: h.score, meta: h.doc || '', docId: h.docId || 0
+  }))
+}
 async function runSearch() {
   const q = searchQ.value.trim()
   if (!q) { toast('请输入检索问题'); return }
   if (!kbId.value) { toast('请先选择知识库'); return }
   searchBusy.value = true
+  let fallback = false
   try {
     let hits = [], backend = ''
-    const r = await api.ragQuery({ source_type: 'kb', source_id: kbId.value, q,
-                                   top_k: searchTopK.value, mode: searchMode.value })
-    const d = r || {}
-    backend = d.backend || searchMode.value
-    hits = (d.hits || []).map(h => ({
-      title: h.title, content: h.content, score: h.score, meta: h.meta,
-      docId: allDocs.value.find(x => x.name === h.title)?.id || 0
-    }))
+    try {
+      const r = await api.ragQuery({ source_type: 'kb', source_id: kbId.value, q,
+                                     top_k: searchTopK.value, mode: searchMode.value })
+      const d = r || {}
+      backend = d.backend || searchMode.value
+      hits = (d.hits || []).map(h => ({
+        title: h.title, content: h.content, score: h.score, meta: h.meta,
+        docId: allDocs.value.find(x => x.name === h.title)?.id || 0
+      }))
+    } catch (e) {
+      if (!isNetErr(e)) throw e
+      // RAG 服务（38109）未启动：用知识库自身的全文/语义检索顶上
+      hits = await kbLocalSearch(q)
+      backend = (searchMode.value === 'semantic' ? 'semantic' : 'fulltext') + ' · 本地'
+      fallback = true
+    }
     searchHits.value = hits
     searchBackend.value = backend
-    toast(hits.length ? '检索完成：命中 ' + hits.length + ' 条' : '检索完成，无命中')
+    toast((fallback ? '检索服务未启动，已改用知识库内置检索：' : '检索完成：')
+      + (hits.length ? '命中 ' + hits.length + ' 条' : '无命中'), fallback ? 'error' : 'info')
   } catch (e) {
     toast('检索失败：' + (e.message || e))
     searchHits.value = []
   } finally { searchBusy.value = false }
+}
+function applyAnswer(r) {
+  searchAnswer.value = r.answer || ''
+  searchAnswerModel.value = r.model || ''
+  if (Array.isArray(r.hits)) {
+    searchHits.value = r.hits.map(h => ({
+      title: (h.doc || '') + (h.idx != null ? (' · 分块 #' + (h.idx + 1)) : ''),
+      content: h.content, score: h.score, meta: h.doc || '', docId: h.docId || 0
+    }))
+    searchBackend.value = r.backend || searchBackend.value
+  }
+}
+/* 网关 404 会返回「Available models: a, b」，据此挑一个可用模型 */
+function pickGatewayModel(msg) {
+  const m = /Available models:\s*([^"}]+)/i.exec(String(msg || ''))
+  if (!m) return ''
+  const cands = m[1].split(',').map(s => s.trim()).filter(Boolean)
+  if (!cands.length) return ''
+  // 优先对话模型：排除 TTS / embedding / rerank 这类不能聊天的小模型
+  const chat = cands.filter(c => !/tts|embed|rerank|whisper|bge/i.test(c))
+  const pool = chat.length ? chat : cands
+  // 网关卡报的是上游真实模型名，转回平台模型名（走平台的名称→realName 路由）
+  const list = ctxState.models || []
+  const byReal = new Map(list.map(x => [x.realName, x.name]))
+  const byName = new Set(list.map(x => x.name))
+  for (const c of pool) {
+    if (byName.has(c)) return c
+    if (byReal.has(c)) return byReal.get(c)
+  }
+  return pool[0]
+}
+/** 检索 + 大模型生成：命中分块作为上下文，回答带编号引用 */
+async function runAnswer() {
+  const q = searchQ.value.trim()
+  if (!q) { toast('请输入问题'); return }
+  if (!kbId.value) { toast('请先选择知识库'); return }
+  answerBusy.value = true
+  let switched = ''
+  try {
+    let r
+    try {
+      r = await api.kbAnswer(kbId.value, q, searchTopK.value)
+    } catch (e) {
+      const msg = String((e && e.message) || e)
+      const pick = /not found/i.test(msg) ? pickGatewayModel(msg) : ''
+      if (!pick) throw e
+      // 已选模型在网关下线：切到网关卡实际可用的模型后重试一次
+      setLlm(pick)
+      window.dispatchEvent(new Event('genai-ctx-changed'))
+      r = await api.kbAnswer(kbId.value, q, searchTopK.value)
+      switched = pick
+    }
+    applyAnswer(r)
+    toast(switched ? '原模型已下线，已自动切换到 ' + switched + ' 生成回答' : 'AI 回答已生成')
+  } catch (e) {
+    toast('AI 回答失败：' + (e.message || e))
+  } finally { answerBusy.value = false }
 }
 function gotoHitDoc(h) {
   if (!h.docId) { toast('该命中没有关联文档'); return }
@@ -1382,6 +1711,13 @@ function selectDoc(d) {
   selectedDocId.value = d.id
   if (tab.value === 'chunks') loadChunks(true)
 }
+/** 分块页顶部直接切换文档，无需退回文档管理 */
+function switchChunkDoc(id) {
+  const d = allDocs.value.find(x => String(x.id) === String(id))
+  if (!d) return
+  selectedDocId.value = d.id
+  loadChunks(true)
+}
 function viewChunks(d) {
   selectedDocId.value = d.id
   tab.value = 'chunks'
@@ -1393,11 +1729,33 @@ function toggleCheck(id) {
   else checked.value.push(id)
 }
 function toggleCheckAll() {
-  checked.value = allChecked.value ? [] : pagedDocs.value.map(d => d.id)
+  // 全选作用于当前筛选结果（跨页），批量操作按 id 执行，与当前页无关
+  checked.value = allChecked.value ? [] : filteredDocs.value.map(d => d.id)
 }
 async function setDocStatus(d, status) {
   const r = await safe(() => api.kbDocStatus(kbId.value, d.id, status), '更新文档状态失败')
   if (r) { toast('文档状态已更新为「' + statusText(status) + '」'); await loadDocs(); await loadHits() }
+}
+async function reparseDoc(d) {
+  if (!d) return
+  const r = await safe(() => api.kbDocReparse(kbId.value, d.id), '重新切分失败')
+  if (r) {
+    toast('已按当前规则重新切分为 ' + r.chunks + ' 段')
+    await loadDocs(); await loadKbDetail(); await loadHits()
+    if (tab.value === 'chunks') await loadChunks(true)
+  }
+}
+async function batchReparse() {
+  const ids = checked.value.slice()
+  if (!ids.length) return
+  let ok = 0, fail = 0
+  for (const id of ids) {
+    const r = await safe(() => api.kbDocReparse(kbId.value, id), '批量重新切分失败')
+    if (r) ok++; else fail++
+  }
+  checked.value = []
+  toast('重新切分完成：成功 ' + ok + (fail ? '，失败 ' + fail : ''))
+  await loadDocs(); await loadKbDetail()
 }
 function toggleDocStatus(d) { return setDocStatus(d, d.status === 'off' ? 'ready' : 'off') }
 async function batchStatus(status) {
@@ -1405,17 +1763,26 @@ async function batchStatus(status) {
   checked.value = []; toast('批量状态更新完成'); await loadDocs(); await loadHits()
 }
 async function batchTag() {
-  for (const id of checked.value) {
+  const ids = checked.value.slice()
+  if (!ids.length) return
+  // 先拉取最新文档元数据：避免基于旧快照整包写回，覆盖他人刚修改的 folder/owner/sens 等字段
+  await loadDocs()
+  let ok = 0, skip = 0
+  for (const id of ids) {
     const d = allDocs.value.find(x => x.id === id)
     if (!d) continue
     const m = meta(d)
-    m.tags = Array.from(new Set([...(m.tags || []), '已复核']))
-    await safe(() => api.kbDocMetadata(kbId.value, id, m), '打标签失败')
+    if ((m.tags || []).includes('已复核')) { skip++; continue }
+    m.tags = [...(m.tags || []), '已复核']
+    const r = await safe(() => api.kbDocMetadata(kbId.value, id, m), '打标签失败')
+    if (r !== null) ok++
   }
-  checked.value = []; toast('已为选中文档打标签「已复核」'); await loadDocs()
+  checked.value = []
+  toast(`已为 ${ok} 篇文档打标签「已复核」` + (skip ? `，${skip} 篇已有该标签` : ''))
+  await loadDocs()
 }
 async function batchRemove() {
-  if (!window.confirm('确认移出选中的 ' + checked.value.length + ' 篇文档？')) return
+  if (!(await askConfirm('确认移出选中的 ' + checked.value.length + ' 篇文档？其分块与索引会一并删除，且不可撤销。', { danger: true, okText: '移出' }))) return
   for (const id of checked.value) await safe(() => api.kbDocDelete(kbId.value, id), '移出失败')
   checked.value = []; toast('已移出选中文档'); await reloadContent()
 }
@@ -1425,11 +1792,15 @@ async function docAction(act) {
   const d = allDocs.value.find(x => x.id === docMenu.value.id)
   if (!d) { docMenu.value = null; return }
   if (act === 'delete') {
-    if (!window.confirm('确认移出文档「' + d.name + '」？')) return
+    if (!(await askConfirm('确认移出文档「' + d.name + '」？其分块与索引会一并删除，且不可撤销。', { danger: true, okText: '移出' }))) return
     const r = await safe(() => api.kbDocDelete(kbId.value, d.id), '移出失败')
     if (r !== null) toast('已移出文档')
   } else if (act === 'meta') {
     metaEditModal.value = buildMetaEdit(d)
+  } else if (act === 'reparse') {
+    docMenu.value = null
+    await reparseDoc(d)
+    return
   } else {
     const r = await safe(() => api.kbDocStatus(kbId.value, d.id, act), '更新失败')
     if (r) toast('状态已更新为「' + statusText(act) + '」')
@@ -1463,10 +1834,20 @@ async function toggleChunkStatus(c) {
 }
 async function revecChunk(c) {
   const r = await safe(() => api.kbChunkRevectorize(kbId.value, c.docId, c.id), '重新向量化失败')
-  if (r) { toast('已重新向量化'); await loadChunks(true); chunkModal.value = null }
+  if (!r) return
+  const v = r.vectorize
+  if (v) {
+    const failed = Array.isArray(v.failed) ? v.failed.length : 0
+    toast(v.vectors ? '已重建向量 ' + v.vectors + ' 条' : failed ? '向量化失败 ' + failed + ' 条' : '向量已存在，无需重复生成')
+  } else {
+    toast('当前存储不支持 pgvector，已刷新索引状态')
+  }
+  await loadChunks(true)
+  await loadVectorStats()
+  chunkModal.value = null
 }
 async function deleteChunk(c) {
-  if (!window.confirm('确认删除分块「' + c.name + '」？')) return
+  if (!(await askConfirm('确认删除分块「' + c.name + '」？', { danger: true, okText: '删除' }))) return
   const r = await safe(() => api.kbChunkDelete(kbId.value, c.docId, c.id), '删除分块失败')
   if (r !== null) { toast('分块已删除'); await loadChunks(true); chunkModal.value = null; await loadKbDetail() }
 }
@@ -1474,8 +1855,20 @@ async function reindex() {
   const d = inspectorDoc.value
   if (!d) return
   await loadChunks(true)
-  for (const c of chunks.value) await safe(() => api.kbChunkRevectorize(kbId.value, d.id, c.id), '重索引失败')
-  toast('已重新索引当前文档全部分块'); await loadChunks(true)
+  const pg = kb.value && kb.value.db_type === 'pg'
+  let done = 0, failed = 0
+  for (const c of chunks.value) {
+    const r = pg
+      ? await safe(() => api.kbVectorize(kbId.value, 1, c.id), '重索引失败')
+      : await safe(() => api.kbChunkRevectorize(kbId.value, d.id, c.id), '重索引失败')
+    if (!r) { failed++; continue }
+    const v = r.vectorize || r
+    done += (v.vectors || 0) + (v.skipped || 0)
+    failed += Array.isArray(v.failed) ? v.failed.length : 0
+  }
+  toast('已重新索引当前文档：' + done + ' 个分块' + (failed ? '，失败 ' + failed + ' 个' : ''))
+  await loadChunks(true)
+  await loadVectorStats()
 }
 function applyMeta() { toast('过滤条件已应用：命中 ' + metaMatched.value + ' 篇文档') }
 function buildMetaEdit(d) {
@@ -1504,7 +1897,7 @@ async function submitVersion() {
   if (r) { toast('版本快照已创建'); versionModal.value = false; await loadVersions() }
 }
 async function rollbackVersion(v) {
-  if (!window.confirm('确认回滚到版本「' + v.version + '」？将生成一条新的回滚记录。')) return
+  if (!(await askConfirm('确认回滚到版本「' + v.version + '」？将生成一条新的回滚记录，历史版本保留。', { okText: '回滚' }))) return
   const r = await safe(() => api.kbVersionRollback(kbId.value, v.id), '回滚失败')
   if (r) { toast('已回滚到 ' + v.version); await loadVersions() }
 }
@@ -1515,8 +1908,12 @@ async function saveSettings() {
     name: kb.value.name, description: kb.value.description || '', space_id: kb.value.space_id,
     db_type: kb.value.db_type, db_config: kb.value.db_config || '',
     kb_type: kb.value.kb_type || 'doc',
-    chunk_mode: s.chunkMode === 'parent' ? 'fixed' : 'paragraph',
-    chunk_len: Number(s.chunkSize), embedding_model: s.emb,
+    chunk_mode: s.chunkMode,
+    chunk_len: Number(s.chunkSize),
+    overlap: Number(s.overlap),
+    index_method: s.indexMethod,
+    meta_filter: !!s.metaFilter,
+    embedding_model: s.emb,
     reranker_model: kb.value.reranker_model || ''
   }
   const r = await safe(() => api.kbUpdate(kbId.value, payload), '保存设置失败')
@@ -1542,7 +1939,7 @@ async function submitSpace() {
   if (r) spaceModal.value = null
 }
 async function deleteSpace() {
-  if (!window.confirm('确认删除空间「' + currentSpace.value.name + '」？需先移除其下全部知识库。')) return
+  if (!(await askConfirm('确认删除空间「' + currentSpace.value.name + '」？需先移除其下全部知识库。', { danger: true, okText: '删除' }))) return
   const r = await safe(() => api.kbSpaceDelete(spaceId.value), '删除空间失败')
   if (r !== null) {
     toast('空间已删除'); spaceModal.value = null
@@ -1556,6 +1953,16 @@ function openKbModal(mode) {
   kbForm.value = mode === 'new'
     ? { name: '', description: '', db_type: 'pg', db_config: '{"host":"localhost","port":5432,"user":"postgres","password":"","dbname":"postgres"}', kb_type: 'doc' }
     : { name: (kb.value && kb.value.name) || '', description: (kb.value && kb.value.description) || '', db_type: (kb.value && kb.value.db_type) || 'pg', db_config: (kb.value && kb.value.db_config) || '', kb_type: (kb.value && kb.value.kb_type) || 'doc' }
+}
+async function testConnection() {
+  const raw = (kbForm.value.db_config || '').trim()
+  if (!raw) return toast('请填写连接配置 JSON', 'error')
+  try { JSON.parse(raw) } catch (e) { return toast('连接配置不是合法 JSON：' + (e.message || e), 'error') }
+  connBusy.value = true
+  try {
+    const r = await safe(() => api.kbPing(kbForm.value.db_type, raw, kbModal.value === 'edit' ? kbId.value : 0), '测试连接失败')
+    if (r) toast(r.ok ? '连接成功' : '连接失败', r.ok ? 'info' : 'error')
+  } finally { connBusy.value = false }
 }
 async function submitKb() {
   if (kbModal.value === 'delete') {
@@ -1574,7 +1981,9 @@ async function submitKb() {
     r = await safe(() => api.kbCreate({
       name: kbForm.value.name.trim(), description: kbForm.value.description, space_id: spaceId.value,
       db_type: kbForm.value.db_type, db_config: kbForm.value.db_config,
-      kb_type: kbForm.value.kb_type || 'doc', chunk_mode: 'paragraph', chunk_len: 512, embedding_model: 'bge-m3', reranker_model: ''
+      kb_type: kbForm.value.kb_type || 'doc', chunk_mode: 'paragraph', chunk_len: 512,
+      overlap: 50, index_method: 'high', meta_filter: true,
+      embedding_model: 'bge-m3', reranker_model: ''
     }), '新建知识库失败（请检查存储连接配置）')
     if (r) {
       toast(r.kb_type === 'golden_answer' ? '黄金答案库已创建，可在「黄金问答管理」中录入问答' : '知识库已创建')
@@ -1585,20 +1994,49 @@ async function submitKb() {
       name: kbForm.value.name.trim(), description: kbForm.value.description, space_id: spaceId.value,
       db_type: kb.value.db_type, db_config: kb.value.db_config || '',
       kb_type: kb.value.kb_type || 'doc', chunk_mode: kb.value.chunk_mode || 'paragraph',
-      chunk_len: kb.value.chunk_len || 500, embedding_model: kb.value.embedding_model || '',
-      reranker_model: kb.value.reranker_model || ''
+      chunk_len: kb.value.chunk_len || 500, overlap: kb.value.overlap ?? 50,
+      index_method: kb.value.index_method || 'high', meta_filter: !!kb.value.meta_filter,
+      embedding_model: kb.value.embedding_model || '', reranker_model: kb.value.reranker_model || ''
     }
     r = await safe(() => api.kbUpdate(kbId.value, payload), '重命名失败')
     if (r) { toast('知识库已更新'); await loadKbDetail(); await loadKbs(); kbModal.value = null }
   }
 }
-function openUpload() { uploadForm.value = { name: '', text: '', file: null }; uploadModal.value = true }
-function onFileChange(e) { uploadForm.value.file = (e.target.files && e.target.files[0]) || null }
-async function submitUpload() {
-  const name = uploadForm.value.name.trim() || (uploadForm.value.file && uploadForm.value.file.name) || ''
+function openUpload() {
+  uploadForm.value = { name: '', text: '', file: null }
+  previewForm.value = {
+    mode: (kb.value && kb.value.chunk_mode) || 'paragraph',
+    size: (kb.value && kb.value.chunk_len) || 500,
+    overlap: (kb.value && kb.value.overlap) || 0
+  }
+  previewResult.value = null
+  uploadModal.value = true
+}
+function onFileChange(e) { uploadForm.value.file = (e.target.files && e.target.files[0]) || null; previewResult.value = null }
+function uploadDocName() {
+  return uploadForm.value.name.trim() || (uploadForm.value.file && uploadForm.value.file.name) || ''
+}
+async function runPreview() {
+  const name = uploadDocName()
   if (!name) return toast('请填写文档名称或选择文件', 'error')
   if (!uploadForm.value.file && !uploadForm.value.text.trim()) return toast('请选择文件或填写文本内容', 'error')
-  const r = await safe(() => api.kbDocUpload(kbId.value, name, uploadForm.value.text, uploadForm.value.file), '上传失败')
+  previewBusy.value = true
+  const r = await safe(() => api.kbDocPreview(kbId.value, {
+    name, text: uploadForm.value.text, file: uploadForm.value.file,
+    chunkMode: previewForm.value.mode, chunkLen: Number(previewForm.value.size),
+    overlap: Number(previewForm.value.overlap), limit: 8
+  }), '切分预览失败')
+  if (r) previewResult.value = r
+  previewBusy.value = false
+}
+async function submitUpload() {
+  const name = uploadDocName()
+  if (!name) return toast('请填写文档名称或选择文件', 'error')
+  if (!uploadForm.value.file && !uploadForm.value.text.trim()) return toast('请选择文件或填写文本内容', 'error')
+  const r = await safe(() => api.kbDocUpload(kbId.value, name, uploadForm.value.text, uploadForm.value.file, {
+    chunkMode: previewForm.value.mode, chunkLen: Number(previewForm.value.size),
+    overlap: Number(previewForm.value.overlap)
+  }), '上传失败')
   if (r) {
     const pt = r.parse_type ? '（解析方式：' + r.parse_type + '）' : ''
     toast('文档已上传并入库，共 ' + (r.chunks || 0) + ' 个分段' + pt + (r.parse_note ? '；' + r.parse_note : ''))
@@ -1636,7 +2074,7 @@ function editAnswer(a) {
   toast('已载入问答 #' + a.id + '，修改后点击「保存修改」')
 }
 async function removeAnswer(a) {
-  if (!window.confirm('确认删除问答「' + clip(a.question, 30) + '」？其文档与分块会一并删除。')) return
+  if (!(await askConfirm('确认删除问答「' + clip(a.question, 30) + '」？其文档与分块会一并删除。', { danger: true, okText: '删除' }))) return
   const r = await safe(() => api.answerDelete(kbId.value, a.id), '删除问答失败')
   if (r !== null) {
     toast('问答已删除')
@@ -1668,12 +2106,12 @@ async function uploadAnswerBatch() {
     await loadAnswers(); await reloadContent()
   }
 }
-async function syncAll() {
-  await reloadContent()
-  toast('数据源同步完成')
-}
-
 /* ---------------- 监听与初始化 ---------------- */
+watch([docQ, docStatusFilter, docSourceFilter, docFolderFilter, docSensFilter, docTagFilter], () => {
+  // 全量数据已在本地，筛选即时生效，无需再请求后端
+  docPage.value = 1
+  checked.value = []
+})
 watch(spaceId, async () => {
   await loadKbs()
   kbId.value = kbs.value.length ? kbs.value[0].id : 0
@@ -1685,7 +2123,37 @@ watch(kbId, async () => {
   answerModal.value = false; answers.value = []; answerTotal.value = 0
   await reloadContent()
 })
+/* 铺满门户内容区剩余高度：100vh 在 qiankun 容器里含顶栏/公告，直接用会溢出被裁 */
+const rootEl = ref(null)
+const shellH = ref(0)
+function fitShellHeight() {
+  const el = rootEl.value
+  if (!el) return
+  const top = el.getBoundingClientRect().top + window.scrollY
+  shellH.value = Math.max(320, Math.round(window.innerHeight - top - 8))
+}
+
+/* 窄屏默认收起侧栏：只自动收、不自动展，用户仍可手动切换 */
+let lastWidth = 0
+function autoCollapsePanel() {
+  const w = window.innerWidth
+  if (!lastWidth) {
+    if (w < 1200) rightCollapsed.value = true
+    if (w < 900) leftCollapsed.value = true
+  } else {
+    if (lastWidth >= 1200 && w < 1200) rightCollapsed.value = true
+    if (lastWidth >= 900 && w < 900) leftCollapsed.value = true
+  }
+  lastWidth = w
+  fitShellHeight()
+}
+
+let fitTimer = null
 onMounted(async () => {
+  autoCollapsePanel()
+  window.addEventListener('resize', autoCollapsePanel)
+  // 门户公告条开合不会触发 resize，低频校准一次高度即可
+  fitTimer = setInterval(fitShellHeight, 800)
   const boot = async () => {
     await loadSpaces()
     await loadOptions()
@@ -1695,7 +2163,14 @@ onMounted(async () => {
     await reloadContent()
   }
   await boot()
-  setTimeout(async () => { if (!kbs.value.length) await boot() }, 600)
+  fitShellHeight()
+  setTimeout(async () => { if (!kbs.value.length) await boot(); fitShellHeight() }, 600)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', autoCollapsePanel)
+  clearInterval(fitTimer)
+  if (stopLegalPoll) { stopLegalPoll(); stopLegalPoll = null }
+  if (stopMarriagePoll) { stopMarriagePoll(); stopMarriagePoll = null }
 })
 </script>
 
@@ -1705,7 +2180,7 @@ onMounted(async () => {
   --soft: #fce7f0; --line: #e3e9f1; --line2: #eef2f8; --text: #16223a; --muted: #6b7a91;
   --faint: #97a4b8; --bg: #f3f6fb; --surface: #fff; --green: #16a34a; --orange: #c2620b; --red: #c0392b;
   --shadow: 0 1px 2px rgba(20,40,80,.04), 0 6px 18px rgba(20,40,80,.045);
-  height: calc(100vh - 40px); min-height: 620px; display: flex; flex-direction: column;
+  height: 100%; min-height: 320px; display: flex; flex-direction: column;
   background: var(--bg); color: var(--text); font-size: 12px; overflow: hidden;
 }
 .kbv2 button, .kbv2 input, .kbv2 select, .kbv2 textarea { font: inherit; color: inherit; }
@@ -1754,6 +2229,8 @@ onMounted(async () => {
 
 /* 三栏 */
 .kbv2-body { flex: 1; display: flex; min-height: 0; }
+.kbv2-body.hide-left .kbv2-left { display: none; }
+.kbv2-body.hide-right .kbv2-right { display: none; }
 .kbv2-left { flex: 0 0 200px; width: 200px; background: var(--surface); border-right: 1px solid var(--line); overflow-y: auto; }
 .kbv2-main { flex: 1; min-width: 420px; display: flex; flex-direction: column; overflow: hidden; }
 .kbv2-right { flex: 0 0 260px; width: 260px; background: var(--surface); border-left: 1px solid var(--line); overflow-y: auto; }
@@ -1792,6 +2269,8 @@ onMounted(async () => {
 .kbv2-chip.gray { background: #f1f4f9; color: var(--muted); }
 .kbv2-chip.line { background: #fff; border: 1px solid var(--line); color: var(--muted); font-weight: 500; }
 .kbv2-chip.on { background: var(--accent); color: #fff; }
+.kbv2-chip.off { background: #f4f6fa; border: 1px dashed #dde4ee; color: var(--faint); font-weight: 500; cursor: not-allowed; }
+.kbv2-chip.off::after { content: '未接入'; font-size: 9px; opacity: .75; margin-left: 2px; }
 .kbv2-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: 0 0 7px; background: var(--accent); }
 .kbv2-dot.green { background: var(--green); }
 .kbv2-dot.orange { background: var(--orange); }
@@ -1831,6 +2310,16 @@ onMounted(async () => {
 .kbv2-notice { border: 1px solid var(--line); border-left: 3px solid var(--accent); background: #fbfcff; border-radius: 6px; padding: 8px 10px; font-size: 10.5px; color: var(--muted); line-height: 1.65; }
 .kbv2-notice b { color: var(--text); }
 .kbv2-notice.inset { margin: 8px 10px; }
+.kbv2-preview-form { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin: 0 10px 8px; }
+.kbv2-preview-form .kbv2-field { margin-bottom: 0; min-width: 108px; }
+.kbv2-preview-form .kbv2-btn { height: 30px; margin-bottom: 1px; }
+.kbv2-notice.preview { max-height: 260px; overflow: auto; background: #fcfcfd; }
+.kbv2-preview-sum { font-size: 10.5px; margin-bottom: 6px; }
+.kbv2-preview-list { display: flex; flex-direction: column; gap: 6px; }
+.kbv2-preview-item { border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; background: #fff; }
+.kbv2-preview-h { font-size: 9.5px; color: var(--faint); margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+.kbv2-preview-c { font-size: 10.5px; color: var(--text); white-space: pre-wrap; word-break: break-word; line-height: 1.6; }
+.kbv2-preview-more { margin-top: 6px; font-size: 9.5px; color: var(--faint); }
 .kbv2-empty { padding: 24px 12px; text-align: center; color: var(--faint); font-size: 11.5px; line-height: 1.7; }
 .kbv2-empty.small { padding: 14px 8px; font-size: 10.5px; }
 .kbv2-empty.big { padding: 60px 20px; font-size: 13px; }
@@ -1901,6 +2390,12 @@ onMounted(async () => {
   font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; line-height: 1.65; color: var(--muted);
   max-height: 180px; overflow: auto; }
 
+/* AI 回答卡片 */
+.kbv2-answer { border: 1px solid #e5a8c6; border-radius: 8px; background: #fffafc;
+  padding: 10px 12px; margin-bottom: 12px; }
+.kbv2-answer-body { margin: 8px 0 0; white-space: pre-wrap; word-break: break-word;
+  font-size: 12px; line-height: 1.75; color: var(--text); }
+
 /* 右栏 */
 .kbv2-pipe-step { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 11px; }
 .kbv2-pipe-step .n { width: 19px; height: 19px; border-radius: 50%; flex: 0 0 19px; display: grid; place-items: center; font-size: 9px; font-weight: 700; background: #f1f4f9; color: var(--faint); border: 1px solid var(--line); }
@@ -1929,4 +2424,50 @@ onMounted(async () => {
 .kbv2-toast { background: #fff; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 7px; box-shadow: 0 8px 24px rgba(20,40,80,.14); padding: 8px 13px; font-size: 11.5px; min-width: 180px; animation: kbv2in .2s ease-out; }
 .kbv2-toast.error { border-left-color: var(--red); }
 @keyframes kbv2in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+/* ================= 响应式 ================= */
+/* 中屏：主区不再强制 420px，避免左栏+主区+右栏挤爆横向滚动 */
+@media (max-width: 1180px) {
+  .kbv2-left { flex: 0 0 172px; width: 172px; }
+  .kbv2-main { min-width: 0; }
+  .kbv2-right { flex: 0 0 232px; width: 232px; }
+}
+/* 窄屏：页头/上下文栏换行，表格横向滚动 */
+@media (max-width: 900px) {
+  .kbv2 { min-height: 0; }
+  .kbv2-top { height: auto; flex: 0 0 auto; flex-wrap: nowrap; padding: 6px 10px; gap: 6px; }
+  .kbv2-brand { min-width: 0; flex: 0 1 auto; overflow: hidden; }
+  .kbv2-brand-txt { min-width: 0; }
+  .kbv2-brand-txt strong { overflow: hidden; text-overflow: ellipsis; display: block; }
+  .kbv2-brand-txt span { display: none; }
+  .kbv2-top-tools { display: none; }
+  .kbv2-top-actions { flex: 1 1 auto; flex-wrap: nowrap; overflow-x: auto; margin-left: auto; }
+  .kbv2-top-actions > * { flex: 0 0 auto; }
+  .kbv2-ctx { height: auto; flex: 0 0 auto; flex-wrap: wrap; padding: 6px 10px; gap: 6px; }
+  .kbv2-ctx-meta { width: 100%; }
+  .kbv2-ctx-acts { margin-left: 0; flex-wrap: wrap; }
+  .kbv2-sel { max-width: 150px; }
+  .kbv2-sel.main { min-width: 120px; }
+  .kbv2-tabs { overflow-x: auto; }
+  .kbv2-tabs .kbv2-tab { white-space: nowrap; flex: 0 0 auto; }
+  .kbv2-toolbar { flex-wrap: wrap; }
+  .kbv2-toolbar .kbv2-input.search { width: 100%; }
+  .kbv2-status { height: auto; flex: 0 0 auto; flex-wrap: wrap; gap: 8px; padding: 6px 10px; }
+  .kbv2-table { font-size: 10.5px; }
+  .kbv2-table th, .kbv2-table td { padding: 5px 4px; }
+  .kbv2-empty { padding: 18px 12px; }
+  .kbv2-modal { width: 96vw; }
+  .kbv2-modal.wide { width: 96vw; }
+}
+/* 手机：主区内边距收紧，右栏明细纵向堆叠 */
+@media (max-width: 640px) {
+  .kbv2 { font-size: 11.5px; }
+  .kbv2 .kbv2-toolbar { gap: 6px; }
+  .kbv2 .kbv2-toolbar > * { flex: 1 1 auto; }
+  .kbv2 .kbv2-search-panel { padding: 10px 10px 2px; }
+  .kbv2 .kbv2-search-select, .kbv2 .kbv2-search-btn { min-width: 0; width: 100%; }
+  .kbv2 .row.top { flex-direction: column; }
+  .kbv2 .row.top > .kbv2-col { width: 100%; }
+  .kbv2-modal-b { padding: 10px; }
+}
 </style>

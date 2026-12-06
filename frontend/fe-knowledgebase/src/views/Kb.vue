@@ -61,7 +61,7 @@
             <div class="kb-card-meta">
               <span><b>{{ k.docCount }}</b> 文档</span>
               <span><b>{{ k.chunkCount }}</b> 分块</span>
-              <span>{{ storeLabel(k.db_type) }} <i class="dot-mini" :class="k.db_type === 'sqlite' || k.dbOk ? 'green' : 'red'"></i></span>
+              <span :title="dbDotTitle(k)">{{ storeLabel(k.db_type) }} <i class="dot-mini" :class="dbDotClass(k)"></i></span>
             </div>
             <div class="kb-card-acts" @click.stop>
               <button class="btn btn-ghost btn-sm" @click="editKb(k)">配置</button>
@@ -86,7 +86,7 @@
               <span class="tag" :class="selKb.kb_type === 'golden_answer' ? 'tag-accent' : ''">{{ typeLabel(selKb.kb_type) }}</span>
             </div>
             <div class="text-xs muted" style="margin-top:4px;">
-              切分：{{ modeLabel(selKb.chunk_mode) }} / {{ selKb.chunk_len }} 字 · 存储 {{ storeLabel(selKb.db_type) }}<i class="dot-mini" :class="selKb.db_type === 'sqlite' || selKb.dbOk ? 'green' : 'red'"></i>
+              切分：{{ modeLabel(selKb.chunk_mode) }} / {{ selKb.chunk_len }} 字 · 存储 {{ storeLabel(selKb.db_type) }}<i class="dot-mini" :class="dbDotClass(selKb)" :title="dbDotTitle(selKb)"></i>
               · Embedding {{ selKb.embedding_model || '未启用' }} · Reranker {{ selKb.reranker_model || '（无）' }}
             </div>
           </div>
@@ -340,9 +340,39 @@ async function loadSpaces() {
   const r = await api('/api/kb/spaces')
   if (r.code === 0) spaces.value = r.data.map(s => reactive({ ...s, open: true }))
 }
+/* 存储连通性：按「类型 + 配置」缓存 ping，同配置并发时复用同一个请求 */
+const dbPingCache = new Map()
+function probeDb(k) {
+  const key = k.db_type + '|' + (k.db_config || '')
+  let p = dbPingCache.get(key)
+  if (!p) {
+    p = api('/api/kb/ping', {
+      method: 'POST',
+      // kid 让后端用库里真实口令覆盖列表下发的掩码口令
+      body: JSON.stringify({ db_type: k.db_type, db_config: k.db_config || '', kid: Number(k.id) || 0 })
+    }).catch(() => null).then(r => !!(r && r.code === 0 && r.data && r.data.ok))
+    dbPingCache.set(key, p)
+    p.then(ok => { if (!ok) dbPingCache.delete(key) })
+  }
+  return p
+}
+async function refreshDbStatus(list) {
+  await Promise.all(list.map(async k => {
+    if (k.db_type === 'sqlite') { k.dbOk = true; return }
+    k.dbOk = await probeDb(k)
+  }))
+}
+const dbDotClass = k => (k.db_type === 'sqlite' || k.dbOk === true) ? 'green' : k.dbOk === false ? 'red' : 'idle'
+const dbDotTitle = k => k.db_type === 'sqlite' ? '内置存储（存量）'
+  : !k.db_config ? '未配置存储连接'
+    : k.dbOk === null || k.dbOk === undefined ? '正在检测存储连接…'
+      : k.dbOk ? '存储连接正常' : '存储连接失败'
 async function loadKbs() {
   const r = await api('/api/kb/list')
-  if (r.code === 0) allKbs.value = r.data
+  if (r.code === 0) {
+    allKbs.value = r.data.map(k => reactive({ ...k, dbOk: null }))
+    refreshDbStatus(allKbs.value)
+  }
 }
 function spaceName(id) { const s = spaces.value.find(x => x.id === id); return s ? s.name : '— 未归属 —' }
 const curSpaceObj = computed(() => spaces.value.find(x => x.id === selSpace.value))
@@ -570,6 +600,7 @@ function modeLabel(m) { return ({ paragraph: '段落', sentence: '句子', fixed
 .dot-mini { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-left: 4px; }
 .dot-mini.green { background: #22c55e; }
 .dot-mini.red { background: #ef4444; }
+.dot-mini.idle { background: #cbd5e1; }
 .ok-text { color: #16a34a; }
 .modal { min-width: 440px; }
 .modal-lg { min-width: 560px; }

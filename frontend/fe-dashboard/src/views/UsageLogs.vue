@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="ul-page">
     <div class="page-header">
       <div>
         <div class="page-title">使用日志</div>
@@ -33,6 +33,7 @@
       </select>
       <input class="form-input" v-model="q.keyword" placeholder="Key / 链路ID / IP" style="width:180px;" @keyup.enter="search" />
       <button class="btn btn-primary" @click="search">查询</button>
+      <button class="btn btn-secondary" @click="resetFilters">重置筛选</button>
     </div>
 
     <div class="card">
@@ -92,7 +93,10 @@
               <span class="tag" :class="detail?.statusCode === 200 ? 'tag-success' : 'tag-danger'" style="margin-left:8px;">{{ detail?.statusCode || '-' }}</span>
               <span class="tag" :class="isStream ? 'tag-accent' : 'tag-muted'" style="margin-left:6px;">{{ isStream ? '流式 stream' : '非流式' }}</span>
             </div>
-            <div class="text-xs muted mono" style="margin-top:4px;">{{ detail?.traceId }}</div>
+            <div class="text-xs muted mono" style="margin-top:4px;">
+              {{ detail?.traceId }}
+              <button v-if="detail?.traceId" class="mini-copy" @click.stop="copyText(detail.traceId, 'trace')">{{ copiedKey === 'trace' ? '已复制' : '复制' }}</button>
+            </div>
           </div>
           <button class="modal-close" @click="detailOpen = false">×</button>
         </div>
@@ -110,10 +114,16 @@
           <div class="sec-title">用户输入（当前问题）</div>
           <div class="user-question">{{ curQuestion || '（未能从请求体解析出用户消息）' }}</div>
 
-          <div class="sec-title">请求 JSON</div>
+          <div class="sec-head">
+            <div class="sec-title">请求 JSON</div>
+            <button class="mini-copy" :disabled="!prettyReq" @click="copyText(prettyReq, 'req')">{{ copiedKey === 'req' ? '已复制' : '复制' }}</button>
+          </div>
           <pre class="json-box">{{ prettyReq || '（无请求体记录）' }}</pre>
 
-          <div class="sec-title">返回 JSON</div>
+          <div class="sec-head">
+            <div class="sec-title">返回 JSON</div>
+            <button class="mini-copy" :disabled="!prettyResp" @click="copyText(prettyResp, 'resp')">{{ copiedKey === 'resp' ? '已复制' : '复制' }}</button>
+          </div>
           <pre class="json-box">{{ prettyResp || '（无响应体记录）' }}</pre>
         </div>
       </div>
@@ -123,16 +133,35 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../api'
+
+const route = useRoute()
 
 const size = ref(10)
 const summary = ref({})
 const list = ref([])
 const total = ref(0)
 const page = ref(1)
-const q = ref({ startDate: '', endDate: '', model: '', status: '', apiKeyId: '', keyword: '' })
-const models = ['DeepSeek-V3.2', 'DeepSeek-R1', 'GLM-4.7', 'GLM-4.6', 'GLM-4.5-Air', 'GLM-Embedding-3']
+function fmtDate(d) {
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${d.getFullYear()}-${m}-${day}`
+}
+/** 默认区间：当前日期往前推一个月（月末自动落回目标月份最后一天） */
+function defaultRange() {
+  const end = new Date()
+  const start = new Date(end.getFullYear(), end.getMonth() - 1, 1)
+  const lastDay = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate()
+  start.setDate(Math.min(end.getDate(), lastDay))
+  return { startDate: fmtDate(start), endDate: fmtDate(end) }
+}
+
+const queryTraceId = String(route.query.traceId || route.query.keyword || '')
+const q = ref({ ...defaultRange(), model: '', status: '', apiKeyId: '', keyword: queryTraceId })
+const models = ref([])
 const apiKeys = ref([])
+const copiedKey = ref('')
 
 /* 详情抽屉状态 */
 const detailOpen = ref(false)
@@ -145,11 +174,40 @@ const isStream = ref(false)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
 
-onMounted(() => { loadSummary(); loadApiKeys(); load() })
+onMounted(async () => {
+  loadSummary(); loadApiKeys(); loadModels()
+  await load()
+  // 从体验中心「日志」入口跳转：预填关键字并直接展开该 trace 的详情抽屉
+  if (queryTraceId) {
+    const hit = list.value.find(x => x.traceId === queryTraceId)
+    openDetail(hit || { traceId: queryTraceId })
+  }
+})
 
 async function loadApiKeys() {
   const res = await api('/api/logs/apikeys')
   if (res.code === 0) apiKeys.value = res.data || []
+}
+
+async function loadModels() {
+  try {
+    const res = await api('/api/models?size=500')
+    if (res.code === 0) models.value = (res.data.list || []).map(m => m.name)
+  } catch (e) { /* 模型服务不可用时保留空列表 */ }
+}
+
+function resetFilters() {
+  q.value = { ...defaultRange(), model: '', status: '', apiKeyId: '', keyword: '' }
+  search()
+}
+
+async function copyText(text, key) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedKey.value = key
+    setTimeout(() => { if (copiedKey.value === key) copiedKey.value = '' }, 1500)
+  } catch (e) { alert('复制失败，请手动选择文本复制') }
 }
 
 async function loadSummary() {
@@ -219,6 +277,52 @@ function fmtTime(s) { return s ? String(s).replace('T', ' ').slice(0, 19) : '' }
 </script>
 
 <style>
+/* 定高模式：页面铺满内容区，仅日志表格滚动 */
+#subapp-container.fill-page #app,
+#subapp-container.fill-page .app {
+  height: 100%; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+}
+#subapp-container.fill-page .main-wrap { flex: 1; min-height: 0; }
+#subapp-container.fill-page .main {
+  flex: 1; min-width: 0; height: 100%; min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+#subapp-container.fill-page .main > .content {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+}
+#subapp-container.fill-page .ul-page {
+  display: flex; flex-direction: column;
+  flex: 1; height: 100%; min-height: 0;
+}
+#subapp-container.fill-page .ul-page .page-header,
+#subapp-container.fill-page .ul-page .stat-grid,
+#subapp-container.fill-page .ul-page .filter-bar,
+#subapp-container.fill-page .ul-page .card-footer { flex-shrink: 0; }
+#subapp-container.fill-page .ul-page .stat-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px;
+}
+#subapp-container.fill-page .ul-page .stat-card { padding: 10px 12px; }
+#subapp-container.fill-page .ul-page .stat-label { margin-bottom: 4px; font-size: 12px; }
+#subapp-container.fill-page .ul-page .stat-value { font-size: 18px; }
+#subapp-container.fill-page .ul-page .filter-bar {
+  flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+}
+#subapp-container.fill-page .ul-page .filter-bar > * { flex-shrink: 0; }
+#subapp-container.fill-page .ul-page .card {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0; overflow: hidden;
+}
+#subapp-container.fill-page .ul-page .card-body.no-pad {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0; overflow: hidden;
+}
+#subapp-container.fill-page .ul-page .table-wrap {
+  flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable;
+}
+#subapp-container.fill-page .ul-page thead th {
+  position: sticky; top: 0; z-index: 1; background: #fff;
+}
 .log-row { cursor: pointer; }
 .log-row:hover td { background: var(--bg-soft, #f7f8fa); }
 .page-size-select { width: 96px; }
@@ -252,6 +356,14 @@ function fmtTime(s) { return s ? String(s).replace('T', ' ').slice(0, 19) : '' }
   font-size: 12.5px; font-weight: 600; color: var(--text-muted, #6b7280);
   margin: 14px 0 8px; padding-left: 8px; border-left: 3px solid var(--primary, #4d6bfe); line-height: 1.4;
 }
+.sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sec-head .sec-title { margin-bottom: 8px; }
+.mini-copy {
+  padding: 2px 8px; border: 1px solid var(--border-light, #e5e8ef); border-radius: 5px;
+  background: #fff; color: var(--text-muted, #6b7280); font-size: 11px; cursor: pointer;
+}
+.mini-copy:hover:not(:disabled) { border-color: var(--primary, #4d6bfe); color: var(--primary, #4d6bfe); }
+.mini-copy:disabled { opacity: .45; cursor: not-allowed; }
 .user-question {
   font-size: 13.5px; line-height: 1.6; color: var(--text, #1f2430); white-space: pre-wrap;
   background: var(--bg-soft, #f7f8fa); border-radius: 10px; padding: 12px 14px;

@@ -7,3 +7,9 @@ httpx>=0.27
 
 # MySQL 驱动
 pymysql>=1.1
+
+# HTTP 客户端（法规采集 / 向量服务调用）
+requests>=2.31
+
+# PostgreSQL 驱动（db_type=pg 的知识库）
+psycopg2-binary>=2.9

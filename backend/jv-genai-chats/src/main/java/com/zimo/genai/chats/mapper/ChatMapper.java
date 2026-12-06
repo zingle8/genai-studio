@@ -11,7 +11,7 @@ import java.util.List;
 @Mapper
 public interface ChatMapper {
 
-    @Select("SELECT * FROM tb_chat_session ORDER BY pinned DESC, id DESC LIMIT #{offset}, #{size}")
+    @Select("SELECT * FROM tb_chat_session ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT #{offset}, #{size}")
     List<ChatSession> listSessions(@Param("offset") long offset, @Param("size") int size);
 
     @Select("SELECT COUNT(*) FROM tb_chat_session")
@@ -27,8 +27,17 @@ public interface ChatMapper {
     @Update("UPDATE tb_chat_session SET pinned=#{pinned} WHERE id=#{id}")
     int pinSession(@Param("id") Long id, @Param("pinned") Integer pinned);
 
+    @Delete("DELETE FROM tb_chat_message_action WHERE session_id=#{id}")
+    int deleteActionsBySession(@Param("id") Long id);
+
+    @Delete("DELETE FROM tb_chat_message WHERE session_id=#{id}")
+    int deleteMessagesBySession(@Param("id") Long id);
+
     @Delete("DELETE FROM tb_chat_session WHERE id=#{id}")
     int deleteSession(@Param("id") Long id);
+
+    @Update("UPDATE tb_chat_session SET updated_at=NOW() WHERE id=#{id}")
+    int touchSession(@Param("id") Long id);
 
     @Select("SELECT id, session_id AS sessionId, role, content, reasoning_content AS reasoningContent, model, trace_id AS traceId, "
             + "prompt_tokens AS promptTokens, completion_tokens AS completionTokens, duration_ms AS durationMs, cost, created_at AS createdAt "
@@ -44,6 +53,24 @@ public interface ChatMapper {
             + "VALUES(#{sessionId}, #{role}, #{content}, #{reasoningContent}, #{model}, #{traceId}, #{promptTokens}, #{completionTokens}, #{durationMs}, #{cost})")
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertMessage(ChatMessage m);
+
+    /** 一轮消息批量插入：同一事务内由 Controller 调用，避免逐条 SQL 往返 */
+    @Insert({
+            "<script>",
+            "INSERT INTO tb_chat_message(session_id, role, content, reasoning_content, model, trace_id, prompt_tokens, completion_tokens, duration_ms, cost) VALUES",
+            "<foreach collection='messages' item='m' separator=','>",
+            "(#{m.sessionId}, #{m.role}, #{m.content}, #{m.reasoningContent}, #{m.model}, #{m.traceId}, #{m.promptTokens}, #{m.completionTokens}, #{m.durationMs}, #{m.cost})",
+            "</foreach>",
+            "</script>"
+    })
+    int insertMessages(@Param("messages") List<ChatMessage> messages);
+
+    /** 重新生成：按会话+消息 id 原位更新 assistant 回复 */
+    @Update("UPDATE tb_chat_message SET content=#{content}, reasoning_content=#{reasoningContent}, "
+            + "model=#{model}, trace_id=#{traceId}, prompt_tokens=#{promptTokens}, "
+            + "completion_tokens=#{completionTokens}, duration_ms=#{durationMs}, cost=#{cost} "
+            + "WHERE id=#{id} AND session_id=#{sessionId} AND role='assistant'")
+    int updateMessage(ChatMessage m);
 
     @Select("SELECT id, code, label, sort_order AS sortOrder FROM tb_chat_feedback_dim "
             + "WHERE status=1 ORDER BY sort_order ASC, id ASC")

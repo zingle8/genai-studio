@@ -107,6 +107,11 @@ export const VENDOR_LOGOS = {
     bg: '#2f6fed',
     html: '<span class="vendor-logo-text">MLX</span>'
   },
+  omlx: {
+    name: 'oMLX',
+    bg: '#0f172a',
+    html: '<span class="vendor-logo-text">oMLX</span>'
+  },
   local: {
     name: '本地',
     bg: '#d97706',
@@ -164,6 +169,7 @@ const ALIASES = {
   'anythingllm': 'anythingllm', 'anything llm': 'anythingllm',
   'genai studio': 'genai', 'genai': 'genai',
   'mlx': 'mlx',
+  'omlx': 'omlx', '本地 omlx': 'omlx',
   '本地': 'local', 'local': 'local',
   '月之暗面': 'kimi', 'kimi': 'kimi',
   'minimax': 'minimax', 'mini max': 'minimax',

@@ -23,6 +23,7 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         nanojev.load()  # torch 侧：权重在 ../py-genai-infer/local_models/NanoJev
+        nanojev.warmup()
         laya.load()     # MLX 侧：依赖 laya-mlx，缺失自动降级
         yield
         gateway_report.stop()

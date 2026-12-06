@@ -13,7 +13,9 @@ export default defineConfig({
       // 成本核算服务 jv-genai-costs
       '/api/costs': 'http://localhost:38093',
       // 日志服务 jv-genai-logs
-      '/api/logs': 'http://localhost:38094'
+      '/api/logs': 'http://localhost:38094',
+      // 模型列表（使用日志模型筛选）jv-genai-models
+      '/api/models': 'http://localhost:38086'
     }
   }
 })

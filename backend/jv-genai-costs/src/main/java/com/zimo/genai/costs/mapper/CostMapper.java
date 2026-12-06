@@ -52,4 +52,8 @@ public interface CostMapper {
             + "COALESCE(SUM(tokens),0) AS tokens, COUNT(DISTINCT stat_date) AS activeDays "
             + "FROM tb_cost_daily WHERE stat_date >= #{from} AND stat_date <= #{to}")
     Map<String, Object> rangeSummary(@Param("from") String from, @Param("to") String to);
+
+    /** 模型等级定价（元 / 千 token），供模型广场展示 */
+    @Select("SELECT tier, price_in AS priceIn, price_out AS priceOut, remark FROM tb_model_price ORDER BY id")
+    List<Map<String, Object>> prices();
 }

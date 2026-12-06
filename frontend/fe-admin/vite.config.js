@@ -12,6 +12,8 @@ export default defineConfig({
     proxy: {
       // API Key 服务 jv-genai-apikey
       '/api/apikeys': 'http://localhost:38091',
+      // 模型列表（API Key 授权模型下拉）jv-genai-models
+      '/api/models': 'http://localhost:38086',
       // 计费服务 jv-genai-billing
       '/api/billing': 'http://localhost:38092',
       '/api/mcp': 'http://localhost:38084',

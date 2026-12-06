@@ -20,6 +20,7 @@
           ✎ {{ editMode ? '编辑模式：开' : '编辑模式' }}
         </button>
         <button class="ov2-btn" :disabled="!oid || loading" @click="runConsistency">一致性校验</button>
+        <AiContextBar kind="onto" />
       </div>
       <div class="ov2-top-actions">
         <span class="ov2-chip" :class="env === 'staging' ? 'ov2-chip-orange' : 'ov2-chip-green'" @click="toggleEnv" title="点击切换环境">
@@ -52,10 +53,33 @@
       <span class="ov2-hint">已载入 {{ full.classes.length }}/{{ ontoTotals.classes }} 类 · {{ full.rels.length }}/{{ ontoTotals.rels }} 关系</span>
       <button v-if="ontoHasMore" class="ov2-btn ov2-btn-sm" :disabled="loading" @click="loadMoreOnto">加载更多</button>
       <span class="ov2-hint">TBox 定义模式 · 过滤器只改可见集合</span>
+      <button class="ov2-btn ov2-btn-sm" :title="leftCollapsed ? '展开左栏' : '收起左栏'" @click="togglePanel('left')">{{ leftCollapsed ? '»' : '«' }}</button>
+      <button class="ov2-btn ov2-btn-sm" :title="rightCollapsed ? '展开右栏' : '收起右栏'" @click="togglePanel('right')">{{ rightCollapsed ? '«' : '»' }}</button>
+    </div>
+
+    <!-- ==================== 生命周期 / 治理工具栏 ==================== -->
+    <div class="ov2-context ov2-mgmt">
+      <span class="ov2-ctx-title">生命周期 / 治理</span>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading" @click="openMgmt('space')">＋ 空间</button>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading || !spaces.length" @click="deleteSpace">删除空间</button>
+      <span class="ov2-mgmt-sep"></span>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading" @click="openMgmt('ontoCreate')">＋ 本体</button>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading" @click="openMgmt('ds')">＋ 数据源</button>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading || !oid" @click="openMgmt('ontoRename')">重命名本体</button>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading || !oid" @click="deleteOnto">删除本体</button>
+      <span class="ov2-mgmt-sep"></span>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading || !oid" @click="openMgmt('ioImport')">导入 TTL/YAML</button>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading || !oid" @click="openMgmt('ioExport')">导出 TTL/YAML</button>
+      <span class="ov2-mgmt-sep"></span>
+      <button class="ov2-btn ov2-btn-sm" :disabled="!oid" @click="loadAudit">审计日志</button>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading || !oid" @click="openGovernance('owl')">OWL 检查</button>
+      <button class="ov2-btn ov2-btn-sm" :disabled="loading || !oid" @click="openGovernance('foundry')">Foundry 元模型</button>
+      <span class="ov2-sp"></span>
+      <span class="ov2-hint">后端接口已就绪 · 新版直接操作</span>
     </div>
 
     <!-- ==================== 三栏主体 ==================== -->
-    <div class="ov2-body">
+    <div class="ov2-body" :class="{ 'hide-left': leftCollapsed, 'hide-right': rightCollapsed }">
       <!-- ---------- 左栏 ---------- -->
       <aside class="ov2-left">
         <div class="ov2-sec">当前空间 · 本体名称</div>
@@ -75,14 +99,6 @@
           <div v-for="m in modules" :key="m.key" class="ov2-mod" :class="{on: module === m.key}" @click="switchModule(m.key)">
             <span class="ov2-mod-i">{{ m.n }}</span><span>{{ m.name }}</span>
             <span class="ov2-mod-x">{{ m.group === '扩展' ? 'EXT' : '' }}</span>
-          </div>
-        </div>
-
-        <div class="ov2-sec">视图</div>
-        <div class="ov2-mods">
-          <div class="ov2-mod" :class="{on: workView === 'data'}" @click="openDataView">
-            <span class="ov2-mod-i ov2-mod-i-view">DV</span><span>数据关系视图</span>
-            <span class="ov2-mod-x">VIEW</span>
           </div>
         </div>
 
@@ -167,15 +183,17 @@
           </template>
         </div>
 
-        <div class="ov2-notice ov2-left-note"><b>TBox / ABox</b>：本体定义模式，不存实例。真实实体在知识图谱层，「个体」页签仅用于实例检测。</div>
+        <div class="ov2-notice ov2-left-note ov2-left-note-sm" title="TBox / ABox：本体定义模式，不存实例。真实实体在知识图谱层，「个体」页签仅用于实例检测。"><b>TBox / ABox</b>：本体定义模式，不存实例；真实实体在知识图谱层，「个体」页仅用于实例检测。</div>
       </aside>
 
       <!-- ---------- 中栏 ---------- -->
       <main class="ov2-main">
         <div class="ov2-flow">
           <template v-for="(p, i) in process" :key="i">
-            <button class="ov2-step" :class="{on: step === i, done: step > i}" :title="p.desc" @click="step = i">
+            <button class="ov2-step" :class="{on: step === i, done: step > i, gateok: stages[i]?.gate?.passed}" :title="p.desc" @click="focusStage(i)">
               <span class="ov2-step-n">{{ i + 1 }}</span>{{ p.name }}
+              <span v-if="stages[i]?.status?.includes('AI 已装配')" class="ov2-step-ai">AI</span>
+              <span v-if="stages[i]?.gate" class="ov2-step-gate" :class="stages[i].gate.passed ? 'ok' : 'no'">{{ stages[i].gate.passed ? '✓' : '!' }}</span>
             </button>
             <span v-if="i < process.length - 1" class="ov2-arrow">→</span>
           </template>
@@ -187,23 +205,33 @@
           <button class="ov2-btn ov2-btn-sm" :class="{primary: workView === 'data'}" @click="openDataView">数据关系</button>
           <span class="ov2-sp"></span>
           <span class="ov2-hint">{{ workView === 'data' ? 'TBox ↔ ABox 投影 · 真实节点 / 边'
-            : (workView === 'browse' ? '跨模块组成要素过滤 + AI 自然语言检索' : '阶段定义 · 组成要素') }}</span>
+            : (workView === 'browse' ? '跨模块组成要素过滤 + AI 自然语言检索'
+              : `阶段 ${step + 1}/7 · 门禁已通过 ${gatePassedCount}/7 · 阶段定义与组成要素`) }}</span>
         </div>
 
         <template v-if="workView === 'stage'">
         <!-- ===== PROCESS 阶段定义与交付工作区 ===== -->
-        <div v-if="cur" class="ov2-stage-work">
+        <div v-if="cur" class="ov2-stage-work" :class="{collapsed: stageWorkCollapsed}">
           <div class="ov2-row ov2-mb">
             <b>阶段 {{ step + 1 }}：{{ currentStage.name || process[step]?.name }} · 定义与交付</b>
             <span v-if="aiStageResults[STAGE_KEYS[step]]" class="ov2-chip ov2-chip-orange">AI 已分析</span>
             <span class="ov2-sp"></span>
             <button class="ov2-btn ov2-btn-sm ov2-ai-btn" :disabled="!oid || aiBusy" @click="openAiPanel">✨ AI 分析</button>
             <button v-if="editMode && !stageEditing" class="ov2-btn ov2-btn-sm" @click="editStage">编辑阶段</button>
+            <button class="ov2-btn ov2-btn-sm" :title="stageWorkCollapsed ? '展开阶段详情' : '收起阶段详情以腾出画布'" @click="stageWorkCollapsed = !stageWorkCollapsed">
+              {{ stageWorkCollapsed ? '展开 ▾' : '收起 ▴' }}
+            </button>
           </div>
+          <div v-show="!stageWorkCollapsed">
           <template v-if="stageEditing">
             <div class="ov2-field"><label>阶段名称</label><input class="ov2-input" v-model="stageDraft.name" /></div>
             <div class="ov2-field"><label>阶段说明</label><textarea class="ov2-textarea" rows="2" v-model="stageDraft.description"></textarea></div>
             <div class="ov2-field"><label>交付物（每行一项）</label><textarea class="ov2-textarea" rows="2" v-model="stageDraft.deliverables"></textarea></div>
+            <div class="ov2-field ov2-mt"><label>状态</label>
+              <select class="ov2-select" v-model="stageDraft.status">
+                <option>未开始</option><option>进行中</option><option>已完成</option><option>阻塞</option>
+              </select>
+            </div>
             <div class="ov2-row ov2-mt">
               <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="loading" @click="saveStage">保存阶段</button>
               <button class="ov2-btn ov2-btn-sm" @click="stageEditing = false">取消</button>
@@ -216,10 +244,178 @@
               <div>状态</div><div><span class="ov2-chip" :class="currentStage.status === '已完成' ? 'ov2-chip-green' : 'ov2-chip-orange'">{{ currentStage.status || '未开始' }}</span></div>
             </div>
           </template>
-          <div class="ov2-notice ov2-mt" style="border-left-color:#ea580c"><b>本阶段任务提示</b>：{{ stageTips[step] }}</div>
+          <div class="ov2-tipbar" :class="{ open: stageTipOpen }" @click="stageTipOpen = !stageTipOpen" :title="stageTipOpen ? '收起任务提示' : '展开任务提示'">
+            <b>本阶段任务提示</b>
+            <span class="ov2-tip-text" :class="{ folded: !stageTipOpen }">{{ stageTips[step] }}</span>
+            <span class="ov2-tip-arrow">{{ stageTipOpen ? '▴' : '▾' }}</span>
+          </div>
+
+          <div class="ov2-stage-workbench">
+            <div class="ov2-row ov2-mb">
+              <span class="ov2-chip" :class="currentGate.passed ? 'ov2-chip-green' : 'ov2-chip-orange'">门禁 {{ currentGate.passed ? '通过' : '未通过' }}</span>
+              <span class="ov2-hint">{{ currentGate.detail || '尚未校验' }}</span>
+              <span class="ov2-sp"></span>
+              <button class="ov2-btn ov2-btn-sm" :disabled="!oid || loading" @click="runStageGate">校验门禁</button>
+              <button v-if="step < 6" class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="!currentGate.passed" @click="advanceStage">进入下一阶段 →</button>
+            </div>
+
+            <template v-if="step === 0">
+              <div class="ov2-bp">
+                <div class="ov2-bp-input">
+                  <div class="ov2-panel-h">阶段 1 · AI 架构师入口 <span class="ov2-hint">需求输入 → Blueprint 评审 → 按阶段装配</span></div>
+                  <div class="ov2-bp-grid">
+                    <div class="ov2-field"><label>行业领域</label>
+                      <input class="ov2-input" v-model="bpDraft.industry" placeholder="金融交易 / 医疗健康 / 供应链 / 电商订单" />
+                    </div>
+                    <div class="ov2-field"><label>生成模式</label>
+                      <select class="ov2-select" v-model="bpDraft.mode">
+                        <option value="from_scratch">从 0 生成蓝图</option>
+                        <option value="incremental">基于当前本体增量演进</option>
+                        <option value="reverse">从当前本体反推领域分析</option>
+                      </select>
+                    </div>
+                    <div class="ov2-field"><label>上层本体 / 命名偏好</label>
+                      <input class="ov2-input" v-model="bpDraft.upperOntology" placeholder="如 FIBO / 自有词表，可留空" />
+                    </div>
+                    <div class="ov2-field"><label>生成范围</label>
+                      <div class="ov2-row ov2-wrap">
+                        <label v-for="s in bpScopeOptions" :key="s.key" class="ov2-cand">
+                          <input type="checkbox" :checked="bpDraft.scopes.includes(s.key)" @change="toggleBpScope(s.key)" /> {{ s.label }}
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="ov2-field ov2-mt"><label>业务想法 / 需求文本</label>
+                    <textarea class="ov2-textarea" rows="3" v-model="bpDraft.text"
+                      placeholder="例如：做一个跨境结算风控本体，涉及客户、账户、交易、风控规则，目标是可复用上层本体并支持 SHACL 校验……"></textarea>
+                  </div>
+                  <div class="ov2-field ov2-mt"><label>可选参考：DDL / 图谱 Schema</label>
+                    <textarea class="ov2-textarea" rows="2" v-model="bpDraft.refSchema" placeholder="粘贴建表语句或已有图谱 Schema，辅助生成阶段 7 映射"></textarea>
+                  </div>
+                  <div class="ov2-row ov2-mt">
+                    <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="bpBusy || !oid || (!bpDraft.text.trim() && !bpDraft.industry.trim())" @click="generateBlueprint(false)">生成结构化蓝图</button>
+                    <button class="ov2-btn ov2-btn-sm" :disabled="bpBusy || !oid" @click="reverseAnalyze">逆向分析当前本体</button>
+                    <button class="ov2-btn ov2-btn-sm" :disabled="bpBusy || !oid || (!bpDraft.text.trim() && !bpDraft.industry.trim())" @click="generateBlueprint(true)">接受假设并生成</button>
+                    <span class="ov2-hint">{{ bpBusy ? '生成中…' : '顶栏已选模型则由大模型生成，未选择时使用本地规则引擎' }}</span>
+                  </div>
+                </div>
+
+                <div v-if="blueprint" class="ov2-bp-result">
+                  <div class="ov2-row ov2-mb">
+                    <span class="ov2-chip" :class="blueprint.precheck?.passed ? 'ov2-chip-green' : 'ov2-chip-orange'">预检{{ blueprint.precheck?.passed ? '通过' : '有冲突' }}</span>
+                    <span class="ov2-hint">置信度 {{ blueprint.confidence }} · {{ bpSelectedCount }} 项待装配</span>
+                    <span class="ov2-sp"></span>
+                    <div class="ov2-bp-tabs">
+                      <button v-for="t in bpTabs" :key="t.key" class="ov2-btn ov2-btn-sm" :class="{primary: bpTab === t.key}" @click="bpTab = t.key">{{ t.label }}</button>
+                    </div>
+                  </div>
+
+                  <div v-if="bpTab === 'overview'" class="ov2-bp-body">
+                    <div class="ov2-bp-overview">
+                      <div><b>领域边界</b><span>{{ blueprint.overview.boundary }}</span></div>
+                      <div><b>建模目标</b><span>{{ (blueprint.overview.goals || []).join('；') }}</span></div>
+                      <div><b>角色</b><span>{{ (blueprint.overview.roles || []).join('、') || '—' }}</span></div>
+                      <div><b>术语</b><span>{{ (blueprint.overview.terms || []).join('、') || '—' }}</span></div>
+                      <div><b>复用上下文</b><span>{{ (blueprint.overview.reusable || []).join('、') || '—' }}</span></div>
+                      <div><b>关键假设</b><span>{{ (blueprint.overview.assumptions || []).join('；') }}</span></div>
+                      <div><b>风险提示</b><span>{{ (blueprint.overview.risks || []).join('；') }}</span></div>
+                    </div>
+                    <div v-if="blueprint.overview.gaps?.length" class="ov2-notice ov2-mt" style="border-left-color:#ea580c">
+                      <b>缺口诊断</b>：{{ blueprint.overview.gaps.join('；') }}
+                    </div>
+                  </div>
+
+                  <div v-else class="ov2-bp-body">
+                    <div v-for="sec in bpTabSections" :key="sec.key" class="ov2-bp-section">
+                      <div class="ov2-panel-h">{{ sec.label }} <span class="ov2-hint">{{ bpSectionItems(sec.key).length }} 项</span></div>
+                      <div v-if="!bpSectionItems(sec.key).length" class="ov2-empty-sm">该分组未生成候选条目</div>
+                      <label v-for="item in bpSectionItems(sec.key)" :key="item.id || item.name" class="ov2-bp-item">
+                        <input type="checkbox" v-model="item.selected" />
+                        <input class="ov2-input ov2-bp-name" v-model="item.name" @click.stop />
+                        <span class="ov2-hint">{{ bpItemHint(item) }}</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div v-if="bpPrecheckText" class="ov2-notice ov2-mt" style="border-left-color:#ea580c">{{ bpPrecheckText }}</div>
+                  <div class="ov2-row ov2-mt">
+                    <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="assembleBusy || !bpSelectedCount" @click="assembleBlueprint">一键装配到后续流水线</button>
+                    <select class="ov2-select ov2-select-sm" v-model="assembleStrategy">
+                      <option value="merge">增量合并</option>
+                      <option value="upsert">差异补充 Upsert</option>
+                      <option value="replace">全量重建 Replace</option>
+                    </select>
+                    <label class="ov2-cand"><input type="checkbox" v-model="commitBefore" /> 装配前自动快照</label>
+                    <span class="ov2-sp"></span>
+                    <button class="ov2-btn ov2-btn-sm" :disabled="assembleBusy" @click="saveBlueprintCandidates">仅保存候选到阶段</button>
+                  </div>
+                  <div v-if="assembleReceipt" class="ov2-notice ov2-mt">
+                    <b>装配回执</b>：策略 {{ assembleReceipt.strategy }} · 快照 {{ assembleReceipt.snapshot?.version || '无' }} ·
+                    成功 {{ bpCreatedTotal }} 项 · 跳过 {{ bpSkippedTotal }} 项
+                    <span v-if="assembleReceipt.errors?.length"> · 失败 {{ assembleReceipt.errors.length }} 项</span>
+                  </div>
+                </div>
+                <div v-else class="ov2-empty-sm ov2-mt">尚未生成蓝图。填写上方信息后点「生成结构化蓝图」，或对存量本体执行逆向分析。</div>
+              </div>
+            </template>
+
+            <template v-else-if="step === 1">
+              <div class="ov2-panel-h">阶段 2 · 数据属性 / 状态迁移 <span class="ov2-hint">{{ propRows.length }} 属性 · {{ stateRows.length }} 迁移</span></div>
+              <div class="ov2-row ov2-wrap ov2-mb">
+                <input class="ov2-input ov2-input-sm" v-model="propDraft.className" placeholder="所属类" />
+                <input class="ov2-input ov2-input-sm" v-model="propDraft.name" placeholder="属性名" />
+                <select class="ov2-select ov2-select-sm" v-model="propDraft.dataType">
+                  <option value="xsd:string">string</option><option value="xsd:integer">integer</option>
+                  <option value="xsd:decimal">decimal</option><option value="xsd:boolean">boolean</option>
+                  <option value="xsd:dateTime">dateTime</option><option value="enum">enum</option>
+                </select>
+                <input class="ov2-input ov2-input-sm" v-model="propDraft.enumValues" placeholder="枚举值（逗号分隔）" />
+                <label class="ov2-cand" title="作为生命周期状态字段"><input type="checkbox" v-model="propDraft.isStateField" /> 状态字段</label>
+                <button class="ov2-btn ov2-btn-sm ov2-btn-primary" @click="addProp">＋ 属性</button>
+              </div>
+              <div class="ov2-row ov2-wrap ov2-mb">
+                <input class="ov2-input ov2-input-sm" v-model="stateDraft.className" placeholder="类" />
+                <input class="ov2-input ov2-input-sm" v-model="stateDraft.fromState" placeholder="起始状态" />
+                <input class="ov2-input ov2-input-sm" v-model="stateDraft.toState" placeholder="目标状态" />
+                <input class="ov2-input ov2-input-sm" v-model="stateDraft.guardExpr" placeholder="守卫条件" />
+                <button class="ov2-btn ov2-btn-sm" @click="addState">＋ 状态迁移</button>
+                <button class="ov2-btn ov2-btn-sm" :disabled="step !== 1" @click="stageApply">带入状态草案</button>
+              </div>
+            </template>
+
+            <template v-else-if="step === 2">
+              <div class="ov2-panel-h">阶段 3 · 形式化实现 <span class="ov2-hint">TBox ↔ TTL / YAML 双向同步</span></div>
+              <div class="ov2-row"><button class="ov2-btn ov2-btn-sm ov2-btn-primary" @click="openMgmt('ioExport')">导出并编辑 TTL / YAML</button>
+                <button class="ov2-btn ov2-btn-sm" @click="openMgmt('ioImport')">导入源码</button>
+                <button class="ov2-btn ov2-btn-sm" @click="openGovernance('owl')">OWL 架构检查</button>
+                <span class="ov2-hint">门禁自动校验 TTL 解析 + OWL errors=0</span></div>
+            </template>
+
+            <template v-else-if="step === 3">
+              <div class="ov2-panel-h">阶段 4 · 事件定义 / ECA <span class="ov2-hint">{{ eventDefRows.length }} 个事件定义</span></div>
+              <div class="ov2-row ov2-wrap ov2-mb">
+                <input class="ov2-input ov2-input-sm" v-model="eventDefDraft.name" placeholder="事件名，如 OrderSubmitted" />
+                <input class="ov2-input ov2-input-sm" v-model="eventDefDraft.className" placeholder="作用类" />
+                <select class="ov2-select ov2-select-sm" v-model="eventDefDraft.triggerType">
+                  <option>属性变更</option><option>状态迁移</option><option>关系变更</option><option>外部信号</option>
+                </select>
+                <select class="ov2-select ov2-select-sm" v-model="eventDefDraft.timeSemantics">
+                  <option>Instant</option><option>Interval</option>
+                </select>
+                <input class="ov2-input ov2-input-sm" v-model="eventDefDraft.payload" placeholder='Payload JSON，如 ["amount"]' />
+                <button class="ov2-btn ov2-btn-sm ov2-btn-primary" @click="addEventDef">＋ 事件定义</button>
+              </div>
+              <div class="ov2-hint">规则编辑区已支持绑定触发事件、有效时间区间与动作 JSON。</div>
+            </template>
+
+            <template v-else>
+              <div class="ov2-hint">点击上方步骤会自动聚焦对应模块；门禁通过后可用「进入下一阶段」流转。</div>
+            </template>
+          </div>
+          </div>
         </div>
 
-        <div v-if="!cur && !errorMsg" class="ov2-stage ov2-state">
+        <div v-if="initialLoading && !errorMsg" class="ov2-stage ov2-state">
           <div class="ov2-spinner"></div><div>正在加载本体数据…</div>
         </div>
         <div v-else-if="errorMsg" class="ov2-stage ov2-state ov2-state-error">
@@ -446,6 +642,23 @@
                 <button class="ov2-btn ov2-btn-sm ov2-btn-ghost ov2-danger" :disabled="loading" @click="deleteRule(r)">删除</button>
               </div>
               <div v-if="editRuleId === r.id" class="ov2-dl ov2-mt">
+                <div class="ov2-row ov2-mb">
+                  <input class="ov2-input ov2-input-sm" v-model="ruleNameDraft" placeholder="规则名称" />
+                  <select class="ov2-select ov2-select-sm" v-model="rulePriorityDraft">
+                    <option value="P0">P0 · 最高</option><option value="P1">P1 · 默认</option><option value="P2">P2 · 最低</option>
+                  </select>
+                </div>
+                <div class="ov2-row ov2-mb">
+                  <select class="ov2-select ov2-select-sm" v-model.number="ruleEcaDraft.triggerEventId">
+                    <option :value="0">静态推理（无事件）</option>
+                    <option v-for="e in eventDefRows" :key="e.id" :value="e.id">on {{ e.name }}</option>
+                  </select>
+                  <select class="ov2-select ov2-select-sm" v-model.number="ruleEcaDraft.validIntervalId">
+                    <option :value="0">长期有效</option>
+                    <option v-for="t in timeline" :key="t.id" :value="t.id">{{ t.name }}</option>
+                  </select>
+                  <input class="ov2-input ov2-input-sm" v-model="ruleEcaDraft.actionJson" placeholder='动作 JSON，如 {"state":"Approved"}' />
+                </div>
                 <textarea class="ov2-textarea" v-model="ruleDraft" rows="3"></textarea>
                 <div class="ov2-row ov2-mt"><button class="ov2-btn ov2-btn-sm ov2-btn-primary" @click="saveRule(r)">保存规则</button>
                   <button class="ov2-btn ov2-btn-sm" @click="editRuleId = 0">取消</button></div>
@@ -672,8 +885,9 @@
 
           <div v-if="!datasources.length" class="ov2-stage ov2-state ov2-state-error">
             <div class="ov2-state-mark">∅</div>
-            <div>请先到数据源管理配置 graph-ref 数据源</div>
-            <button class="ov2-btn ov2-btn-sm" @click="loadDataSources">重新加载数据源</button>
+            <div>暂无数据源，可直接新建 graph-ref 数据源</div>
+            <div class="ov2-row ov2-mt"><button class="ov2-btn ov2-btn-sm ov2-btn-primary" @click="openMgmt('ds')">＋ 新建数据源</button>
+              <button class="ov2-btn ov2-btn-sm" @click="loadDataSources">重新加载</button></div>
           </div>
 
           <template v-else>
@@ -683,6 +897,27 @@
               <div><b>{{ dataStats.node_types?.length || 0 }}</b><span>实体类型</span></div>
               <div><b>{{ dataStats.edge_types?.length || 0 }}</b><span>关系类型</span></div>
               <div class="ov2-stat-src"><span>来源</span><b>{{ dataStats.source || '—' }}</b></div>
+            </div>
+            <div class="ov2-mapping">
+              <div class="ov2-row ov2-mb"><b>TBox ↔ ABox 映射</b>
+                <span class="ov2-hint">{{ (full.mappings || []).length }} 条</span>
+                <span class="ov2-sp"></span>
+                <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="!oid || loading" @click="mappingFormOpen = !mappingFormOpen">＋ 映射</button>
+              </div>
+              <div v-if="mappingFormOpen" class="ov2-row ov2-mb">
+                <input class="ov2-input ov2-input-sm" v-model="mapDraft.ontoType" placeholder="本体类型，如 Customer" />
+                <input class="ov2-input ov2-input-sm" v-model="mapDraft.physicalType" placeholder="物理类型 / 表名，如 crm_customer" />
+                <select class="ov2-select ov2-select-sm" v-model="mapDraft.kind"><option value="node">节点</option><option value="edge">边</option></select>
+                <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="loading" @click="saveMapping">保存</button>
+                <button class="ov2-btn ov2-btn-sm" @click="mappingFormOpen = false">取消</button>
+              </div>
+              <div v-for="m in (full.mappings || [])" :key="m.id" class="ov2-map-row">
+                <span class="ov2-chip">{{ m.kind }}</span>
+                <b class="ov2-mono">{{ m.onto_type }}</b><span>→</span><span class="ov2-mono">{{ m.physical_type }}</span>
+                <span class="ov2-sp"></span>
+                <button class="ov2-btn ov2-btn-sm ov2-btn-ghost ov2-danger" :disabled="loading" @click="deleteMapping(m)">删除</button>
+              </div>
+              <div v-if="!(full.mappings || []).length" class="ov2-empty-sm">暂无映射，新增后「本体视角」会按映射投影。</div>
             </div>
             <div class="ov2-data-filters">
               <span class="ov2-hint">实体类型</span>
@@ -704,13 +939,13 @@
             <div class="ov2-data-graph">
               <svg viewBox="0 0 720 300" preserveAspectRatio="xMidYMid meet" class="ov2-data-svg">
                 <defs><marker id="ov2-data-arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#c9a227"/></marker></defs>
-                <g v-for="(e, i) in filteredDataEdges" :key="'e' + i">
+                <g v-for="(e, i) in graphEdges" :key="'e' + i">
                   <line v-if="dataPos[e.s] && dataPos[e.t]" class="ov2-data-edge"
                         :class="{hi: dataHighlight.has(e.s) && dataHighlight.has(e.t)}"
                         :x1="dataPos[e.s].x" :y1="dataPos[e.s].y"
                         :x2="dataPos[e.t].x" :y2="dataPos[e.t].y" marker-end="url(#ov2-data-arrow)"/>
                 </g>
-                <g v-for="n in filteredDataNodes" :key="'n' + n.key" class="ov2-data-node"
+                <g v-for="n in graphNodes" :key="'n' + n.key" class="ov2-data-node"
                    :class="{sel: dataSel?.key === n.key, dim: dataHighlight.size && !dataHighlight.has(n.key)}"
                    @click="selectDataNode(n)">
                   <circle :cx="dataPos[n.key]?.x" :cy="dataPos[n.key]?.y"
@@ -718,6 +953,7 @@
                   <text v-if="dataPos[n.key]" :x="dataPos[n.key].x" :y="dataPos[n.key].y + 3">{{ n.label.length > 5 ? n.label.slice(0, 5) + '…' : n.label }}</text>
                 </g>
               </svg>
+              <div v-if="filteredDataNodes.length > GRAPH_NODE_LIMIT" class="ov2-hint ov2-mt">图中仅显示前 {{ GRAPH_NODE_LIMIT }} 个节点（共 {{ filteredDataNodes.length }} 个），下方列表可分页查看全部。</div>
               <div v-if="!filteredDataNodes.length" class="ov2-data-empty">当前数据源无节点数据（可切换到物理数据或检查数据源配置）</div>
             </div>
 
@@ -806,7 +1042,7 @@
           </div>
           <div class="ov2-notice ov2-mt" :style="{borderLeftColor: reasonResult?.inferred?.length ? '#7c3aed' : '#0f8a5f'}">
             <b>{{ reasoner }} 结论</b>：{{ reasonResult ? (reasonResult.consistent ? '本体一致（consistent）' : '存在一致性冲突') : '尚未运行推理' }}，
-            {{ reasonResult ? '已导出 ' + reasonResult.inferred.length + ' 条隐含子类；SHACL 发现 ' + shaclResult?.warnings?.length + ' 项警告。' : '运行后可查看 inferred 层级。' }}
+            {{ reasonResult ? '已导出 ' + reasonResult.inferred.length + ' 条隐含子类；SHACL 发现 ' + (shaclResult?.warnings?.length || 0) + ' 项警告。' : '运行后可查看 inferred 层级。' }}
           </div>
           <button class="ov2-btn ov2-btn-primary ov2-full ov2-mt" :disabled="reasoning || !oid || loading" @click="runReason">
             {{ reasoning ? '推理中…' : '▶ 运行推理（一致性 + 分类 + 实例检测）' }}
@@ -878,7 +1114,7 @@
             <button class="ov2-modal-x" title="关闭" @click="aiPanelOpen = false">×</button>
           </div>
           <div class="ov2-modal-b">
-            <div class="ov2-notice" style="border-left-color:#ea580c">输入领域描述 / 需求文本，后端按中文规则抽取术语、角色、关系线索，结合当前阶段模板生成结构化产物。结果仅作预览，点「应用到阶段」填入草稿后再点「保存阶段」落库。</div>
+            <div class="ov2-notice" style="border-left-color:#ea580c">输入领域描述 / 需求文本：顶栏已选模型时由大模型抽取术语、角色、关系并生成结论，未选择或调用失败时回落中文规则分析。结果仅作预览，点「应用到阶段」填入草稿后再点「保存阶段」落库。</div>
             <div class="ov2-field ov2-mt"><label>领域描述 / 需求文本</label>
               <textarea class="ov2-textarea" rows="5" v-model="aiInput" placeholder="例如：本系统面向健康管理领域，客户与营养师通过评估建立服务关系，术语包括 Assessment / 服务分层，目标是可复用上层本体……"></textarea>
             </div>
@@ -933,12 +1169,98 @@
       </div>
     </transition>
 
+    <!-- ===== 生命周期 / 治理通用弹窗 ===== -->
+    <transition name="ov2-fade">
+      <div v-if="mgmtModal" class="ov2-modal-mask" @click.self="closeMgmt">
+        <div class="ov2-modal ov2-mgmt-modal">
+          <div class="ov2-modal-h">
+            <b>{{ mgmtTitle }}</b>
+            <button class="ov2-modal-x" title="关闭" @click="closeMgmt">×</button>
+          </div>
+          <div class="ov2-modal-b">
+            <template v-if="mgmtModal === 'space' || mgmtModal === 'ontoCreate' || mgmtModal === 'ontoRename'">
+              <div class="ov2-field"><label>名称</label><input class="ov2-input" v-model="mgmtDraft.name" /></div>
+              <div class="ov2-row ov2-mt" v-if="mgmtModal !== 'space'">
+                <div class="ov2-field" style="flex:1"><label>命名空间</label><input class="ov2-input" v-model="mgmtDraft.namespace" /></div>
+                <div class="ov2-field" style="width:110px"><label>作用域</label>
+                  <select class="ov2-select" v-model="mgmtDraft.scope"><option value="domain">领域</option><option value="personal">个人</option></select>
+                </div>
+                <div class="ov2-field" style="width:110px"><label>权威级</label>
+                  <select class="ov2-select" v-model="mgmtDraft.authority"><option value="normal">normal</option><option value="high">high</option></select>
+                </div>
+              </div>
+              <div class="ov2-field ov2-mt"><label>说明</label><textarea class="ov2-textarea" rows="2" v-model="mgmtDraft.comment"></textarea></div>
+            </template>
+
+            <template v-else-if="mgmtModal === 'ds'">
+              <div class="ov2-field"><label>名称</label><input class="ov2-input" v-model="dsDraft.name" placeholder="如 dts-graph" /></div>
+              <div class="ov2-field ov2-mt"><label>类型</label>
+                <select class="ov2-select" v-model="dsDraft.type"><option value="graph-ref">graph-ref</option><option value="neo4j">neo4j</option></select>
+              </div>
+              <div class="ov2-field ov2-mt"><label>配置 JSON</label>
+                <textarea class="ov2-textarea ov2-code-area" rows="5" v-model="dsDraft.config" placeholder='{"space":"dts"}'></textarea>
+              </div>
+            </template>
+
+            <template v-else-if="mgmtModal === 'io'">
+              <div class="ov2-row ov2-mb">
+                <button class="ov2-btn ov2-btn-sm" :class="{primary: ioDraft.mode === 'import'}" @click="ioDraft.mode = 'import'">导入</button>
+                <button class="ov2-btn ov2-btn-sm" :class="{primary: ioDraft.mode === 'export'}" @click="ioDraft.mode = 'export'; doExport()">导出</button>
+                <span class="ov2-sp"></span>
+                <select class="ov2-select ov2-select-sm" v-model="ioDraft.format">
+                  <option value="ttl">Turtle (.ttl)</option><option value="yaml">YAML (.yaml)</option>
+                </select>
+              </div>
+              <div class="ov2-notice ov2-mb">导入会向当前本体增量写入类和关系；导出读取当前本体全部 TBox 定义。</div>
+              <textarea class="ov2-textarea ov2-code-area" rows="14" v-model="ioDraft.text"
+                        :readonly="ioDraft.mode === 'export'" placeholder="在此粘贴 TTL / YAML 内容…"></textarea>
+              <div v-if="ioDraft.result" class="ov2-hint ov2-mt">{{ ioDraft.result }}</div>
+            </template>
+
+            <template v-else-if="mgmtModal === 'audit'">
+              <div v-if="!auditRows.length" class="ov2-empty-sm">暂无审计记录</div>
+              <table v-else class="ov2-tbl"><thead><tr><th>时间</th><th>操作</th><th>对象</th><th>名称</th><th>操作人</th><th>详情</th></tr></thead>
+                <tbody><tr v-for="a in auditRows" :key="a.id">
+                  <td class="ov2-mono">{{ a.created_at }}</td><td>{{ a.op }}</td>
+                  <td class="ov2-mono">{{ a.target_type }}#{{ a.target_id }}</td><td>{{ a.target_name }}</td>
+                  <td>{{ a.operator }}</td><td>{{ a.detail }}</td>
+                </tr></tbody>
+              </table>
+            </template>
+
+            <template v-else-if="mgmtModal === 'gov'">
+              <div class="ov2-row ov2-mb">
+                <button class="ov2-btn ov2-btn-sm" :class="{primary: govTab === 'owl'}" @click="openGovernance('owl')">OWL 检查</button>
+                <button class="ov2-btn ov2-btn-sm" :class="{primary: govTab === 'foundry'}" @click="openGovernance('foundry')">Foundry 元模型</button>
+                <span class="ov2-sp"></span>
+                <span class="ov2-chip" :class="govSummary.includes('inconsistent') ? 'ov2-chip-orange' : 'ov2-chip-green'">{{ govSummary || '加载中…' }}</span>
+              </div>
+              <pre class="ov2-json">{{ govJson }}</pre>
+            </template>
+          </div>
+          <div class="ov2-modal-f">
+            <button class="ov2-btn ov2-btn-sm" @click="closeMgmt">关闭</button>
+            <template v-if="mgmtModal === 'space' || mgmtModal === 'ontoCreate' || mgmtModal === 'ontoRename' || mgmtModal === 'ds'">
+              <button class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="mgmtBusy" @click="saveMgmt">保存</button>
+            </template>
+            <template v-else-if="mgmtModal === 'io'">
+              <button v-if="ioDraft.mode === 'export'" class="ov2-btn ov2-btn-sm" :disabled="!ioDraft.text" @click="copyText">复制</button>
+              <button v-if="ioDraft.mode === 'export'" class="ov2-btn ov2-btn-sm" :disabled="!ioDraft.text" @click="downloadText">下载</button>
+              <button v-else class="ov2-btn ov2-btn-sm ov2-btn-primary" :disabled="mgmtBusy || !ioDraft.text.trim()" @click="doImport">执行导入</button>
+            </template>
+          </div>
+        </div>
+      </div>
+    </transition>
+
     <transition name="ov2-fade"><div v-if="toastMsg" class="ov2-toast">{{ toastMsg }}</div></transition>
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import AiContextBar from '../components/AiContextBar.vue'
+import { genaiHeaders } from '../utils/aiContext'
 
 /* qiankun 环境直连后端（独立访问亦可，后端已开 CORS）；不修改 api.js */
 const ONTO_BASE = 'http://localhost:38105'
@@ -952,13 +1274,32 @@ async function api(path, options = {}) {
   const token = localStorage.getItem('genai_token') || ''
   const opts = options.body && typeof options.body === 'object' && !(options.body instanceof FormData)
     ? { ...options, body: JSON.stringify(options.body) } : options
+  const { headers: extra, ...rest } = opts
   const res = await fetch(withBase(path), {
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) },
-    ...opts
+    ...rest,
+    headers: {
+      'Content-Type': 'application/json',
+      ...genaiHeaders(),
+      ...(token ? { Authorization: token } : {}),
+      ...(extra || {})
+    }
   })
   const body = await res.json().catch(() => ({ code: -1, message: '响应解析失败' }))
   if (!res.ok && body.code === undefined) throw new Error(res.statusText || '请求失败')
   return body
+}
+
+/* 左右栏折叠（记忆用户偏好） */
+const leftCollapsed = ref(localStorage.getItem('ontov2_left_collapsed') === '1')
+const rightCollapsed = ref(localStorage.getItem('ontov2_right_collapsed') === '1')
+function togglePanel(side) {
+  if (side === 'left') {
+    leftCollapsed.value = !leftCollapsed.value
+    localStorage.setItem('ontov2_left_collapsed', leftCollapsed.value ? '1' : '0')
+  } else {
+    rightCollapsed.value = !rightCollapsed.value
+    localStorage.setItem('ontov2_right_collapsed', rightCollapsed.value ? '1' : '0')
+  }
 }
 
 const modules = [
@@ -1057,12 +1398,67 @@ const inferred = ref(false), degree = ref(0), filters = reactive({ op: true, dp:
 const reasonResult = ref(null), shaclResult = ref(null), ruleCheck = ref(null), individualResult = ref(null)
 const constraints = ref([]), rules = ref([]), events = ref([]), individuals = ref([]), timeline = ref([]), versions = ref([])
 const versionDiff = ref([]), log = ref([]), loading = ref(false), reasoning = ref(false), errorMsg = ref('')
+const initialLoading = ref(true)
 const toastMsg = ref(''), editRuleId = ref(0), ruleDraft = ref('')
+const ruleNameDraft = ref(''), rulePriorityDraft = ref('P1')
 const loadedModules = reactive({})
 /* 编辑能力状态 */
 const editMode = ref(false)
 const defs = ref([]), defEditing = ref(false), defDraft = reactive({ title: '', content: '', points: '' })
 const stages = ref([]), stageEditing = ref(false), stageDraft = reactive({ name: '', description: '', deliverables: '', status: '未开始' })
+const confirmedCandidates = ref([]), stageExtraBusy = ref(false), stageWorkCollapsed = ref(false)
+const stageTipOpen = ref(false)
+/* 阶段 1 AI 架构师：内嵌 Blueprint 工作台 */
+const bpScopeOptions = [
+  { key: 'classes', label: '实体类' }, { key: 'properties', label: '属性' },
+  { key: 'state_transitions', label: '状态机' }, { key: 'relations', label: '关系' },
+  { key: 'constraints', label: '约束' }, { key: 'event_defs', label: '事件' },
+  { key: 'rules', label: '规则' }, { key: 'test_individuals', label: '测试个体' },
+  { key: 'mappings', label: '物理映射' },
+]
+const bpDraft = reactive({
+  industry: '', upperOntology: '', mode: 'from_scratch', text: '', refSchema: '',
+  scopes: bpScopeOptions.map(x => x.key),
+})
+const blueprint = ref(null), bpBusy = ref(false), bpTab = ref('overview')
+const assembleStrategy = ref('merge'), commitBefore = ref(true)
+const assembleBusy = ref(false), assembleReceipt = ref(null)
+const propRows = ref([]), stateRows = ref([]), eventDefRows = ref([])
+const propDraft = reactive({ className: '', name: '', dataType: 'xsd:string', nullable: true, enumValues: '', isStateField: false, comment: '' })
+const stateDraft = reactive({ className: '', fromState: '', toState: '', guardExpr: '' })
+const eventDefDraft = reactive({ name: '', className: '', triggerType: '属性变更', timeSemantics: 'Instant', payload: '[]', description: '' })
+const ruleEcaDraft = reactive({ triggerEventId: 0, actionJson: '{}', validIntervalId: 0 })
+const bpTabs = [
+  { key: 'overview', label: '架构总览' },
+  { key: 'model', label: '阶段 2 · 概念建模' },
+  { key: 'logic', label: '阶段 4 · 事件与规则' },
+  { key: 'tests', label: '阶段 5 · 测试个体' },
+  { key: 'mappings', label: '阶段 7 · 物理映射' },
+]
+const bpTabSections = computed(() => ({
+  model: bpScopeOptions.filter(x => ['classes', 'properties', 'state_transitions', 'relations', 'constraints'].includes(x.key)),
+  logic: bpScopeOptions.filter(x => ['event_defs', 'rules'].includes(x.key)),
+  tests: bpScopeOptions.filter(x => x.key === 'test_individuals'),
+  mappings: bpScopeOptions.filter(x => x.key === 'mappings'),
+})[bpTab.value] || [])
+const bpSelectedCount = computed(() => {
+  let n = 0
+  for (const items of Object.values(blueprint.value?.sections || {})) {
+    if (Array.isArray(items)) n += items.filter(i => i?.selected).length
+  }
+  return n
+})
+const bpCreatedTotal = computed(() => Object.values(assembleReceipt.value?.created || {}).reduce((a, b) => a + b, 0))
+const bpSkippedTotal = computed(() => Object.values(assembleReceipt.value?.skipped || {}).reduce((a, b) => a + b, 0))
+const bpPrecheckText = computed(() => {
+  const p = blueprint.value?.precheck
+  if (!p) return ''
+  const parts = []
+  if (p.errors?.length) parts.push('错误 ' + p.errors.length + ' 项：' + p.errors.slice(0, 2).join('；'))
+  if (p.conflicts?.length) parts.push('冲突 ' + p.conflicts.length + ' 项：' + p.conflicts.slice(0, 2).map(x => x.message).join('；'))
+  if (p.warnings?.length) parts.push('提醒 ' + p.warnings.length + ' 项：' + p.warnings.slice(0, 2).join('；'))
+  return parts.join(' | ')
+})
 const entityEditable = computed(() => ['classes', 'props', 'relations', 'constraints', 'events', 'individuals', 'time'].includes(module.value))
 const entityFormOpen = ref(false), entityMode = ref('create'), entityDraft = reactive({})
 const cmdMode = ref('manual'), cmdText = ref(''), aiIntent = ref(''), cmdPreview = ref(null)
@@ -1076,12 +1472,25 @@ const datasources = ref([]), dsId = ref(0), dataBusy = ref(false)
 const dataMode = ref('physical'), dataGraph = ref({ nodes: [], edges: [] }), dataStats = ref({})
 const dataQuery = ref(''), dataLimit = ref(500)
 const dataTypeFilter = ref(''), dataRelFilter = ref(''), dataSel = ref(null), dataSelEdge = ref(null)
+const mappingFormOpen = ref(false), mapDraft = reactive({ ontoType: '', physicalType: '', kind: 'node' })
 const dataHighlight = ref(new Set()), nbDepth = ref(1), nbResult = ref(null), dataPage = ref(1)
 /* 组成要素过滤（下拉 + 关键词）：只改可见集合，不改本体定义 */
 const filterState = reactive({ kind: '', group: '', status: '', q: '' })
 /* 统一检索：全文 / 语义 / RAG / 关键词 */
 const aiSearchQ = ref(''), aiSearchHits = ref(null), aiSearchBusy = ref(false), aiSearchTopK = ref(10)
 const aiSearchMode = ref('rag')
+/* 生命周期 / 治理面板 */
+const mgmtModal = ref(''), mgmtBusy = ref(false)
+const mgmtDraft = reactive({ name: '', namespace: '', space_id: 0, scope: 'domain', authority: 'normal', comment: '' })
+const dsDraft = reactive({ name: '', type: 'graph-ref', config: '{}' })
+const ioDraft = reactive({ mode: 'import', format: 'ttl', text: '', result: '' })
+const auditRows = ref([])
+const govTab = ref('owl'), govData = ref(null)
+const mgmtTitle = computed(() => ({
+  space: '新建本体空间', ontoCreate: '新建本体', ontoRename: '重命名 / 编辑本体', ds: '新建数据源',
+  io: ioDraft.mode === 'import' ? '导入 Turtle / YAML' : '导出 Turtle / YAML',
+  audit: '审计日志', gov: govTab.value === 'owl' ? 'OWL 架构检查' : 'Foundry 元模型',
+}[mgmtModal.value] || '治理'))
 const DATA_COLORS = ['#ea580c', '#2b65cc', '#16a34a', '#7c3aed', '#0891b2', '#c2410c', '#65a30d', '#be185d']
 const PAGE_SIZE = 8
 let toastTimer = null
@@ -1116,6 +1525,17 @@ const dataHasMore = computed(() => {
 const currentDef = computed(() => defs.value.find(d => d.def_key === module.value) || null)
 const defPoints = computed(() => (currentDef.value?.points || '').split('\n').map(s => s.trim()).filter(Boolean))
 const currentStage = computed(() => stages.value[step.value] || process.value[step.value] || { name: '', desc: '' })
+const currentGate = computed(() => currentStage.value?.gate || {})
+const gatePassedCount = computed(() => (stages.value || []).filter(s => s?.gate?.passed).length)
+const candidateTerms = computed(() => {
+  try {
+    const a = JSON.parse(currentStage.value?.artifacts_json || '{}')
+    return [...(a.terms || []), ...(a.roles || [])].filter(Boolean)
+  } catch { return [] }
+})
+const currentArtifactRelations = computed(() => {
+  try { return JSON.parse(currentStage.value?.artifacts_json || '{}').relations || [] } catch { return [] }
+})
 const entityFields = computed(() => FIELD_MAP[module.value] || [])
 const entityFormTitle = computed(() => (entityMode.value === 'create' ? '＋ 新增' : '编辑') + currentModuleName.value)
 const currentEntity = computed(() => {
@@ -1135,20 +1555,25 @@ const selectedClass = computed(() => classByName.value[selected.value] || null)
 const relsOfSelected = computed(() => full.value.rels.filter(r => r.subj_class === selected.value || r.obj_class === selected.value))
 const inferredOfSelected = computed(() => (reasonResult.value?.inferred || []).find(x => x.name === selected.value))
 
-/* ===== 通用请求包装 ===== */
-async function run(task, label) {
-  errorMsg.value = ''
-  try { return await task() }
-  catch (e) {
-    errorMsg.value = e.message || String(e)
-    pushLog(label + '失败：' + errorMsg.value, 'ERROR')
-    toast(label + '失败：' + errorMsg.value)
+/* ===== 通用请求包装：fatal=true 才升级为全屏错误，其余仅 toast + 日志 ===== */
+async function run(task, label, fatal = false) {
+  try {
+    const result = await task()
+    if (fatal) errorMsg.value = ''
+    return result
+  } catch (e) {
+    const msg = e.message || String(e)
+    pushLog(label + '失败：' + msg, 'ERROR')
+    toast(label + '失败：' + msg)
+    if (fatal) errorMsg.value = msg
     return null
   }
 }
 
 /* ===== 数据加载 ===== */
 async function loadBase() {
+  initialLoading.value = true
+  cur.value = null
   await run(async () => {
     const [rs, ro] = await Promise.all([api('/api/onto/v2/spaces'), api('/api/onto/v2/ontologies')])
     if (rs.code === 0) spaces.value = rs.data
@@ -1157,7 +1582,8 @@ async function loadBase() {
     const first = ontos.value.find(o => o.space_id === ctxSpace.value) || ontos.value[0]
     if (first) await selectOnto(first)
     else pushLog('当前空间暂无本体，请先到旧版页面新建本体', 'WARN')
-  }, '加载本体列表')
+  }, '加载本体列表', true)
+  initialLoading.value = false
 }
 
 async function loadOntoWindow() {
@@ -1177,21 +1603,26 @@ async function loadOntoWindow() {
   return r.data
 }
 async function selectOnto(o) {
+  initialLoading.value = true
   ctxSpace.value = o.space_id || ctxSpace.value
   oid.value = o.id
-  await run(async () => {
-    const d = await loadOntoWindow()
-    reasonResult.value = null; shaclResult.value = null; ruleCheck.value = null; individualResult.value = null
-    versionDiff.value = []
-    defEditing.value = false; stageEditing.value = false; entityFormOpen.value = false
-    cmdPreview.value = null; cmdResult.value = null
-    Object.keys(loadedModules).forEach(k => delete loadedModules[k])
-    await Promise.all([loadDefs(), loadStages()])
-    pushLog('载入 ontology/' + (cur.value?.namespace || cur.value?.name || o.name), 'INFO')
-    pushLog('OWL 2 DL · 窗口 ' + d.classes.length + '/' + ontoTotals.value.classes +
-      ' classes · ' + d.rels.length + '/' + ontoTotals.value.rels + ' relations', 'INFO')
-    await loadModuleData(module.value)
-  }, '加载本体详情')
+  try {
+    await run(async () => {
+      const d = await loadOntoWindow()
+      reasonResult.value = null; shaclResult.value = null; ruleCheck.value = null; individualResult.value = null
+      versionDiff.value = []
+      defEditing.value = false; stageEditing.value = false; entityFormOpen.value = false
+      cmdPreview.value = null; cmdResult.value = null
+      Object.keys(loadedModules).forEach(k => delete loadedModules[k])
+      await Promise.all([loadDefs(), loadStages(), loadStageExtras()])
+      pushLog('载入 ontology/' + (cur.value?.namespace || cur.value?.name || o.name), 'INFO')
+      pushLog('OWL 2 DL · 窗口 ' + d.classes.length + '/' + ontoTotals.value.classes +
+        ' classes · ' + d.rels.length + '/' + ontoTotals.value.rels + ' relations', 'INFO')
+      await loadModuleData(module.value)
+    }, '加载本体详情', true)
+  } finally {
+    initialLoading.value = false
+  }
 }
 async function reloadOntoWindow() {
   if (!oid.value) return
@@ -1202,6 +1633,185 @@ async function reloadOntoWindow() {
     toast('已按服务端条件重新加载本体窗口')
   }, '重新加载本体窗口')
 }
+
+/* ===== 生命周期 / 治理 ===== */
+async function refreshMeta() {
+  const [rs, ro] = await Promise.all([api('/api/onto/v2/spaces'), api('/api/onto/v2/ontologies')])
+  if (rs.code === 0) spaces.value = rs.data || []
+  if (ro.code === 0) ontos.value = ro.data || []
+}
+function closeMgmt() { mgmtModal.value = ''; mgmtBusy.value = false }
+function openMgmt(kind) {
+  ioDraft.result = ''
+  if (kind === 'ioImport' || kind === 'ioExport') {
+    ioDraft.mode = kind === 'ioImport' ? 'import' : 'export'
+    mgmtModal.value = 'io'
+    if (ioDraft.mode === 'export') doExport()
+    return
+  }
+  if (kind === 'ds') Object.assign(dsDraft, { name: '', type: 'graph-ref', config: '{}' })
+  if (kind === 'space') Object.assign(mgmtDraft, { name: '', comment: '' })
+  if (kind === 'ontoCreate') Object.assign(mgmtDraft, {
+    name: '', namespace: '', space_id: ctxSpace.value, scope: 'domain', authority: 'normal', comment: '',
+  })
+  if (kind === 'ontoRename' && cur.value) Object.assign(mgmtDraft, {
+    name: cur.value.name || '', namespace: cur.value.namespace || '',
+    space_id: cur.value.space_id || ctxSpace.value, scope: cur.value.scope || 'domain',
+    authority: cur.value.authority || 'normal', comment: cur.value.comment || '',
+  })
+  mgmtModal.value = kind
+}
+async function saveMgmt() {
+  const name = mgmtModal.value === 'ds' ? dsDraft.name.trim() : mgmtDraft.name.trim()
+  if (!name) return toast('名称不能为空')
+  await run(async () => {
+    mgmtBusy.value = true
+    if (mgmtModal.value === 'space') {
+      const r = await api('/api/onto/v2/spaces', { method: 'POST', body: { name: mgmtDraft.name.trim(), comment: mgmtDraft.comment } })
+      if (r.code !== 0) throw new Error(r.message || '创建空间失败')
+      await refreshMeta()
+      ctxSpace.value = r.data?.id || spaces.value[0]?.id || 0
+      pushLog('新建空间：' + mgmtDraft.name.trim(), 'OK')
+      toast('空间已创建')
+    } else if (mgmtModal.value === 'ontoCreate') {
+      const body = { name: mgmtDraft.name.trim(), space_id: mgmtDraft.space_id || ctxSpace.value,
+        namespace: mgmtDraft.namespace || mgmtDraft.name.trim(), scope: mgmtDraft.scope,
+        authority: mgmtDraft.authority, comment: mgmtDraft.comment }
+      const r = await api('/api/onto/v2/ontologies', { method: 'POST', body })
+      if (r.code !== 0) throw new Error(r.message || '创建本体失败')
+      await refreshMeta()
+      if (r.data?.id) await selectOnto(r.data)
+      pushLog('新建本体：' + body.name, 'OK')
+      toast('本体已创建')
+    } else if (mgmtModal.value === 'ontoRename') {
+      const body = { name: mgmtDraft.name.trim(), space_id: mgmtDraft.space_id || cur.value?.space_id || ctxSpace.value,
+        namespace: mgmtDraft.namespace || cur.value?.namespace || mgmtDraft.name.trim(),
+        scope: mgmtDraft.scope, authority: mgmtDraft.authority, comment: mgmtDraft.comment }
+      const r = await api('/api/onto/v2/ontologies/' + oid.value, { method: 'PUT', body })
+      if (r.code !== 0) throw new Error(r.message || '更新本体失败')
+      await refreshMeta(); await loadOntoWindow()
+      pushLog('更新本体：' + body.name, 'OK')
+      toast('本体信息已更新')
+    } else if (mgmtModal.value === 'ds') {
+      let config = {}
+      try { config = JSON.parse(dsDraft.config || '{}') } catch (e) { throw new Error('配置 JSON 格式错误：' + e.message) }
+      const r = await api('/api/onto/v2/datasources', { method: 'POST',
+        body: { name: dsDraft.name.trim(), type: dsDraft.type, config } })
+      if (r.code !== 0) throw new Error(r.message || '创建数据源失败')
+      await loadDataSources()
+      pushLog('新建数据源：' + dsDraft.name.trim(), 'OK')
+      toast('数据源已创建')
+    }
+    closeMgmt()
+  }, '保存治理变更').finally(() => { mgmtBusy.value = false })
+}
+async function deleteSpace() {
+  const s = currentSpace.value
+  if (!s?.id) return toast('请先选择空间')
+  if (!confirm('确认删除空间「' + s.name + '」？空间下必须没有本体。')) return
+  await run(async () => {
+    const r = await api('/api/onto/v2/spaces/' + s.id, { method: 'DELETE' })
+    if (r.code !== 0) throw new Error(r.message || '删除空间失败')
+    await refreshMeta()
+    ctxSpace.value = spaces.value[0]?.id || 0
+    const first = ontos.value.find(o => o.space_id === ctxSpace.value) || ontos.value[0]
+    if (first) await selectOnto(first)
+    else { cur.value = null; oid.value = 0; initialLoading.value = false; full.value = { ontology: {}, classes: [], rels: [], mappings: [] } }
+    pushLog('删除空间：' + s.name, 'WARN')
+    toast('空间已删除')
+  }, '删除空间')
+}
+async function deleteOnto() {
+  if (!oid.value || !cur.value) return toast('请先选择本体')
+  const name = cur.value.name || ''
+  if (!confirm('确认删除本体「' + name + '」？删除前会自动保存快照。')) return
+  await run(async () => {
+    const r = await api('/api/onto/v2/ontologies/' + oid.value, { method: 'DELETE' })
+    if (r.code !== 0) throw new Error(r.message || '删除本体失败')
+    await refreshMeta()
+    const first = ontos.value.find(o => o.space_id === ctxSpace.value) || ontos.value[0]
+    if (first) await selectOnto(first)
+    else { cur.value = null; oid.value = 0; initialLoading.value = false; full.value = { ontology: {}, classes: [], rels: [], mappings: [] } }
+    pushLog('删除本体：' + name, 'WARN')
+    toast('本体已删除')
+  }, '删除本体')
+}
+async function doImport() {
+  if (!ioDraft.text.trim()) return toast('请粘贴 TTL / YAML 内容')
+  await run(async () => {
+    mgmtBusy.value = true
+    const r = await api('/api/onto/v2/import', { method: 'POST',
+      body: { ontologyId: oid.value, text: ioDraft.text, format: ioDraft.format } })
+    if (r.code !== 0) throw new Error(r.message || '导入失败')
+    ioDraft.result = '新增 ' + (r.data?.classes || 0) + ' 类 / ' + (r.data?.rels || 0) + ' 关系'
+    await reloadAfterEdit()
+    pushLog('导入 ' + ioDraft.format.toUpperCase() + '：' + ioDraft.result, 'OK')
+    toast('导入完成：' + ioDraft.result)
+  }, '导入本体').finally(() => { mgmtBusy.value = false })
+}
+async function doExport() {
+  if (!oid.value) return toast('请先选择本体')
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/export?format=' + ioDraft.format)
+    if (r.code !== 0) throw new Error(r.message || '导出失败')
+    ioDraft.text = r.data?.text || ''
+    ioDraft.result = '已读取 ' + ioDraft.format.toUpperCase() + ' 内容（' + ioDraft.text.length + ' 字符）'
+  }, '导出本体')
+}
+function downloadText() {
+  if (!ioDraft.text) return toast('请先读取导出内容')
+  const blob = new Blob([ioDraft.text], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'ontology-' + oid.value + '.' + (ioDraft.format === 'yaml' ? 'yaml' : 'ttl')
+  a.click()
+  URL.revokeObjectURL(url)
+}
+async function copyText() {
+  if (!ioDraft.text) return toast('没有可复制的内容')
+  try { await navigator.clipboard.writeText(ioDraft.text); toast('已复制到剪贴板') }
+  catch (e) { toast('复制失败：' + e.message) }
+}
+async function loadAudit() {
+  if (!oid.value) return toast('请先选择本体')
+  await run(async () => {
+    const r = await api('/api/onto/v2/audit?oid=' + oid.value + '&limit=200')
+    if (r.code !== 0) throw new Error(r.message || '加载审计失败')
+    auditRows.value = r.data || []
+    mgmtModal.value = 'audit'
+  }, '加载审计日志')
+}
+async function openGovernance(tab) {
+  if (!oid.value) return toast('请先选择本体')
+  govTab.value = tab
+  govData.value = null
+  mgmtModal.value = 'gov'
+  await run(async () => {
+    if (tab === 'owl') {
+      const r = await api('/api/onto/v2/owl/' + oid.value + '/check')
+      if (r.code !== 0) throw new Error(r.message || 'OWL 检查失败')
+      govData.value = r.data
+    } else {
+      const [m, c] = await Promise.all([
+        api('/api/onto/v2/foundry/' + oid.value + '/model'),
+        api('/api/onto/v2/foundry/' + oid.value + '/check'),
+      ])
+      if (m.code !== 0 || c.code !== 0) throw new Error((m.message || c.message) || 'Foundry 加载失败')
+      govData.value = { model: m.data, check: c.data }
+    }
+  }, tab === 'owl' ? 'OWL 架构检查' : '加载 Foundry 元模型')
+}
+const govSummary = computed(() => {
+  const x = govTab.value === 'owl' ? govData.value : govData.value?.check
+  if (!x) return ''
+  const issues = x.issues || []
+  const errors = x.errors ?? issues.filter(i => i.level === 'error').length
+  const warnings = x.warnings ?? issues.filter(i => i.level === 'warning').length
+  return (x.profile ? x.profile + ' · ' : '') + (x.consistent ? 'consistent' : 'inconsistent') +
+    ' · errors ' + errors + ' · warnings ' + warnings
+})
+const govJson = computed(() => govData.value ? JSON.stringify(govData.value, null, 2) : '')
 async function loadMoreOnto() {
   const next = Math.min(5000, ontoLimit.value + 500)
   if (next === ontoLimit.value) return
@@ -1252,11 +1862,31 @@ async function loadDefs() {
   if (r.code === 0) defs.value = r.data
 }
 async function loadStages() {
-  const r = await api('/api/onto/v2/' + oid.value + '/stages')
+  const r = await api('/api/onto/v2/' + oid.value + '/stages/overview')
   if (r.code === 0 && r.data?.length) {
     stages.value = r.data
     process.value = r.data.map(s => ({ name: s.name, desc: s.description }))
+    syncCandidates()
   }
+}
+function syncCandidates() {
+  try {
+    const a = JSON.parse(currentStage.value?.artifacts_json || '{}')
+    const c = a.confirmed
+    confirmedCandidates.value = Array.isArray(c) ? c : (c?.classes || [])
+    if (a.blueprint) blueprint.value = normalizeBlueprint(a.blueprint)
+  } catch { confirmedCandidates.value = [] }
+}
+async function loadStageExtras() {
+  if (!oid.value) return
+  const [p, s, e] = await Promise.all([
+    api('/api/onto/v2/' + oid.value + '/props'),
+    api('/api/onto/v2/' + oid.value + '/state-transitions'),
+    api('/api/onto/v2/' + oid.value + '/event-defs'),
+  ])
+  if (p.code === 0) propRows.value = p.data || []
+  if (s.code === 0) stateRows.value = s.data || []
+  if (e.code === 0) eventDefRows.value = e.data || []
 }
 
 /* ===== 编辑模式：模块定义 / 阶段定义 / 通用 CRUD ===== */
@@ -1293,21 +1923,102 @@ function editStage() {
 }
 async function saveStage() {
   await run(async () => {
+    let art = {}
+    try { art = JSON.parse(currentStage.value?.artifacts_json || '{}') } catch { art = {} }
+    const ai = aiStageResults[STAGE_KEYS[step.value]]
+    if (ai?.result && !art.terms) art = { ...ai.result }
+    art.confirmed = { classes: confirmedCandidates.value }
+    const artifactsJson = JSON.stringify(art)
     const payload = STAGE_KEYS.map((key, i) => ({
       stage_key: key,
       name: i === step.value ? stageDraft.name : (stages.value[i]?.name || process.value[i]?.name || ''),
       description: i === step.value ? stageDraft.description : (stages.value[i]?.description || ''),
       deliverables: i === step.value ? stageDraft.deliverables : (stages.value[i]?.deliverables || ''),
       status: i === step.value ? (stageDraft.status || '进行中') : (stages.value[i]?.status || '未开始'),
+      artifacts_json: i === step.value ? artifactsJson : (stages.value[i]?.artifacts_json || '{}'),
+      gate_json: stages.value[i]?.gate_json || '{}',
     }))
     const r = await api('/api/onto/v2/' + oid.value + '/stages', { method: 'POST', body: { stages: payload } })
     if (r.code !== 0) throw new Error(r.message || '保存失败')
     stages.value = r.data
     process.value = r.data.map(s => ({ name: s.name, desc: s.description }))
+    syncCandidates()
     stageEditing.value = false
     pushLog('保存阶段 ' + (step.value + 1) + ' 定义与交付物', 'OK')
     toast('阶段定义已保存')
   }, '保存阶段')
+}
+
+/* ===== 阶段驱动工作台：联动 / 门禁 / 结构化带入 ===== */
+function focusStage(i) {
+  step.value = i
+  syncCandidates()
+  const map = ['classes', 'props', '', 'rules', 'individuals', 'versions', '']
+  if (i === 2) { toast('阶段 3：请在编辑器中双向编辑 TTL / YAML'); openMgmt('ioExport'); return }
+  if (i === 6) { openDataView(); return }
+  if (map[i]) gotoModule(map[i])
+}
+async function runStageGate() {
+  await run(async () => {
+    const key = STAGE_KEYS[step.value]
+    const r = await api('/api/onto/v2/' + oid.value + '/stages/' + key + '/gate', { method: 'POST' })
+    if (r.code !== 0) throw new Error(r.message || '门禁校验失败')
+    await loadStages()
+    toast(r.data?.passed ? '门禁通过：' + r.data.detail : '门禁未通过：' + r.data?.detail)
+  }, '门禁校验')
+}
+async function advanceStage() {
+  const g = currentGate.value
+  if (!g.passed) return toast('门禁未通过：' + (g.detail || '请先完成本阶段'))
+  if (step.value >= STAGE_KEYS.length - 1) return toast('已是最后阶段')
+  focusStage(step.value + 1)
+  toast('已进入阶段 ' + (step.value + 1) + '：' + process.value[step.value]?.name)
+}
+async function stageApply() {
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/stages/' + STAGE_KEYS[step.value] + '/apply', { method: 'POST' })
+    if (r.code !== 0) throw new Error(r.message || '带入失败')
+    await Promise.all([loadStages(), loadStageExtras(), reloadAfterEdit()])
+    syncCandidates()
+    pushLog('阶段产物带入：' + JSON.stringify(r.data), 'OK')
+    toast('已带入：' + (r.data.classes || 0) + ' 类 / ' + (r.data.rels || 0) + ' 关系 / ' + (r.data.states || 0) + ' 状态迁移')
+  }, '阶段带入')
+}
+function toggleCandidate(name) {
+  const list = [...confirmedCandidates.value]
+  const i = list.indexOf(name)
+  if (i >= 0) list.splice(i, 1); else list.push(name)
+  confirmedCandidates.value = list
+}
+async function addProp() {
+  if (!propDraft.name.trim()) return toast('请填写属性名')
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/props', { method: 'POST', body: { ...propDraft } })
+    if (r.code !== 0) throw new Error(r.message || '新增属性失败')
+    await loadStageExtras(); await reloadAfterEdit()
+    Object.assign(propDraft, { name: '', enumValues: '', comment: '' })
+    toast('数据属性已新增')
+  }, '新增数据属性')
+}
+async function addState() {
+  if (!stateDraft.toState.trim()) return toast('请填写目标状态')
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/state-transitions', { method: 'POST', body: { ...stateDraft } })
+    if (r.code !== 0) throw new Error(r.message || '新增状态迁移失败')
+    await loadStageExtras()
+    Object.assign(stateDraft, { fromState: '', toState: '', guardExpr: '' })
+    toast('状态迁移已新增')
+  }, '新增状态迁移')
+}
+async function addEventDef() {
+  if (!eventDefDraft.name.trim()) return toast('请填写事件定义名称')
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/event-defs', { method: 'POST', body: { ...eventDefDraft } })
+    if (r.code !== 0) throw new Error(r.message || '新增事件定义失败')
+    await loadStageExtras()
+    Object.assign(eventDefDraft, { name: '', description: '' })
+    toast('事件定义已新增')
+  }, '新增事件定义')
 }
 
 /* ===== 阶段 AI 分析生成：输入领域描述 → 结构化预览 → 填入 stageDraft ===== */
@@ -1357,15 +2068,118 @@ function applyAiResult() {
   toast('已填入草稿并进入编辑态，请点击「保存阶段」')
 }
 
+/* ===== 阶段 1 AI 架构师：Blueprint 工作台 ===== */
+function normalizeBlueprint(bp) {
+  if (!bp) return null
+  for (const items of Object.values(bp.sections || {})) {
+    if (!Array.isArray(items)) continue
+    for (const item of items) {
+      if (item && typeof item === 'object' && item.selected === undefined) item.selected = true
+    }
+  }
+  return bp
+}
+function toggleBpScope(key) {
+  const i = bpDraft.scopes.indexOf(key)
+  if (i >= 0) bpDraft.scopes.splice(i, 1)
+  else bpDraft.scopes.push(key)
+}
+function bpSectionItems(key) {
+  const items = blueprint.value?.sections?.[key]
+  return Array.isArray(items) ? items : []
+}
+function bpItemHint(item) {
+  const keys = ['parentName', 'className', 'dataType', 'fromState', 'toState', 'subjClass',
+    'objClass', 'cardinality', 'ctype', 'triggerType', 'priority', 'type_name', 'physicalType', 'kind']
+  return keys.filter(k => item[k]).map(k => k + '=' + item[k]).join(' · ')
+}
+async function generateBlueprint(acceptAssumptions = false) {
+  if (bpDraft.mode === 'reverse') return reverseAnalyze()
+  if (!oid.value) return toast('请先选择本体')
+  bpBusy.value = true
+  await run(async () => {
+    const body = {
+      industry: bpDraft.industry.trim(), upper_ontology: bpDraft.upperOntology.trim(),
+      mode: bpDraft.mode, text: bpDraft.text.trim(), ref_schema: bpDraft.refSchema.trim(),
+      scopes: [...bpDraft.scopes], confirm_assumptions: acceptAssumptions,
+    }
+    const r = await api('/api/onto/v2/' + oid.value + '/ai-blueprint', { method: 'POST', body })
+    if (r.code !== 0) throw new Error(r.message || r.detail || '蓝图生成失败')
+    blueprint.value = normalizeBlueprint(r.data)
+    bpTab.value = 'overview'
+    assembleReceipt.value = null
+    const count = Object.values(r.data.sections || {}).reduce((n, x) => n + (Array.isArray(x) ? x.length : 0), 0)
+    pushLog('阶段 1 Blueprint 生成：' + count + ' 项候选，置信度 ' + r.data.confidence, 'INFER')
+    toast('结构化蓝图已生成，请评审后装配')
+  }, '生成 Blueprint')
+  bpBusy.value = false
+}
+async function reverseAnalyze() {
+  if (!oid.value) return toast('请先选择本体')
+  bpDraft.mode = 'reverse'
+  bpBusy.value = true
+  await run(async () => {
+    const r = await api('/api/onto/v2/' + oid.value + '/ai-reverse-analyze', { method: 'POST' })
+    if (r.code !== 0) throw new Error(r.message || r.detail || '逆向分析失败')
+    blueprint.value = normalizeBlueprint(r.data)
+    bpTab.value = 'overview'
+    assembleReceipt.value = null
+    pushLog('存量本体逆向分析：' + (r.data.overview?.summary || '完成'), 'INFER')
+    toast('逆向分析完成，已生成缺口诊断与增量建议')
+  }, '逆向分析')
+  bpBusy.value = false
+}
+async function assembleBlueprint() {
+  if (!blueprint.value || !bpSelectedCount.value) return toast('请先勾选要装配的条目')
+  assembleBusy.value = true
+  await run(async () => {
+    const selected = {}
+    for (const [section, items] of Object.entries(blueprint.value.sections || {})) {
+      if (!Array.isArray(items)) continue
+      const ids = items.filter(i => i?.selected).map(i => i.id).filter(Boolean)
+      if (ids.length) selected[section] = ids
+    }
+    const body = {
+      blueprint: blueprint.value, selected, strategy: assembleStrategy.value, stages: [],
+      commit_before: commitBefore.value, note: 'AI 蓝图装配 · ' + new Date().toLocaleString('zh-CN'),
+    }
+    const r = await api('/api/onto/v2/' + oid.value + '/ai-assemble', { method: 'POST', body })
+    if (r.code !== 0) throw new Error(r.message || r.detail || '装配失败')
+    assembleReceipt.value = r.data
+    await Promise.all([loadOntoWindow(), loadStages(), loadStageExtras()])
+    pushLog('AI 蓝图装配完成：' + JSON.stringify(r.data.created), 'OK')
+    toast(r.data.ok ? '装配完成，后续阶段已标记待复核' : '装配完成但存在失败项，请查看回执')
+  }, 'AI 蓝图装配')
+  assembleBusy.value = false
+}
+async function saveBlueprintCandidates() {
+  confirmedCandidates.value = bpSectionItems('classes').filter(i => i.selected).map(i => i.name).filter(Boolean)
+  await saveStage()
+}
+
+/* 后端读接口返回 snake_case，写接口 DTO 使用 camelCase；仅在此处做读取适配。 */
+const FORM_FIELD_ALIASES = { parentName: 'parent_name', subjClass: 'subj_class', objClass: 'obj_class' }
+function formValueFromEntity(src, key) {
+  if (!src) return ''
+  const alias = FORM_FIELD_ALIASES[key]
+  return src[key] ?? (alias ? src[alias] : '') ?? ''
+}
+function syncRelExtras(draft, src, mode) {
+  if (mode !== 'props' && mode !== 'relations') return
+  const raw = src ? (src.nullable ?? 1) : 1
+  draft.nullable = !(raw === 0 || raw === false || raw === '0')
+  draft.inheritsFrom = src ? (src.inheritsFrom ?? src.inherits_from ?? '') : ''
+}
 function openEntity(mode) {
   entityMode.value = mode
   const src = mode === 'edit' ? currentEntity.value : null
   const draft = {}
   entityFields.value.forEach(f => {
-    let v = src ? (src[f.key] ?? '') : ''
+    let v = formValueFromEntity(src, f.key)
     if (f.type === 'number') v = Number(v || 0)
     draft[f.key] = v
   })
+  syncRelExtras(draft, src, module.value)
   if (mode === 'edit' && module.value === 'constraints' && src) draft.ok = !!src.ok
   Object.keys(entityDraft).forEach(k => delete entityDraft[k])
   Object.assign(entityDraft, draft)
@@ -1379,7 +2193,7 @@ function entityPayload() {
     case 'props':
     case 'relations':
       return { ontologyId: oid.value, name: d.name || '', subjClass: d.subjClass || '', objClass: d.objClass || '',
-        cardinality: d.cardinality || 'many', nullable: true, inheritsFrom: '', comment: d.comment || '' }
+        cardinality: d.cardinality || 'many', nullable: d.nullable !== false, inheritsFrom: d.inheritsFrom || '', comment: d.comment || '' }
     case 'constraints':
       return { ontologyId: oid.value, name: d.name || '', ctype: d.ctype || 'Cardinality', expr: d.expr || '',
         severity: d.severity || 'Violation', ok: d.ok !== false }
@@ -1395,11 +2209,13 @@ function entityPayload() {
       return d
   }
 }
-function entityEndpoint() {
+function entityEndpoint(src) {
   const m = module.value
   if (m === 'classes') return '/api/onto/v2/classes'
   if (m === 'props' || m === 'relations') return '/api/onto/v2/rels'
-  if (m === 'constraints') return '/api/onto/v2/constraints'
+  if (m === 'constraints') return src?.id
+    ? '/api/onto/v2/constraints/' + src.id
+    : '/api/onto/v2/' + oid.value + '/constraints'
   return '/api/onto/v2/' + oid.value + '/' + ({ events: 'events', individuals: 'individuals', time: 'timeline' }[m])
 }
 async function reloadAfterEdit() {
@@ -1412,9 +2228,10 @@ async function saveEntity() {
   await run(async () => {
     const m = module.value
     const src = entityMode.value === 'edit' ? currentEntity.value : null
-    const base = entityEndpoint()
+    const base = entityEndpoint(src)
     const body = entityPayload()
-    const url = src?.id ? base + '/' + src.id : base
+    const isConstraintEdit = module.value === 'constraints' && !!src?.id
+    const url = isConstraintEdit ? base : (src?.id ? base + '/' + src.id : base)
     const method = src?.id ? 'PUT' : 'POST'
     const r = await api(url, { method, body })
     if (r.code !== 0) throw new Error(r.message || '保存失败')
@@ -1445,8 +2262,7 @@ async function deleteEntity() {
   }, '删除元素')
 }
 function gotoDerived(target) {
-  module.value = target
-  loadModuleData(target)
+  gotoModule(target)
   toast('已跳转到' + (target === 'rules' ? '规则' : '类') + '工作区，可通过间接方式编辑派生视图')
 }
 
@@ -1508,10 +2324,15 @@ async function reloadAfterCommand() {
   await loadEvents()
 }
 
-function switchModule(k) {
+function gotoModule(k, markLoaded = false) {
   module.value = k
-  pushLog('切换工作区：' + modules.find(m => m.key === k)?.name, 'INFO')
+  workView.value = 'stage'
+  if (markLoaded) loadedModules[k] = true
   loadModuleData(k)
+}
+function switchModule(k) {
+  pushLog('切换工作区：' + modules.find(m => m.key === k)?.name, 'INFO')
+  gotoModule(k)
 }
 
 /* ===== 数据关系视图：数据源 → 物理/本体视角 → 统计/图/表格/邻域 ===== */
@@ -1546,9 +2367,15 @@ const filteredDataEdges = computed(() => {
 })
 const dataPageCount = computed(() => Math.max(1, Math.ceil(filteredDataNodes.value.length / PAGE_SIZE)))
 const pagedDataNodes = computed(() => filteredDataNodes.value.slice((dataPage.value - 1) * PAGE_SIZE, dataPage.value * PAGE_SIZE))
+const GRAPH_NODE_LIMIT = 40
+const graphNodes = computed(() => filteredDataNodes.value.slice(0, GRAPH_NODE_LIMIT))
+const graphEdges = computed(() => {
+  const keys = new Set(graphNodes.value.map(n => n.key))
+  return filteredDataEdges.value.filter(e => keys.has(e.s) && keys.has(e.t))
+})
 const dataPos = computed(() => {
-  const pos = {}, list = filteredDataNodes.value.slice(0, 40)
-  list.forEach((n, i) => {
+  const pos = {}
+  graphNodes.value.forEach((n, i) => {
     const a = i * 2.39996, r = 55 + Math.sqrt(i + 1) * 42
     pos[n.key] = { x: Math.round(360 + Math.cos(a) * r), y: Math.round(150 + Math.sin(a) * r * 0.78) }
   })
@@ -1579,6 +2406,32 @@ async function loadDataSources() {
     }
     pushLog('数据源加载完成：' + datasources.value.length + ' 个', 'INFO')
   }, '加载数据源')
+}
+async function saveMapping() {
+  if (!mapDraft.ontoType.trim() || !mapDraft.physicalType.trim()) return toast('请填写本体类型和物理类型')
+  await run(async () => {
+    const r = await api('/api/onto/v2/mappings', { method: 'POST', body: {
+      ontologyId: oid.value, ontoType: mapDraft.ontoType.trim(),
+      physicalType: mapDraft.physicalType.trim(), kind: mapDraft.kind,
+    } })
+    if (r.code !== 0) throw new Error(r.message || '新增映射失败')
+    const label = mapDraft.ontoType.trim() + ' → ' + mapDraft.physicalType.trim()
+    await reloadAfterEdit()
+    mappingFormOpen.value = false
+    Object.assign(mapDraft, { ontoType: '', physicalType: '', kind: 'node' })
+    pushLog('新增映射：' + label, 'OK')
+    toast('映射已新增')
+  }, '新增映射')
+}
+async function deleteMapping(m) {
+  if (!confirm('确认删除映射「' + m.onto_type + ' → ' + m.physical_type + '」？')) return
+  await run(async () => {
+    const r = await api('/api/onto/v2/mappings/' + m.id, { method: 'DELETE' })
+    if (r.code !== 0) throw new Error(r.message || '删除映射失败')
+    await reloadAfterEdit()
+    pushLog('删除映射：' + m.onto_type + ' → ' + m.physical_type, 'WARN')
+    toast('映射已删除')
+  }, '删除映射')
 }
 async function loadDataGraph() {
   await run(async () => {
@@ -1660,7 +2513,7 @@ function gotoAiHit(h) {
   if (!name) return
   const cls = full.value.classes.find(c => c.name === name)
   if (cls) {
-    module.value = 'classes'; loadedModules.classes = true
+    gotoModule('classes', true)
     selected.value = name
     pushLog('AI 命中定位到类：' + name, 'INFO')
     toast('已定位到实体类 ' + name)
@@ -1668,7 +2521,7 @@ function gotoAiHit(h) {
   }
   const rel = full.value.rels.find(r => r.name === name)
   if (rel) {
-    module.value = 'relations'; loadedModules.relations = true
+    gotoModule('relations', true)
     selected.value = name
     pushLog('AI 命中定位到关系：' + name, 'INFO')
     toast('已定位到关系 ' + name)
@@ -1676,7 +2529,7 @@ function gotoAiHit(h) {
   }
   const ind = individualRows.value.find(n => n.iri === name)
   if (ind) {
-    module.value = 'individuals'; loadedModules.individuals = true
+    gotoModule('individuals', true)
     selected.value = name
     pushLog('AI 命中定位到个体：' + name, 'INFO')
     toast('已定位到个体 ' + name)
@@ -1688,8 +2541,7 @@ function selectBrowseRow(r) {
     : r.kind === 'individuals' ? 'individuals' : r.kind === 'constraints' ? 'constraints'
     : r.kind === 'rules' ? 'rules' : r.kind === 'events' ? 'events' : r.kind === 'time' ? 'time'
     : r.kind === 'versions' ? 'versions' : 'axioms'
-  module.value = m
-  loadModuleData(m)
+  gotoModule(m)
 }
 function onDsChange() { dataPage.value = 1; loadAllData() }
 function switchDataMode(m) {
@@ -1719,7 +2571,7 @@ function onSpaceChange(e) {
   ctxSpace.value = s
   const first = ontos.value.find(o => o.space_id === s)
   if (first) selectOnto(first)
-  else { cur.value = null; oid.value = 0; full.value = { ontology: {}, classes: [], rels: [], mappings: [] }; toast('该空间暂无本体') }
+  else { cur.value = null; oid.value = 0; initialLoading.value = false; full.value = { ontology: {}, classes: [], rels: [], mappings: [] }; toast('该空间暂无本体') }
 }
 function onOntoChange(e) {
   const o = ontos.value.find(x => x.id === +e.target.value)
@@ -1776,7 +2628,9 @@ async function validateShacl() {
 /* ===== SWRL 规则 ===== */
 function ruleBody(r, patch = {}) {
   return { rule_code: r.rule_code || '', name: r.name || '', swrl: r.swrl || '',
-    priority: r.priority || 'P1', enabled: !!r.enabled, hits: r.hits || 0, ...patch }
+    priority: r.priority || 'P1', enabled: !!r.enabled, hits: r.hits || 0,
+    trigger_event_id: r.trigger_event_id || 0, action_json: r.action_json || '{}',
+    valid_interval_id: r.valid_interval_id || 0, ...patch }
 }
 async function reloadRules() {
   const r = await api('/api/onto/v2/' + oid.value + '/rules')
@@ -1791,14 +2645,30 @@ async function toggleRule(r) {
     toast((r.enabled ? '已停用' : '已启用') + ' ' + r.rule_code + ' · 请重新推理')
   }, '规则启停')
 }
-function editRule(r) { editRuleId.value = r.id; ruleDraft.value = r.swrl || '' }
+function editRule(r) {
+  editRuleId.value = r.id
+  ruleNameDraft.value = r.name || ''
+  rulePriorityDraft.value = r.priority || 'P1'
+  ruleDraft.value = r.swrl || ''
+  Object.assign(ruleEcaDraft, {
+    triggerEventId: r.trigger_event_id || 0,
+    actionJson: r.action_json || '{}',
+    validIntervalId: r.valid_interval_id || 0,
+  })
+}
 async function saveRule(r) {
   if (!ruleDraft.value.trim()) return toast('表达式不能为空')
+  const name = ruleNameDraft.value.trim()
+  const priority = rulePriorityDraft.value || 'P1'
   await run(async () => {
-    const res = await api('/api/onto/v2/' + oid.value + '/rules/' + r.id, { method: 'PUT', body: ruleBody(r, { swrl: ruleDraft.value.trim() }) })
+    const res = await api('/api/onto/v2/' + oid.value + '/rules/' + r.id, { method: 'PUT',
+      body: ruleBody(r, { name, priority, swrl: ruleDraft.value.trim(),
+        trigger_event_id: ruleEcaDraft.triggerEventId || 0,
+        action_json: ruleEcaDraft.actionJson || '{}',
+        valid_interval_id: ruleEcaDraft.validIntervalId || 0 }) })
     if (res.code !== 0) throw new Error(res.message || '保存失败')
     await reloadRules(); editRuleId.value = 0
-    pushLog('规则 ' + r.rule_code + ' 表达式已更新', 'OK')
+    pushLog('规则 ' + (r.rule_code || r.name) + ' 已更新（' + priority + '）', 'OK')
     toast('规则已保存 · 请重新运行推理')
   }, '保存规则')
 }
@@ -1860,7 +2730,7 @@ async function commitVersion() {
     versions.value = r.data.versions
     selectedVersion.value = r.data.version
     await pickVersion({ label: r.data.version })
-    module.value = 'versions'; loadedModules.versions = true
+    gotoModule('versions', true)
     pushLog('提交版本 ' + r.data.version + ' → 测试环境', 'OK')
     toast('已提交 ' + r.data.version + ' · 测试环境验证中')
   }, '提交版本')
@@ -1895,6 +2765,8 @@ async function rollbackVersion() {
     const r = await api('/api/onto/v2/' + oid.value + '/versions/' + encodeURIComponent(selectedVersion.value) + '/rollback', { method: 'POST' })
     if (r.code !== 0) throw new Error(r.message || '回滚失败')
     await loadVersions()
+    reasonResult.value = null; shaclResult.value = null; ruleCheck.value = null; individualResult.value = null
+    await reloadAfterEdit()
     pushLog('已创建回滚任务：' + r.data.version + ' → 测试环境', 'WARN')
     toast('已回滚到 ' + r.data.version)
   }, '回滚版本')
@@ -2121,7 +2993,7 @@ onBeforeUnmount(() => { clearTimeout(toastTimer); clearTimeout(ontoFilterTimer);
 </script>
 
 <style scoped>
-.ov2 { height: 100vh; min-height: 620px; display: flex; flex-direction: column; background: #fff; color: var(--text-primary); font-size: 12px; }
+.ov2 { height: 100%; min-height: 0; display: flex; flex-direction: column; background: #fff; color: var(--text-primary); font-size: 12px; }
 .ov2 button, .ov2 select, .ov2 input, .ov2 textarea { font-family: inherit; }
 .ov2-mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
 .ov2-orange { color: #c2410c !important; }
@@ -2166,9 +3038,23 @@ onBeforeUnmount(() => { clearTimeout(toastTimer); clearTimeout(ontoFilterTimer);
 .ov2-ctx-title { font-size: 10.5px; color: var(--text-tertiary); font-weight: 700; }
 .ov2-ctx-item { font-size: 10.5px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 5px; }
 .ov2-ctx-item b { color: var(--text-primary); }
+.ov2-mgmt { height: 34px; flex: 0 0 34px; gap: 9px; background: #fff; }
+.ov2-mgmt-sep { width: 1px; height: 16px; background: var(--border); margin: 0 1px; }
+.ov2-code-area { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.5; }
+.ov2-json { margin: 0; background: #f8fafc; border: 1px solid var(--border); border-radius: 6px;
+  padding: 10px; max-height: 52vh; overflow: auto; font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
+.ov2-mapping { margin: 0 11px 9px; padding: 8px 10px; border: 1px solid #f2dcbf;
+  border-radius: 7px; background: #fffaf5; }
+.ov2-map-row { display: flex; align-items: center; gap: 8px; padding: 4px 0;
+  border-bottom: 1px dashed var(--border-light); }
+.ov2-map-row:last-child { border-bottom: 0; }
 
 /* 主体 */
 .ov2-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 248px minmax(0, 1fr) 268px; }
+.ov2-body.hide-left { grid-template-columns: minmax(0, 1fr) 268px; }
+.ov2-body.hide-right { grid-template-columns: 248px minmax(0, 1fr); }
+.ov2-body.hide-left.hide-right { grid-template-columns: minmax(0, 1fr); }
+.ov2-body.hide-left .ov2-left, .ov2-body.hide-right .ov2-right { display: none; }
 .ov2-left, .ov2-right { min-height: 0; overflow-y: auto; background: #fff; }
 .ov2-left { border-right: 1px solid var(--border); padding-bottom: 12px; }
 .ov2-right { border-left: 1px solid var(--border); }
@@ -2207,6 +3093,16 @@ onBeforeUnmount(() => { clearTimeout(toastTimer); clearTimeout(ontoFilterTimer);
 .ov2-notice { background: #f7f9fc; border: 1px solid var(--border); border-left: 3px solid #94a3b8; border-radius: 6px;
   padding: 7px 9px; font-size: 10.5px; line-height: 1.6; color: var(--text-secondary); }
 .ov2-left-note { margin: 4px 8px; }
+.ov2-left-note-sm { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 9.5px; padding: 5px 7px; }
+.ov2-tipbar { display: flex; align-items: center; gap: 7px; margin-top: 8px; padding: 5px 9px; cursor: pointer;
+  background: #fff8f2; border: 1px solid #f6dcc8; border-left: 3px solid #ea580c; border-radius: 6px;
+  font-size: 10.5px; color: var(--text-secondary); }
+.ov2-tipbar b { color: #c2410c; flex: 0 0 auto; }
+.ov2-tipbar:hover { background: #fff1e6; }
+.ov2-tip-text { flex: 1 1 auto; min-width: 0; line-height: 1.6; }
+.ov2-tip-text.folded { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ov2-tipbar.open .ov2-tip-text { white-space: normal; }
+.ov2-tip-arrow { flex: 0 0 auto; color: #c2410c; font-size: 9px; }
 .ov2-empty-sm { font-size: 10.5px; color: var(--text-tertiary); padding: 10px 8px; }
 
 /* 中栏 */
@@ -2221,6 +3117,15 @@ onBeforeUnmount(() => { clearTimeout(toastTimer); clearTimeout(ontoFilterTimer);
 .ov2-step.on .ov2-step-n { background: #ea580c; color: #fff; }
 .ov2-step.done .ov2-step-n { background: #fff0e4; color: #c2410c; }
 .ov2-arrow { color: #cbd5e3; font-size: 11px; }
+.ov2-step.gateok .ov2-step-n { background: #dcfce7; color: #15803d; }
+.ov2-step-gate { font-size: 10px; font-weight: 700; }
+.ov2-step-gate.ok { color: #16a34a; }
+.ov2-step-gate.no { color: #ea580c; }
+.ov2-stage-workbench { margin-top: 9px; padding: 9px 11px; border: 1px solid var(--border);
+  border-radius: 7px; background: #fafbfd; }
+.ov2-wrap { flex-wrap: wrap; }
+.ov2-cand { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px;
+  border: 1px solid var(--border); border-radius: 12px; background: #fff; font-size: 10.5px; cursor: pointer; }
 .ov2-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .ov2-module { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .ov2-pad { padding: 12px; background: #fff; overflow-y: auto; }
@@ -2352,8 +3257,9 @@ onBeforeUnmount(() => { clearTimeout(toastTimer); clearTimeout(ontoFilterTimer);
 .ov2-log-warn { color: #c2410c; }
 
 /* 阶段工作区 / 模块定义 / 编辑表单 */
-.ov2-stage-work { flex: 0 0 auto; max-height: 172px; overflow-y: auto; padding: 9px 12px; background: #fff;
-  border-bottom: 1px solid var(--border); }
+.ov2-stage-work { flex: 0 1 auto; min-height: 0; max-height: min(46vh, 440px); overflow-y: auto;
+  padding: 9px 12px; background: #fff; border-bottom: 1px solid var(--border); }
+.ov2-stage-work.collapsed { flex: 0 0 auto; max-height: none; overflow: visible; }
 .ov2-def-card { flex: 0 0 auto; margin-bottom: 9px; padding: 9px 11px; border: 1px solid #f2dcbf; border-left: 3px solid #ea580c;
   border-radius: 7px; background: #fffaf4; }
 .ov2-def-title { font-size: 11.5px; font-weight: 700; color: #9a3412; }
@@ -2453,4 +3359,53 @@ onBeforeUnmount(() => { clearTimeout(toastTimer); clearTimeout(ontoFilterTimer);
   padding: 7px 9px; background: #fff; }
 .ov2-ai-hit:hover { background: #fffaf6; }
 .ov2-ai-body { margin-top: 4px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+
+/* 阶段 1 AI 架构师：内嵌 Blueprint 工作台 */
+.ov2-step-ai { margin-left: 4px; padding: 0 4px; border-radius: 4px; background: #dbeafe;
+  color: #1d4ed8; font-size: 9px; font-weight: 800; }
+.ov2-bp { display: flex; flex-direction: column; gap: 9px; }
+.ov2-bp-input { padding: 9px 11px; border: 1px solid var(--border); border-radius: 7px; background: #fff; }
+.ov2-bp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
+.ov2-bp-result { padding: 9px 11px; border: 1px solid #f2dcbf; border-radius: 7px; background: #fffdfb; }
+.ov2-bp-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.ov2-bp-body { max-height: 190px; overflow-y: auto; padding: 2px 4px 2px 0; }
+.ov2-bp-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px;
+  font-size: 11px; line-height: 1.6; }
+.ov2-bp-overview > div { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
+.ov2-bp-overview b { display: block; color: var(--text-tertiary); font-size: 10px; }
+.ov2-bp-section { margin-bottom: 9px; }
+.ov2-bp-item { display: flex; align-items: center; gap: 7px; padding: 4px 6px;
+  border-bottom: 1px dashed var(--border); cursor: pointer; }
+.ov2-bp-item:hover { background: #fff7f0; }
+.ov2-bp-name { flex: 0 0 220px; max-width: 220px; }
+
+/* 窄屏自适应：优先保证中间阶段 / AI 工作区有完整宽度，侧栏按断点收起 */
+@media (max-width: 1280px) {
+  .ov2-body { grid-template-columns: 220px minmax(0, 1fr) 240px; }
+}
+@media (max-width: 1024px) {
+  .ov2-body { grid-template-columns: 210px minmax(0, 1fr); }
+  .ov2-right { display: none; }
+}
+@media (max-width: 760px) {
+  .ov2-top { height: auto; min-height: 58px; flex: 0 0 auto; flex-wrap: wrap; gap: 8px 10px; padding: 8px 10px; }
+  .ov2-brand { min-width: 0; flex: 1 1 100%; }
+  .ov2-top-tools, .ov2-top-actions { flex-wrap: wrap; margin-left: 0; }
+  .ov2-context, .ov2-mgmt { height: auto; min-height: 36px; flex: 0 0 auto; flex-wrap: wrap; gap: 7px 10px; padding: 6px 10px; }
+  .ov2-body { grid-template-columns: minmax(0, 1fr); }
+  .ov2-left { display: none; }
+  .ov2-stage { overflow-y: auto; }
+  .ov2-stage-work { max-height: min(52vh, 360px); }
+  .ov2-stage-work.collapsed { max-height: none; }
+  .ov2-row, .ov2-viewswitch { flex-wrap: wrap; }
+  .ov2-kv { grid-template-columns: minmax(0, 1fr); }
+  .ov2-kv > div:nth-child(odd) { color: var(--text-tertiary); font-weight: 700; }
+  .ov2-entity-grid, .ov2-ai-grid { grid-template-columns: minmax(0, 1fr); }
+  .ov2-bp-grid, .ov2-bp-overview { grid-template-columns: minmax(0, 1fr); }
+  .ov2-bp-name { flex: 1 1 160px; max-width: none; }
+  .ov2-data-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ov2-data-lower, .ov2-browse-grid { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+  .ov2-modal-mask { padding: 10px; }
+  .ov2-modal { width: 96vw; max-height: 92vh; }
+}
 </style>

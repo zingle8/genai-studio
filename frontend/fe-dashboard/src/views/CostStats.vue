@@ -7,11 +7,15 @@
       </div>
       <div class="page-actions">
         <div class="date-filter">
-          <input class="form-input date-input" type="date" v-model="from" :max="today" />
-          <span class="date-sep">至</span>
-          <input class="form-input date-input" type="date" v-model="to" :max="today" />
-          <button class="btn btn-primary btn-sm" @click="applyRange">查询统计</button>
-          <button v-for="q in quickRanges" :key="q.label" class="btn btn-secondary btn-sm" :class="{ active: quickActive === q.label }" @click="applyQuick(q)">{{ q.label }}</button>
+          <div class="date-range-group">
+            <input class="form-input date-input" type="date" v-model="from" :max="today" />
+            <span class="date-sep">至</span>
+            <input class="form-input date-input" type="date" v-model="to" :max="today" />
+          </div>
+          <div class="quick-group">
+            <button class="btn btn-primary btn-sm" @click="applyRange">查询统计</button>
+            <button v-for="q in quickRanges" :key="q.label" class="btn btn-secondary btn-sm" :class="{ active: quickActive === q.label }" @click="applyQuick(q)">{{ q.label }}</button>
+          </div>
         </div>
       </div>
     </div>
@@ -21,7 +25,7 @@
       <div class="stat-card"><div><div class="stat-label">区间成本</div><div class="stat-value">¥{{ num(summary.cost) }}</div><div class="stat-trend">{{ summary.from }} ~ {{ summary.to }}</div></div></div>
       <div class="stat-card"><div><div class="stat-label">区间请求</div><div class="stat-value">{{ fmtNum(summary.requests) }}</div><div class="stat-trend">覆盖 {{ summary.activeDays || 0 }} 个有效天</div></div></div>
       <div class="stat-card"><div><div class="stat-label">区间 Token</div><div class="stat-value">{{ fmtNum(summary.tokens) }}</div><div class="stat-trend">日均 ¥{{ avgDaily }}</div></div></div>
-      <div class="stat-card"><div><div class="stat-label">今日成本</div><div class="stat-value">¥{{ num(today.cost) }}</div><div class="stat-trend">{{ num(today.requests) }} 次调用</div></div></div>
+      <div class="stat-card"><div><div class="stat-label">今日成本</div><div class="stat-value">¥{{ num(todayStat.cost) }}</div><div class="stat-trend">{{ fmtInt(todayStat.requests) }} 次调用</div></div></div>
     </div>
 
     <div class="card mb-16">
@@ -71,10 +75,10 @@
 import { ref, computed, onMounted } from 'vue'
 import { api } from '../api'
 
-const today = new Date().toISOString().slice(0, 10)
-const from = ref(addDays(today, -29))
+const today = fmtDate(new Date())
+const from = ref(addDays(today, -89))
 const to = ref(today)
-const quickActive = ref('近30天')
+const quickActive = ref('近90天')
 const todayStat = ref({})
 const summary = ref({ from: from.value, to: to.value })
 const daily = ref([])
@@ -91,10 +95,15 @@ const quickRanges = [
   { label: '近90天', days: 89 }, { label: '本月', month: true }
 ]
 
+function fmtDate(d) {
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${d.getFullYear()}-${m}-${day}`
+}
 function addDays(dateStr, n) {
   const d = new Date(dateStr + 'T00:00:00')
   d.setDate(d.getDate() + n)
-  return d.toISOString().slice(0, 10)
+  return fmtDate(d)
 }
 
 function applyQuick(q) {
@@ -131,6 +140,7 @@ async function load() {
 function barHeight(cost) { return Math.max(4, Math.round(Number(cost) / maxCost.value * 120)) + 'px' }
 function pct(cost) { return (Number(cost) / totalCost.value * 100).toFixed(1) }
 function num(v) { return v == null ? '0.00' : Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }
+function fmtInt(v) { return Number(v || 0).toLocaleString('zh-CN', { maximumFractionDigits: 0 }) }
 function fmtNum(n) {
   n = Number(n) || 0
   if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M'
@@ -146,9 +156,17 @@ function fmtNum(n) {
 .bar-label { font-size: 10.5px; color: var(--text-tertiary); white-space: nowrap; }
 .card-header { padding: 14px 20px; border-bottom: 1px solid var(--border-light); }
 
-/* 日期筛选 */
-.date-filter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.date-input { width: 138px; padding: 7px 10px; font-size: 13px; }
-.date-sep { color: var(--text-tertiary); font-size: 13px; }
+/* 日期筛选：日期输入作为一组，快捷按钮作为一组，避免逐个换行 */
+.date-filter { display: flex; align-items: center; justify-content: flex-end; gap: 10px 12px; flex-wrap: wrap; }
+.date-range-group, .quick-group { display: flex; align-items: center; gap: 8px; }
+.date-range-group { flex-wrap: nowrap; white-space: nowrap; }
+.quick-group { flex-wrap: wrap; }
+.date-input { width: 136px; min-width: 0; padding: 7px 10px; font-size: 13px; }
+.date-sep { color: var(--text-tertiary); font-size: 13px; white-space: nowrap; }
 .date-filter .btn.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+@media (max-width: 720px) {
+  .date-filter { justify-content: flex-start; }
+  .date-input { width: 126px; }
+  .quick-group { gap: 6px; }
+}
 </style>

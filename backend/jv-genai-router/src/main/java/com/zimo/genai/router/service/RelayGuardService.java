@@ -216,38 +216,55 @@ public class RelayGuardService {
 
     /* ================= 计费 / 日志 ================= */
 
-    /**
-     * 转发完成后记账：等级单价 × token 用量 → 扣余额 + 写 tb_usage_log + tb_cost_daily 聚合。
-     * 返回本次调用的 trace_id（tb_usage_log 主索引），供 tb_relay_log 内容日志对齐同一 trace；
-     * 记账失败仅告警并返回 null，不影响已透传的响应。
-     */
-    public String recordUsage(AuthKey key, String model, String tier, long promptTokens,
-                              long completionTokens, long durationMs, String status, String ip) {
-        String traceId = UUID.randomUUID().toString();
+    /** 按模型等级单价计算成本；供响应头/SSE 尾帧与记账复用，避免两处口径不一致 */
+    public BigDecimal calcCost(String tier, long promptTokens, long completionTokens) {
         try {
             Map<String, Object> p = mapper.selectPriceByTier(tier == null || tier.isBlank() ? "标准" : tier);
             BigDecimal priceIn = p == null ? BigDecimal.ZERO : toDecimal(p.get("priceIn"));
             BigDecimal priceOut = p == null ? BigDecimal.ZERO : toDecimal(p.get("priceOut"));
-            BigDecimal cost = priceIn.multiply(BigDecimal.valueOf(promptTokens)).movePointLeft(3)
+            return priceIn.multiply(BigDecimal.valueOf(promptTokens)).movePointLeft(3)
                     .add(priceOut.multiply(BigDecimal.valueOf(completionTokens)).movePointLeft(3))
                     .setScale(4, RoundingMode.HALF_UP);
+        } catch (Exception e) {
+            log.warn("[billing] 成本计算失败: {}", e.getMessage());
+            return BigDecimal.ZERO;
+        }
+    }
 
+    /** 兼容旧调用点：服务端自动生成 traceId */
+    public String recordUsage(AuthKey key, String model, String tier, long promptTokens,
+                              long completionTokens, long durationMs, String status, String ip) {
+        return recordUsage(UUID.randomUUID().toString(), key, model, tier, promptTokens,
+                completionTokens, durationMs, status, ip);
+    }
+
+    /**
+     * 转发完成后记账：等级单价 × token 用量 → 扣余额 + 写 tb_usage_log + tb_cost_daily 聚合。
+     * traceId 由调用方传入（前端 X-Trace-Id 或服务端生成），使体验中心消息与使用日志同源。
+     * 记账失败仅告警并返回 traceId，不影响已透传的响应。
+     */
+    public String recordUsage(String traceId, AuthKey key, String model, String tier, long promptTokens,
+                              long completionTokens, long durationMs, String status, String ip) {
+        String tid = traceId == null || traceId.isBlank() ? UUID.randomUUID().toString() : traceId;
+        try {
+            BigDecimal cost = calcCost(tier, promptTokens, completionTokens);
             if (cost.compareTo(BigDecimal.ZERO) > 0) {
                 mapper.deductBalance(cost);
             }
             long total = promptTokens + completionTokens;
-            mapper.insertUsageLog(traceId, key.keyId, key.name, model,
+            mapper.insertUsageLog(tid, key.keyId, key.name, model,
                     "jv-genai-router", (int) Math.min(promptTokens, Integer.MAX_VALUE),
                     (int) Math.min(completionTokens, Integer.MAX_VALUE),
                     (int) Math.min(total, Integer.MAX_VALUE), cost,
                     (int) Math.min(durationMs, Integer.MAX_VALUE), status, ip);
             upsertCostDaily(model, total, cost);
+            upsertDailyConsume(cost, model, total);
             log.info("[billing] trace={} model={} tier={} tokens={}/{} cost={} key={}",
-                    traceId, model, tier, promptTokens, completionTokens, cost, key.keyId);
-            return traceId;
+                    tid, model, tier, promptTokens, completionTokens, cost, key.keyId);
+            return tid;
         } catch (Exception e) {
             log.warn("[billing] 记账失败（不影响响应）: {}", e.getMessage());
-            return traceId; // 记账失败仍返回 traceId，内容日志保持可关联
+            return tid; // 记账失败仍返回 traceId，内容日志保持可关联
         }
     }
 
@@ -257,6 +274,20 @@ public class RelayGuardService {
             mapper.updateCostDaily(((Number) row.get("id")).longValue(), 1, tokens, cost);
         } else {
             mapper.insertCostDaily(model, "jv-genai-router", 1, tokens, cost);
+        }
+    }
+
+    /** 按日汇总消费流水，保证余额扣减与账单中心消费记录一致 */
+    private void upsertDailyConsume(BigDecimal cost, String model, long tokens) {
+        if (cost == null || cost.compareTo(BigDecimal.ZERO) <= 0) return;
+        String orderNo = "C" + LocalDate.now().toString().replace("-", "") + "API";
+        String remark = "模型调用日结 · " + model + " · " + tokens + " tokens（实时累计）";
+        BigDecimal balanceAfter = mapper.getBalance();
+        Long id = mapper.selectDailyConsumeOrder(orderNo);
+        if (id != null) {
+            mapper.updateDailyConsumeOrder(id, cost, balanceAfter, remark);
+        } else {
+            mapper.insertDailyConsumeOrder(orderNo, cost, balanceAfter, remark);
         }
     }
 

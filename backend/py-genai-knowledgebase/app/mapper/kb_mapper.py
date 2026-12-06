@@ -32,6 +32,8 @@ def init_db():
           space_id INT DEFAULT 0, db_type VARCHAR(32) DEFAULT 'pg',
           db_config TEXT, kb_type VARCHAR(64) DEFAULT 'doc',
           chunk_mode VARCHAR(64) DEFAULT 'paragraph', chunk_len INT DEFAULT 500,
+          overlap INT DEFAULT 50, index_method VARCHAR(32) DEFAULT 'high',
+          meta_filter TINYINT(1) DEFAULT 1,
           embedding_model VARCHAR(128) DEFAULT '', reranker_model VARCHAR(128) DEFAULT '');
         CREATE TABLE IF NOT EXISTS tb_kb_doc(
           id INT AUTO_INCREMENT PRIMARY KEY, kb_id INT NOT NULL,
@@ -54,6 +56,11 @@ def init_db():
           id INT AUTO_INCREMENT PRIMARY KEY, kb_id INT NOT NULL, doc_id INT DEFAULT 0,
           question TEXT, reason TEXT, answer TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
           KEY idx_kb_answer_kb (kb_id));
+        CREATE TABLE IF NOT EXISTS tb_kb_hit_log(
+          id BIGINT AUTO_INCREMENT PRIMARY KEY, kb_id INT NOT NULL, doc_id INT DEFAULT 0,
+          chunk_id INT DEFAULT 0, query VARCHAR(512) DEFAULT '',
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_hit_kb_time (kb_id, created_at));
         """)
 
 
@@ -68,6 +75,9 @@ def migrate_ensure_space():
 def migrate_ensure_v2():
     """v2 增量迁移：存量库缺列补列、缺表建表（平滑升级，不丢数据）"""
     for sql in (
+        "ALTER TABLE tb_kb ADD COLUMN overlap INT DEFAULT 50",
+        "ALTER TABLE tb_kb ADD COLUMN index_method VARCHAR(32) DEFAULT 'high'",
+        "ALTER TABLE tb_kb ADD COLUMN meta_filter TINYINT(1) DEFAULT 1",
         "ALTER TABLE tb_kb_doc ADD COLUMN metadata TEXT",
         "ALTER TABLE tb_kb_chunk ADD COLUMN chunk_type VARCHAR(32) DEFAULT 'general'",
         "ALTER TABLE tb_kb_chunk ADD COLUMN name VARCHAR(512) DEFAULT ''",
@@ -153,12 +163,15 @@ def _fmt(v):
 
 
 # ===== 分块 =====
-def split_text(text, mode="paragraph", size=500):
-    """切分方式：paragraph 段落优先 / fixed 固定长度 / sentence 按句号切"""
+def split_text(text, mode="paragraph", size=500, overlap=0):
+    """切分方式：paragraph 段落优先 / fixed 固定长度 / sentence 按句号切；overlap 为相邻块重叠字符数"""
     text = text.replace("\r\n", "\n")
+    size = max(1, int(size or 500))
+    overlap = max(0, min(int(overlap or 0), size - 1))
     if mode == "fixed":
-        return [text[i:i + size] for i in range(0, len(text), size) if text[i:i + size].strip()] or ([text[:size]] if text else [])
-    if mode == "sentence":
+        step = size - overlap if overlap else size
+        chunks = [text[i:i + size] for i in range(0, len(text), step) if text[i:i + size].strip()]
+    elif mode == "sentence":
         import re
         parts = [s.strip() for s in re.split(r"[。！？!?\n]", text) if s.strip()]
         chunks, buf = [], ""
@@ -166,25 +179,39 @@ def split_text(text, mode="paragraph", size=500):
             if len(buf) + len(p) + 1 <= size:
                 buf = (buf + "。" + p) if buf else p
             else:
-                if buf: chunks.append(buf)
+                if buf:
+                    chunks.append(buf)
                 buf = p
-        if buf: chunks.append(buf)
-        return chunks or ([text[:size]] if text else [])
-    # paragraph（默认）
-    paras = [p.strip() for p in text.split("\n") if p.strip()]
-    chunks, buf = [], ""
-    for p in paras:
-        while len(p) > size:
-            if buf:
-                chunks.append(buf); buf = ""
-            chunks.append(p[:size]); p = p[size:]
-        if len(buf) + len(p) + 1 <= size:
-            buf = (buf + "\n" + p) if buf else p
-        else:
-            if buf: chunks.append(buf)
-            buf = p
-    if buf: chunks.append(buf)
-    return chunks or ([text[:size]] if text else [])
+        if buf:
+            chunks.append(buf)
+    else:
+        paras = [p.strip() for p in text.split("\n") if p.strip()]
+        chunks, buf = [], ""
+        for p in paras:
+            while len(p) > size:
+                if buf:
+                    chunks.append(buf)
+                    buf = ""
+                chunks.append(p[:size])
+                p = p[size:]
+            if len(buf) + len(p) + 1 <= size:
+                buf = (buf + "\n" + p) if buf else p
+            else:
+                if buf:
+                    chunks.append(buf)
+                buf = p
+        if buf:
+            chunks.append(buf)
+    if not chunks:
+        chunks = [text[:size]] if text else []
+    if overlap and len(chunks) > 1:
+        merged = []
+        for i, c in enumerate(chunks):
+            if i and overlap:
+                c = chunks[i - 1][-overlap:] + c
+            merged.append(c)
+        chunks = merged
+    return chunks
 
 
 # ===== 文件解析（按扩展名自动解析为可切分文本，缺依赖优雅降级）=====
@@ -592,7 +619,7 @@ def es_search(kb, kid, q, top_k):
     hits = []
     for h in j["hits"]["hits"]:
         s = h["_source"]
-        hits.append({"chunkId": s.get("idx", 0), "docId": s.get("doc_id"), "doc": s.get("doc"),
+        hits.append({"chunkId": h.get("_id"), "docId": s.get("doc_id"), "doc": s.get("doc"),
                      "idx": s.get("idx", 0), "score": round(h["_score"], 4), "content": s.get("content", "")})
     return hits
 
@@ -655,12 +682,12 @@ def pg_search(kb, kid, q, top_k):
     where = " OR ".join(["content ILIKE %s"] * len(terms))
     with pg_conn(kb) as c:
         cur = c.cursor()
-        cur.execute(f"SELECT doc_id, idx, doc, content FROM kb_{kid}_chunks WHERE {where} LIMIT %s",
+        cur.execute(f"SELECT id, doc_id, idx, doc, content FROM kb_{kid}_chunks WHERE {where} LIMIT %s",
                     (*[f"%{t}%" for t in terms], max(top_k * 5, 20)))
         rows_ = cur.fetchall()
-    rows_.sort(key=lambda r: -sum(1 for t in terms if t.lower() in (r[3] or "").lower()))
-    return [{"chunkId": r[1], "docId": r[0], "doc": r[2], "idx": r[1],
-             "score": sum(1 for t in terms if t.lower() in (r[3] or "").lower()), "content": r[3]}
+    rows_.sort(key=lambda r: -sum(1 for t in terms if t.lower() in (r[4] or "").lower()))
+    return [{"chunkId": r[0], "docId": r[1], "doc": r[3], "idx": r[2],
+             "score": sum(1 for t in terms if t.lower() in (r[4] or "").lower()), "content": r[4]}
             for r in rows_[:top_k]]
 
 
@@ -678,8 +705,8 @@ def pg_ping(cfg):
         return False
 
 
-# ===== v2 分块元数据模板（用于存量/新分块的初始名称、问答、标签） =====
-CHUNK_TEMPLATES = [
+# ===== 已废弃：早期演示用分块模板（会把无关业务的问答/标签挂到真实分块上），仅保留备查
+_DEPRECATED_CHUNK_TEMPLATES = [
     {"name": "四档分层判定口径", "type": "qa", "q": "问卷结果如何分层？",
      "a": "按四档：不适合服务 / 适合付费课程 / 适合付费咨询 / 适合专属服务。分层结论仅用于服务适配性判断，不构成任何医学诊断。",
      "tags": ["四档分层", "评估"]},
@@ -702,14 +729,22 @@ CHUNK_TEMPLATES = [
 
 
 def insert_chunk_meta_rows(kid, did, chunks):
-    """把分块明细写入 MySQL（含名称/问答/标签/状态/使用/命中），使三存储后端都有可管理明细"""
+    """把分块明细写入 MySQL（名称取首行真实文本；问答/标签留空，使用与命中计数从 0 开始）
+
+    这里不再套用演示模板：模板会把无关业务的问答与标签挂到真实分块上，
+    污染检索命中与分块明细展示。
+    """
     data = []
     for i, text in enumerate(chunks):
-        t = CHUNK_TEMPLATES[i % len(CHUNK_TEMPLATES)]
-        qa = {"q": t["q"], "a": t["a"] or (text or "")[:200]}
-        data.append((did, kid, i, text, t["type"], t["name"],
-                     json.dumps(qa, ensure_ascii=False), json.dumps(t["tags"], ensure_ascii=False),
-                     "indexed", (did * 13 + i * 29) % 120 + 4, (did * 7 + i * 11) % 60))
+        body = (text or "").strip()
+        name = "分块 #%d" % (i + 1)
+        if body:
+            first = body.splitlines()[0].strip()
+            if 2 <= len(first) <= 60:
+                name = first
+        data.append((did, kid, i, text, "general", name,
+                     json.dumps({"q": "", "a": ""}, ensure_ascii=False), "[]",
+                     "indexed", 0, 0))
     with connect(DSN) as c:
         with c.cursor() as cur:
             cur.executemany(
@@ -790,8 +825,26 @@ def chunk_revectorize(cid):
     return chunk_by_id(cid)
 
 
-def chunk_delete(cid):
+def chunk_delete(kb, kid, did, idx, cid):
+    """删除单个分块：先删存储后端（PG/ES）的真实分块，再删元数据行并同步文档计数。
+
+    只删 tb_kb_chunk 会让分块继续留在向量库/全文索引里，检索照样命中，
+    所以存储后端删除失败时直接抛错，避免出现"界面上没了、检索还有"的脏状态。
+    """
+    t = (kb or {}).get("db_type", "pg")
+    if t == "es":
+        r = es_req(kb, "POST", f"/kb_{kid}/_delete_by_query?refresh=true",
+                   {"query": {"bool": {"must": [{"term": {"doc_id": did}},
+                                                {"term": {"idx": idx}}]}}})
+        if not r:
+            raise RuntimeError("ES 分块删除无返回")
+    elif t == "pg":
+        pg_ensure_table(kb, kid)
+        with pg_conn(kb) as c:
+            c.cursor().execute("DELETE FROM kb_%d_chunks WHERE doc_id=%%s AND idx=%%s" % kid, (did, idx))
+            c.commit()
     run("DELETE FROM tb_kb_chunk WHERE id=?", (cid,))
+    run("UPDATE tb_kb_doc SET chunks=GREATEST(COALESCE(chunks,0)-1,0) WHERE id=?", (did,))
 
 
 # ===== 黄金答案库：问答记录与问答分块 =====
@@ -970,7 +1023,7 @@ def kb_detail(kid):
     sp = one("SELECT name FROM tb_kb_space WHERE id=?", (k.get("space_id") or 0,))
     k["spaceName"] = sp["name"] if sp else ""
     k["docCount"] = one("SELECT COUNT(*) n FROM tb_kb_doc WHERE kb_id=?", (kid,))["n"]
-    k["chunkCount"] = one("SELECT COUNT(*) n FROM tb_kb_chunk WHERE kb_id=?", (kid,))["n"]
+    k["chunkCount"] = int((one("SELECT COALESCE(SUM(chunks),0) n FROM tb_kb_doc WHERE kb_id=?", (kid,)) or {}).get("n") or 0)
     return k
 
 
@@ -1023,22 +1076,78 @@ def hits(kid):
                 "hits": chunk_hits.get(d["id"], 0)} for d in docs]
     ranking.sort(key=lambda x: -x["hits"])
     total = sum(x["hits"] for x in ranking)
-    weights = [0.10, 0.13, 0.12, 0.17, 0.15, 0.16, 0.17]
-    trend = [round(total * w) for w in weights]
+    trend = _hit_trend(kid)
     zero = [x for x in ranking if x["hits"] == 0]
     return {"ranking": ranking, "trend": trend, "zero": zero, "total": total, "docCount": len(docs)}
+
+
+def _hit_trend(kid, days=7):
+    """近 N 天每日命中次数（无日志则为全 0，不再用比例伪造）"""
+    from datetime import date, timedelta
+    out = [0] * days
+    try:
+        rs = rows(
+            "SELECT DATE(created_at) d, COUNT(*) n FROM tb_kb_hit_log "
+            "WHERE kb_id=? AND created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY) "
+            "GROUP BY DATE(created_at)", (kid, days - 1))
+        idx = {r["d"]: r["n"] for r in rs}
+        today = date.today()
+        for i in range(days):
+            out[i] = int(idx.get(today - timedelta(days=days - 1 - i), 0) or 0)
+    except Exception:
+        pass
+    return out
+
+
+def record_hits(kid, q, hits):
+    """检索命中回写：累加分块 use_count/hit_count，并记一条命中日志（供趋势分析）
+
+    定位用 (doc_id, idx) 而不是分块自增 id：PG/ES 存储的分块 id 与 MySQL 元数据
+    表的 id 不是同一套，只有 doc_id + idx 在两个存储间一一对应。
+    """
+    pairs, logs = [], []
+    seen = set()
+    for h in hits or []:
+        did = h.get("docId") if h.get("docId") is not None else h.get("doc_id")
+        idx = h.get("idx")
+        if did is None or idx is None:
+            continue
+        try:
+            key = (int(did), int(idx))
+        except Exception:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        pairs.append(key)
+        logs.append((kid, key[0], int(h.get("chunkId") or 0), (q or "")[:500]))
+    if not pairs:
+        return
+    try:
+        conds = " OR ".join(["(doc_id=? AND idx=?)"] * len(pairs))
+        args = [x for p in pairs for x in p]
+        run(f"UPDATE tb_kb_chunk SET hit_count=hit_count+1, use_count=use_count+1 "
+            f"WHERE kb_id=? AND ({conds})", (kid, *args))
+        vals = ",".join(["(?,?,?,?)"] * len(logs))
+        args2 = [x for r in logs for x in r]
+        run(f"INSERT INTO tb_kb_hit_log(kb_id,doc_id,chunk_id,query) VALUES {vals}", tuple(args2))
+    except Exception:
+        pass
 
 
 def insert_chunks(kb, kid, doc_id, doc_name, chunks):
     t = kb.get("db_type", "pg")
     if t == "es":
         es_insert_chunks(kb, kid, doc_id, doc_name, chunks)
-        return "es"
-    if t == "pg":
+        backend = "es"
+    elif t == "pg":
         pg_insert_chunks(kb, kid, doc_id, doc_name, chunks)
-        return "pg"
+        backend = "pg"
+    else:
+        backend = "mysql"
+    # 三个后端都补一份 MySQL 明细：分块明细页、命中回写、按分块删除都依赖这张表
     insert_chunk_meta_rows(kid, doc_id, chunks)
-    return "mysql"
+    return backend
 
 
 def search_chunks(kb, kid, q, top_k):
@@ -1065,7 +1174,7 @@ def all_chunks(kb, kid, limit=3000):
         j = es_req(kb, "POST", f"/{idx}/_search",
                    {"query": {"match_all": {}}, "size": limit,
                     "sort": [{"doc_id": "asc"}, {"idx": "asc"}]})
-        return [{"chunkId": h["_source"].get("idx", 0), "docId": h["_source"].get("doc_id"),
+        return [{"chunkId": h.get("_id"), "docId": h["_source"].get("doc_id"),
                  "doc": h["_source"].get("doc", ""), "idx": h["_source"].get("idx", 0),
                  "content": h["_source"].get("content", "")}
                 for h in j["hits"]["hits"]]
@@ -1073,11 +1182,32 @@ def all_chunks(kb, kid, limit=3000):
         pg_ensure_table(kb, kid)
         with pg_conn(kb) as c:
             cur = c.cursor()
-            cur.execute(f"SELECT doc_id, idx, doc, content FROM kb_{kid}_chunks LIMIT %s", (limit,))
-            return [{"chunkId": r[1], "docId": r[0], "doc": r[2], "idx": r[1], "content": r[3]}
+            cur.execute(f"SELECT id, doc_id, idx, doc, content FROM kb_{kid}_chunks LIMIT %s", (limit,))
+            return [{"chunkId": r[0], "docId": r[1], "doc": r[3], "idx": r[2], "content": r[4]}
                     for r in cur.fetchall()]
     return [{"chunkId": h["id"], "docId": h["doc_id"], "doc": "", "idx": h["idx"], "content": h["content"]}
             for h in rows("SELECT id, doc_id, idx, content FROM tb_kb_chunk WHERE kb_id=%s LIMIT %s", (kid, limit))]
+
+
+def doc_chunk_texts(kb, kid, did):
+    """取文档现有分块文本，供按新切分参数重建（原始上传文件未留存）"""
+    rs = rows("SELECT content FROM tb_kb_chunk WHERE kb_id=? AND doc_id=? ORDER BY idx", (kid, did))
+    if rs:
+        return [r["content"] or "" for r in rs]
+    t = (kb or {}).get("db_type", "pg")
+    try:
+        if t == "es":
+            j = es_req(kb, "POST", f"/kb_{kid}/_search",
+                       {"query": {"term": {"doc_id": did}}, "size": 2000, "sort": [{"idx": "asc"}]})
+            return [h["_source"].get("content", "") for h in j["hits"]["hits"]]
+        if t == "pg":
+            with pg_conn(kb) as c:
+                cur = c.cursor()
+                cur.execute("SELECT content FROM kb_%d_chunks WHERE doc_id=%%s ORDER BY idx" % kid, (did,))
+                return [r[0] or "" for r in cur.fetchall()]
+    except Exception:
+        pass
+    return []
 
 
 def delete_doc_chunks(kb, kid, doc_id):
@@ -1087,6 +1217,27 @@ def delete_doc_chunks(kb, kid, doc_id):
     elif t == "pg":
         pg_delete_doc(kb, kid, doc_id)
     run("DELETE FROM tb_kb_chunk WHERE kb_id=%s AND doc_id=%s", (kid, doc_id))
+
+
+def delete_kb_storage(kb, kid):
+    """删除知识库时清理外部存储：ES 索引、PG 分块表与向量表（否则会留下孤儿表/向量）。"""
+    t = (kb or {}).get("db_type", "pg")
+    if t == "es":
+        try:
+            es_req(kb, "DELETE", "/kb_%d" % kid)
+        except Exception as e:
+            print(f"[kb_delete] ES 索引删除失败（{type(e).__name__}: {e}）")
+        return
+    if t != "pg":
+        return
+    try:
+        with pg_conn(kb) as c:
+            cur = c.cursor()
+            for tbl in ("kb_%d_chunks" % kid, "kb_%d_vectors" % kid):
+                cur.execute("DROP TABLE IF EXISTS %s" % tbl)
+            c.commit()
+    except Exception as e:
+        print(f"[kb_delete] PG 表清理失败（{type(e).__name__}: {e}）")
 
 
 init_db()

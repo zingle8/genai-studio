@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """RAG 管理 API（38109 增量路由）：检索管道配置 / 索引统计 / 检索测试（联动 kb 38106 与 reranker 38104）"""
 import os, time, sys, httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional
 
@@ -113,7 +113,7 @@ SEM_MAX_ITEMS = 500
 
 def _normalize_mode(mode):
     m = (mode or "rag").strip().lower()
-    return {"full": "fulltext", "kw": "keyword", "ai": "rag"}.get(m, m)
+    return {"full": "fulltext", "kw": "keyword", "sem": "semantic", "ai": "rag"}.get(m, m)
 
 
 def _norm_vec(v):
@@ -309,7 +309,7 @@ def create_router():
         return {"code": 0, "data": out}
 
     @r.post("/api/rag/query")
-    async def rag_query(b: QueryIn):
+    async def rag_query(b: QueryIn, request: Request):
         """统一查询：kb / graph / onto 均支持 fulltext / semantic / rag / keyword 四种模式。"""
         import re as _re, json as _json
         if not b.q.strip():
@@ -318,8 +318,14 @@ def create_router():
         if mode not in SEARCH_MODES:
             raise HTTPException(400, f"mode 仅支持 {', '.join(SEARCH_MODES)}")
         terms = _query_terms(b.q)
+        # 下游 KB/图谱/本体服务都开了鉴权，这里把调用方的 Authorization 透传下去，
+        # 否则 RAG 作为中间层会被下游以 401 拒绝。
+        fwd = {}
+        auth = request.headers.get("authorization")
+        if auth:
+            fwd["Authorization"] = auth
         try:
-            async with httpx.AsyncClient(timeout=60) as cli:
+            async with httpx.AsyncClient(timeout=60, headers=fwd) as cli:
                 if b.source_type == "kb":
                     kb_name, space_id = "", 0
                     try:

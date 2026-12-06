@@ -37,24 +37,33 @@ public class BillingController {
         data.put("monthConsume", mapper.monthConsume(monthStart));
         data.put("monthTopup", mapper.monthTopup(monthStart));
         data.put("todayConsume", mapper.todayConsume());
+        data.put("monthConsumeCount", mapper.monthConsumeCount(monthStart));
+        data.put("monthTopupCount", mapper.monthTopupCount(monthStart));
+        data.put("todayConsumeCount", mapper.todayConsumeCount());
+        data.put("todayRequests", mapper.todayRequests());
+        data.put("monthRequests", mapper.monthRequests(YearMonth.now().atDay(1).toString()));
         return Result.ok(data);
     }
 
-    /** 账单/订单列表 */
+    /** 账单/订单统一分页：类型 + 渠道 + 关键词 + 时间区间 */
     @GetMapping("/orders")
     public Result<Map<String, Object>> orders(
             @RequestParam(required = false) String type,
+            @RequestParam(required = false) String channel,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
             @RequestParam(defaultValue = "1") long page,
             @RequestParam(defaultValue = "20") long size) {
-
-        Map<String, Object> data = new HashMap<>();
-        data.put("total", mapper.countOrders(type));
-        data.put("list", mapper.listOrders(type, (page - 1) * size, (int) size));
-        return Result.ok(data);
+        if (from != null && to != null && !from.isBlank() && !to.isBlank() && from.compareTo(to) > 0) {
+            return Result.fail(400, "时间区间无效（from 晚于 to）");
+        }
+        return Result.ok(paged(type, channel, keyword, from, to, page, size));
     }
 
-    /** 充值渠道白名单（alipay/wechat/bank_card/balance） */
-    private static final java.util.Set<String> CHANNELS = java.util.Set.of("alipay", "wechat", "bank_card", "balance");
+    /** 充值渠道白名单与展示顺序（alipay/wechat/bank_card/balance） */
+    private static final java.util.List<String> CHANNEL_ORDER = java.util.List.of("alipay", "wechat", "bank_card", "balance");
+    private static final java.util.Set<String> CHANNELS = java.util.Set.copyOf(CHANNEL_ORDER);
 
     /**
      * 充值（模拟支付）：提交充值仅保存支付记录并即时入账，不接真实支付渠道。
@@ -110,7 +119,7 @@ public class BillingController {
         if (from != null && to != null && from.compareTo(to) > 0) {
             return Result.fail(400, "时间区间无效（from 晚于 to）");
         }
-        return Result.ok(paged("topup", channel, from, to, page, size));
+        return Result.ok(paged("topup", channel, null, from, to, page, size));
     }
 
     /** 消费账单（时间区间筛选，分页） */
@@ -123,14 +132,27 @@ public class BillingController {
         if (from != null && to != null && from.compareTo(to) > 0) {
             return Result.fail(400, "时间区间无效（from 晚于 to）");
         }
-        return Result.ok(paged("consume", null, from, to, page, size));
+        return Result.ok(paged("consume", null, null, from, to, page, size));
     }
 
-    /** 充值渠道统计（笔数 / 金额，可选时间区间） */
+    /** 充值渠道统计（笔数 / 金额，可选时间区间）；无记录时返回空列表，由前端展示空状态 */
     @GetMapping("/channel-stats")
     public Result<Object> channelStats(@RequestParam(required = false) String from,
                                        @RequestParam(required = false) String to) {
-        return Result.ok(mapper.channelStats(from, to));
+        java.util.List<Map<String, Object>> list = new java.util.ArrayList<>();
+        for (Map<String, Object> row : mapper.channelStats(from, to)) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("channel", row.get("channel"));
+            item.put("count", row.get("count"));
+            item.put("total", row.get("total"));
+            list.add(item);
+        }
+        list.sort((a, b) -> Double.compare(num(b.get("total")), num(a.get("total"))));
+        return Result.ok(list);
+    }
+
+    private double num(Object v) {
+        return v instanceof Number n ? n.doubleValue() : 0;
     }
 
     /** 按月账单汇总（各月充值 / 消费笔数与金额） */
@@ -167,11 +189,17 @@ public class BillingController {
 
     /* ===== 工具方法 ===== */
 
-    private Map<String, Object> paged(String type, String channel, String from, String to, long page, long size) {
+    private Map<String, Object> paged(String type, String channel, String keyword,
+                                      String from, String to, long page, long size) {
+        page = Math.max(page, 1);
         size = Math.min(Math.max(size, 1), 100);
+        long total = mapper.countPage(type, channel, keyword, from, to);
         Map<String, Object> data = new HashMap<>();
-        data.put("total", mapper.countRange(type, channel, from, to));
-        data.put("list", mapper.listRange(type, channel, from, to, (page - 1) * size, (int) size));
+        data.put("total", total);
+        data.put("page", page);
+        data.put("size", size);
+        data.put("totalPages", Math.max(1, (total + size - 1) / size));
+        data.put("list", mapper.listPage(type, channel, keyword, from, to, (page - 1) * size, (int) size));
         return data;
     }
 

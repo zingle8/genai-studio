@@ -987,3 +987,5 @@ tbody tr:last-child td { border-bottom: 0; }
 @media (max-width: 640px) {
   .brand-bar { padding: 0 10px; }
 }
+
+.tag-muted { background: #f3f4f6; color: #6b7280; }

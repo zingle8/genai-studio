@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.common.auth import AUTH_MODE, AuthMiddleware
 from app.common.gateway_report import gateway_report
 from app.config.settings import settings
 from app.controller.kb_controller import create_routers
@@ -26,6 +27,9 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="GenAI Studio - 知识库服务", version="0.3.0", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+    # 鉴权放在 CORS 之内注册，使其位于外层，OPTIONS 预检在中间件里已放行
+    if AUTH_MODE != "off":
+        app.add_middleware(AuthMiddleware)
     gateway_report.init(settings)
     gateway_report.install(app)
     app.include_router(create_routers(service))

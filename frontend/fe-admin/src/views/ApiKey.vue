@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="ak-page">
     <div class="page-header">
       <div>
         <div class="page-title">API Key</div>
@@ -10,9 +10,9 @@
       </div>
     </div>
 
-    <div v-if="createdNotice" class="notice" style="align-items:flex-start; background:var(--success-soft);">
-      <div style="flex:1;" v-html="createdNotice"></div>
-      <span class="link" style="cursor:pointer;" @click="createdNotice = ''">×</span>
+    <div v-if="notice" class="notice" style="align-items:flex-start; background:var(--success-soft);">
+      <div style="flex:1;">{{ notice }}</div>
+      <span class="link" style="cursor:pointer;" @click="notice = ''">×</span>
     </div>
 
     <div class="notice" style="align-items:flex-start;">
@@ -45,11 +45,12 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="k in list" :key="k.id">
-                <td>
-                  <b>{{ k.name }}</b>
-                  <div v-if="k.fields && k.fields.length" style="margin-top:4px; display:flex; gap:4px; flex-wrap:wrap;">
-                    <span v-for="f in k.fields" :key="f" class="tag" style="font-size:11px;">{{ f }}</span>
+              <tr v-for="k in pageKeys" :key="k.id">
+                <td class="key-name">
+                  <b :title="k.name">{{ k.name }}</b>
+                  <div v-if="k.fields && k.fields.length" class="key-fields" :title="k.fields.join('、')">
+                    <span class="tag">{{ k.fields[0] }}</span>
+                    <span v-if="k.fields.length > 1" class="muted text-sm">+{{ k.fields.length - 1 }}</span>
                   </div>
                 </td>
                 <td class="mono">{{ k.keyId }}</td>
@@ -62,11 +63,11 @@
                   <span v-else-if="isWarn(k)" class="tag tag-warning">{{ k.expiryDate }} · 即将过期</span>
                   <span v-else class="muted">{{ k.expiryDate }}</span>
                 </td>
-                <td>
+                <td class="key-models" :title="k.models ? k.models.join('、') : ''">
                   <span v-if="!k.models" class="tag tag-accent">模型不限制</span>
                   <template v-else>
-                    <span v-for="m in k.models.slice(0, 2)" :key="m" class="tag">{{ m }}</span>
-                    <span v-if="k.models.length > 2" class="muted text-sm">+{{ k.models.length - 2 }}</span>
+                    <span class="tag">{{ k.models[0] }}</span>
+                    <span v-if="k.models.length > 1" class="muted text-sm">+{{ k.models.length - 1 }}</span>
                   </template>
                 </td>
                 <td>
@@ -74,13 +75,14 @@
                   <span v-else class="mono text-sm">{{ fmtLimit(k.rpm) }} / {{ fmtLimit(k.tpm) }} / {{ k.cc == null ? '∞' : k.cc }}</span>
                 </td>
                 <td class="muted">{{ k.owner }}</td>
-                <td class="text-right">
+                <td class="text-right" style="white-space:nowrap;">
                   <span class="link" style="cursor:pointer;" @click="openEdit(k)">更新</span> |
+                  <span class="link" style="cursor:pointer;" @click="rotate(k)">轮转</span> |
                   <span class="link" style="cursor:pointer;" @click="renew(k)">延期</span> |
                   <span class="link" style="color:var(--danger); cursor:pointer;" @click="remove(k)">删除</span>
                 </td>
               </tr>
-              <tr v-if="!list.length"><td colspan="10"><div class="empty" style="padding:48px 0;">暂无数据</div></td></tr>
+              <tr v-if="!pageKeys.length"><td colspan="10"><div class="empty" style="padding:48px 0;">暂无数据</div></td></tr>
             </tbody>
           </table>
         </div>
@@ -147,6 +149,7 @@
                          @click="toggleModel(m)">{{ m }}</div>
                   </div>
                 </div>
+                <div v-if="!modelGroups.length" class="text-sm muted">模型列表加载中或模型服务不可用，请稍后重试。</div>
               </div>
             </div>
 
@@ -176,6 +179,31 @@
         </div>
       </div>
     </div>
+
+    <!-- 创建 / 轮转后的完整密钥：独立弹窗，仅展示一次 -->
+    <div v-if="secretOpen" class="modal-mask show" style="display:flex" @click.self="secretOpen = false">
+      <div class="modal" style="max-width:560px;">
+        <div class="modal-header">
+          <div class="modal-title">API Key 已生成</div>
+          <button class="modal-close" @click="secretOpen = false">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="notice" style="align-items:flex-start; background:var(--warning-soft,#fff7e6); margin-bottom:14px;">
+            <div style="flex:1;">请立即复制保存，关闭后无法再次查看完整密钥。{{ secretName ? '（' + secretName + '）' : '' }}</div>
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <label class="form-label">完整 API Key</label>
+            <div style="display:flex; gap:8px;">
+              <input class="form-input mono" :value="secretKey" readonly @focus="$event.target.select()" />
+              <button class="btn btn-primary" style="white-space:nowrap;" @click="copySecret">{{ secretCopied ? '✓ 已复制' : '复制' }}</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary" @click="secretOpen = false">我已保存</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -184,23 +212,50 @@ import { ref, computed, onMounted } from 'vue'
 import { api, getUser } from '../api'
 
 const owner = getUser()?.username || 'admin'
-const list = ref([])
-const total = ref(0)
+const allKeys = ref([])
+const allModels = ref([])
 const page = ref(1)
 const size = ref(10)
-const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
 const filterField = ref('name')
 const filterValue = ref('')
 const modalOpen = ref(false)
 const editId = ref(null)
 const advOpen = ref(false)
-const createdNotice = ref('')
+const notice = ref('')
+const secretOpen = ref(false)
+const secretKey = ref('')
+const secretName = ref('')
+const secretCopied = ref(false)
 
-const modelGroups = [
-  { title: '文本生成', items: ['GLM-4.7', 'GLM-4.6', 'GLM-4.5-Air', 'DeepSeek-V3.2', 'DeepSeek-R1'] },
-  { title: '多模态', items: ['GLM-4V', 'GLM-4V-Flash'] },
-  { title: '向量 / 嵌入', items: ['GLM-Embedding-3', 'BGE-Large'] }
-]
+/** 按当前筛选字段在本地过滤全部密钥，避免后端 keyword 只覆盖部分字段 */
+const filteredKeys = computed(() => {
+  const kw = filterValue.value.trim().toLowerCase()
+  if (!kw) return allKeys.value
+  return allKeys.value.filter(k => {
+    const field = filterField.value
+    const raw = field === 'name' ? k.name
+      : field === 'key' ? `${k.apiKey || ''} ${k.keyId || ''}`
+      : field === 'owner' ? k.owner : ''
+    return String(raw || '').toLowerCase().includes(kw)
+  })
+})
+const total = computed(() => filteredKeys.value.length)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
+const pageKeys = computed(() => {
+  const start = (page.value - 1) * size.value
+  return filteredKeys.value.slice(start, start + size.value)
+})
+
+/** 模型白名单：从模型服务动态拉取并按分类分组 */
+const modelGroups = computed(() => {
+  const map = new Map()
+  for (const m of allModels.value) {
+    const title = m.category || '其他'
+    if (!map.has(title)) map.set(title, [])
+    map.get(title).push(m.name)
+  }
+  return [...map.entries()].map(([title, items]) => ({ title, items }))
+})
 
 const emptyForm = () => ({
   name: '', expiryType: 'never', expiryDate: '', modelScope: 'all', models: [],
@@ -208,19 +263,35 @@ const emptyForm = () => ({
 })
 const form = ref(emptyForm())
 
-onMounted(load)
+onMounted(() => { load(); loadModels() })
 
 async function load() {
-  const res = await api('/api/apikeys?page=' + page.value + '&size=' + size.value)
-  if (res.code === 0) {
-    list.value = res.data.list || []
-    total.value = res.data.total || 0
-    if (!list.value.length && page.value > 1) { page.value--; return load() }
-  }
+  const res = await api('/api/apikeys?page=1&size=1000')
+  if (res.code === 0) allKeys.value = res.data.list || []
 }
 
-function search() { page.value = 1; load() }
-function go(p) { if (p < 1 || p > totalPages.value) return; page.value = p; load() }
+async function loadModels() {
+  try {
+    const res = await api('/api/models?size=500')
+    if (res.code === 0) allModels.value = res.data.list || []
+  } catch (e) { /* 模型服务不可用时保留空列表 */ }
+}
+
+function search() { page.value = 1 }
+function go(p) { if (p < 1 || p > totalPages.value) return; page.value = p }
+function showSecret(key, name) {
+  secretKey.value = key || ''
+  secretName.value = name || ''
+  secretCopied.value = false
+  secretOpen.value = true
+}
+async function copySecret() {
+  try {
+    await navigator.clipboard.writeText(secretKey.value)
+    secretCopied.value = true
+    setTimeout(() => { secretCopied.value = false }, 1500)
+  } catch (e) { alert('复制失败，请手动选择密钥复制') }
+}
 
 function openCreate() {
   editId.value = null
@@ -240,7 +311,7 @@ function openEdit(k) {
     rpm: k.rpm == null ? '' : k.rpm,
     tpm: k.tpm == null ? '' : k.tpm,
     cc: k.cc == null ? '' : k.cc,
-    org: { ...k.org }
+    org: { ...(k.org || {}) }
   }
   advOpen.value = true
   modalOpen.value = true
@@ -269,16 +340,25 @@ async function submit() {
   let res
   if (editId.value) {
     res = await api('/api/apikeys/' + editId.value, { method: 'PUT', body: JSON.stringify(body) })
-    if (res.code === 0) createdNotice.value = 'API Key「<b>' + body.name + '</b>」已更新，配置立即生效。'
+    if (res.code === 0) notice.value = 'API Key「' + body.name + '」已更新，配置立即生效。'
   } else {
     res = await api('/api/apikeys', { method: 'POST', body: JSON.stringify(body) })
-    if (res.code === 0) {
-      createdNotice.value = 'API Key 创建成功，请立即复制保存（仅展示一次）：<span class="mono" style="font-weight:600;">' + res.data.apiKey + '</span>'
-    }
+    if (res.code === 0) showSecret(res.data.apiKey, body.name)
   }
-  if (res.code !== 0) { createdNotice.value = '操作失败：' + (res.message || ''); return }
+  if (res.code !== 0) { notice.value = '操作失败：' + (res.message || ''); return }
   modalOpen.value = false
   load()
+}
+
+async function rotate(k) {
+  if (!confirm('轮转后旧 Key 立即失效，确认继续？')) return
+  const res = await api('/api/apikeys/' + k.id + '/rotate', { method: 'POST' })
+  if (res.code === 0) {
+    showSecret(res.data.apiKey, k.name)
+    load()
+  } else {
+    alert(res.message || '轮转失败')
+  }
 }
 
 async function renew(k) {
@@ -308,6 +388,11 @@ function isWarn(k) {
 </script>
 
 <style>
+/* 列表紧凑展示：名称/模型单元格单行，避免行高被标签撑开 */
+.key-fields { margin-top: 4px; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.key-fields .tag { font-size: 11px; }
+.key-models { white-space: nowrap; }
+
 /* 分页控件（对齐使用日志页） */
 .page-size-select { width: 96px; }
 .pager { display: flex; align-items: center; gap: 12px; }
@@ -332,4 +417,71 @@ function isWarn(k) {
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .chip { padding: 5px 12px; border: 1px solid var(--border); border-radius: 14px; font-size: 12.5px; cursor: pointer; user-select: none; }
 .chip.model-chip.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* 定高模式：页面铺满内容区，仅密钥表格滚动 */
+#subapp-container.fill-page #app,
+#subapp-container.fill-page .app {
+  height: 100%; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+}
+#subapp-container.fill-page .main-wrap { flex: 1; min-height: 0; }
+#subapp-container.fill-page .main {
+  flex: 1; min-width: 0; height: 100%; min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+#subapp-container.fill-page .main > .content {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  padding: 12px 16px;
+}
+#subapp-container.fill-page .ak-page {
+  display: flex; flex-direction: column;
+  flex: 1; height: 100%; min-height: 0;
+}
+#subapp-container.fill-page .ak-page .page-header,
+#subapp-container.fill-page .ak-page .notice,
+#subapp-container.fill-page .ak-page .filter-bar,
+#subapp-container.fill-page .ak-page .card-footer { flex-shrink: 0; }
+#subapp-container.fill-page .ak-page .page-header {
+  flex-direction: row; flex-wrap: nowrap; align-items: center; margin-bottom: 8px;
+}
+#subapp-container.fill-page .ak-page .page-title { font-size: 18px; }
+#subapp-container.fill-page .ak-page .page-subtitle { margin-top: 2px; }
+#subapp-container.fill-page .ak-page .notice {
+  padding: 7px 12px; font-size: 12px; line-height: 1.35; margin-bottom: 8px;
+}
+#subapp-container.fill-page .ak-page .filter-bar {
+  flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+  margin-bottom: 8px; gap: 8px;
+}
+#subapp-container.fill-page .ak-page .filter-bar > * { flex-shrink: 0; }
+#subapp-container.fill-page .ak-page .filter-bar .form-input,
+#subapp-container.fill-page .ak-page .filter-bar .form-select { height: 30px; }
+#subapp-container.fill-page .ak-page .card-footer { padding: 8px 12px; }
+#subapp-container.fill-page .ak-page .card-footer .pager { gap: 8px; }
+#subapp-container.fill-page .ak-page .card-footer .page-btn { height: 26px; padding: 0 8px; }
+#subapp-container.fill-page .ak-page .card {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0; overflow: hidden;
+}
+#subapp-container.fill-page .ak-page .card-body.no-pad {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0; overflow: hidden;
+}
+#subapp-container.fill-page .ak-page .table-wrap {
+  flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable;
+}
+/* 记录不足一页时，行高均摊剩余空间，列表铺满整页 */
+#subapp-container.fill-page .ak-page .table-wrap > table { height: 100%; }
+#subapp-container.fill-page .ak-page thead th {
+  position: sticky; top: 0; z-index: 1; background: #fff;
+  padding: 9px 8px;
+}
+/* 一页 10 条完整可见：收紧行高，仅超出时才滚动 */
+#subapp-container.fill-page .ak-page tbody td { padding: 5px 8px; }
+#subapp-container.fill-page .ak-page .key-name b {
+  display: block; max-width: 168px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#subapp-container.fill-page .ak-page .key-fields { margin-top: 2px; }
+#subapp-container.fill-page .ak-page .tag { padding: 1px 6px; font-size: 11px; line-height: 1.5; }
 </style>

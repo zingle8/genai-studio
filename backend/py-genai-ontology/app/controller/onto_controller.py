@@ -3,11 +3,12 @@
 
 全部路由返回 {"code": 0, "data": ...}；业务逻辑委托 service 层。
 """
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
-from app.dto.onto_dto import (AiAnalyzeIn, AiCommandIn, ClassIn, ConstraintIn, DefsIn, EventIn,
-                              ExecuteIn, ImportIn, IndividualIn, MapIn, OntoIn, ReasonIn, RelIn,
-                              RuleIn, SpaceIn, StagesIn, TimelineIn, VersionCommitIn)
+from app.dto.onto_dto import (AiAnalyzeIn, AiAssembleIn, AiBlueprintIn, AiCommandIn, ClassIn,
+                              ConstraintIn, DefsIn, EventDefIn, EventIn, ExecuteIn, ImportIn,
+                              IndividualIn, MapIn, OntoIn, PropIn, ReasonIn, RelIn, RuleIn,
+                              SpaceIn, StagesIn, StateTransitionIn, TimelineIn, VersionCommitIn)
 
 
 
@@ -238,13 +239,42 @@ def create_routers(service) -> APIRouter:
 
     # ========== AI 命令生成 / 预览执行 ==========
     @router.post("/api/onto/ai-command")
-    async def ai_command(body: AiCommandIn):
-        return {"code": 0, "data": service.ai_command(body)}
+    def ai_command(body: AiCommandIn, request: Request):
+        return {"code": 0, "data": service.ai_command(
+            body,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
 
     # ========== 阶段 AI 分析生成（只生成预览，不落库阶段内容） ==========
     @router.post("/api/onto/ai-analyze")
-    async def ai_analyze(body: AiAnalyzeIn):
-        return {"code": 0, "data": service.ai_analyze(body)}
+    def ai_analyze(body: AiAnalyzeIn, request: Request):
+        return {"code": 0, "data": service.ai_analyze(
+            body,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
+
+    # ========== 阶段 1 AI 架构师：蓝图 / 装配 / 逆向分析 ==========
+    @router.post("/api/onto/{oid}/ai-blueprint")
+    def ai_blueprint(oid: int, body: AiBlueprintIn, request: Request):
+        return {"code": 0, "data": service.ai_blueprint(
+            oid, body,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
+
+    @router.post("/api/onto/{oid}/ai-reverse-analyze")
+    def ai_reverse_analyze(oid: int, request: Request):
+        return {"code": 0, "data": service.ai_reverse_analyze(
+            oid,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
+
+    @router.post("/api/onto/{oid}/ai-assemble")
+    async def ai_assemble(oid: int, body: AiAssembleIn):
+        return {"code": 0, "data": service.ai_assemble(oid, body)}
 
     @router.post("/api/onto/{oid}/execute")
     async def execute_command(oid: int, body: ExecuteIn):
@@ -258,6 +288,59 @@ def create_routers(service) -> APIRouter:
     @router.post("/api/onto/{oid}/stages")
     async def stages_save(oid: int, body: StagesIn):
         return {"code": 0, "data": service.stage_save(oid, body)}
+
+    @router.get("/api/onto/{oid}/stages/overview")
+    async def stages_overview(oid: int):
+        return {"code": 0, "data": service.stage_overview(oid)}
+
+    @router.post("/api/onto/{oid}/stages/{key}/gate")
+    async def stage_gate(oid: int, key: str):
+        return {"code": 0, "data": service.stage_gate(oid, key)}
+
+    @router.post("/api/onto/{oid}/stages/{key}/apply")
+    async def stage_apply(oid: int, key: str):
+        return {"code": 0, "data": service.stage_apply(oid, key)}
+
+    # ========== 阶段 2：独立数据属性 / 状态迁移 / 事件定义 ==========
+    @router.get("/api/onto/{oid}/props")
+    async def props_list(oid: int, class_name: str = ""):
+        return {"code": 0, "data": service.prop_list(oid, class_name)}
+
+    @router.post("/api/onto/{oid}/props")
+    async def props_add(oid: int, body: PropIn):
+        return {"code": 0, "data": service.prop_add(oid, body)}
+
+    @router.put("/api/onto/{oid}/props/{pid}")
+    async def props_update(oid: int, pid: int, body: PropIn):
+        return {"code": 0, "data": service.prop_update(oid, pid, body)}
+
+    @router.delete("/api/onto/{oid}/props/{pid}")
+    async def props_delete(oid: int, pid: int):
+        return {"code": 0, "data": service.prop_delete(oid, pid)}
+
+    @router.get("/api/onto/{oid}/state-transitions")
+    async def state_list(oid: int, class_name: str = ""):
+        return {"code": 0, "data": service.state_list(oid, class_name)}
+
+    @router.post("/api/onto/{oid}/state-transitions")
+    async def state_add(oid: int, body: StateTransitionIn):
+        return {"code": 0, "data": service.state_add(oid, body)}
+
+    @router.delete("/api/onto/{oid}/state-transitions/{sid}")
+    async def state_delete(oid: int, sid: int):
+        return {"code": 0, "data": service.state_delete(oid, sid)}
+
+    @router.get("/api/onto/{oid}/event-defs")
+    async def event_defs_list(oid: int):
+        return {"code": 0, "data": service.event_def_list(oid)}
+
+    @router.post("/api/onto/{oid}/event-defs")
+    async def event_defs_add(oid: int, body: EventDefIn):
+        return {"code": 0, "data": service.event_def_add(oid, body)}
+
+    @router.delete("/api/onto/{oid}/event-defs/{eid}")
+    async def event_defs_delete(oid: int, eid: int):
+        return {"code": 0, "data": service.event_def_delete(oid, eid)}
 
     @router.get("/api/onto/{oid}/defs")
     async def defs_list(oid: int):

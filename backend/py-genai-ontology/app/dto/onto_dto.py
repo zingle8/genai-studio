@@ -72,6 +72,9 @@ class RuleIn(BaseModel):
     priority: str = "P1"           # P0 / P1 / P2
     enabled: bool = True
     hits: int = 0
+    trigger_event_id: int = 0
+    action_json: str = "{}"
+    valid_interval_id: int = 0
 
 
 class VersionCommitIn(BaseModel):
@@ -110,6 +113,47 @@ class StageItem(BaseModel):
     description: str = ""
     deliverables: str = ""
     status: str = "未开始"
+    artifacts_json: str = "{}"
+    gate_json: str = "{}"
+
+
+class PropIn(BaseModel):
+    id: int = 0
+    classId: int = 0
+    className: str = ""
+    name: str
+    dataType: str = "xsd:string"
+    nullable: bool = True
+    defaultVal: str = ""
+    enumValues: str = ""
+    valueRange: str = ""
+    isStateField: bool = False
+    comment: str = ""
+
+
+class StateTransitionIn(BaseModel):
+    id: int = 0
+    classId: int = 0
+    className: str = ""
+    propId: int = 0
+    fromState: str = ""
+    toState: str
+    isInitial: bool = False
+    isTerminal: bool = False
+    eventDefId: int = 0
+    ruleId: int = 0
+    guardExpr: str = ""
+
+
+class EventDefIn(BaseModel):
+    id: int = 0
+    eventCode: str = ""
+    name: str
+    className: str = ""
+    triggerType: str = "属性变更"
+    timeSemantics: str = "Instant"
+    payload: str = "[]"
+    description: str = ""
 
 
 class StagesIn(BaseModel):
@@ -144,3 +188,26 @@ class ExecuteIn(BaseModel):
     command: str
     confirmed: bool = False
     source: str = "manual"         # manual / ai
+
+
+class AiBlueprintIn(BaseModel):
+    """阶段 1 AI 架构蓝图输入：行业 + 需求 + 可选上下文 + 生成范围。"""
+    industry: str = ""
+    upper_ontology: str = ""
+    mode: str = "from_scratch"     # from_scratch / incremental / reverse
+    text: str = ""
+    ref_schema: str = ""           # 可选：DDL / 图 Schema 文本
+    ref_kb_ids: List[int] = []
+    ref_graph_id: int = 0
+    scopes: List[str] = []         # 空表示全部：classes/props/states/relations/constraints/events/rules/individuals/mappings
+    confirm_assumptions: bool = False
+
+
+class AiAssembleIn(BaseModel):
+    """蓝图装配输入：按勾选将结构化产物写入真实业务表。"""
+    blueprint: dict
+    strategy: str = "merge"        # merge / upsert / replace
+    stages: List[str] = []         # 空表示按选中条目自动推断
+    selected: dict = {}            # {section: [id, ...]}，空表示全部
+    commit_before: bool = True
+    note: str = ""

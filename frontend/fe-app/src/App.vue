@@ -26,23 +26,35 @@
     </header>
     <div class="main-wrap">
       <!-- 左侧导航（参考 AI Studio 侧边栏） -->
-      <aside class="app-side" :class="{ open: sideOpen }">
+      <aside class="app-side" :class="{ open: sideOpen, collapsed: sideCollapsed }">
+        <button class="side-collapse" :title="sideCollapsed ? '展开侧栏' : '收起侧栏'" @click="toggleSideCollapse">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline v-if="sideCollapsed" points="9 18 15 12 9 6" />
+            <polyline v-else points="15 18 9 12 15 6" />
+          </svg>
+        </button>
         <nav>
-          <template v-for="(item, i) in visibleMenus" :key="i">
-            <div v-if="item.group" class="side-group">{{ item.group }}</div>
-            <component
-              :is="item.disabled ? 'div' : 'router-link'"
-              v-else
-              :to="item.disabled ? undefined : item.to"
-              class="side-item"
-              :class="{ active: isActive(item), disabled: item.disabled }"
-            >
-              <span class="side-icon" v-html="icons[item.icon]"></span>
-              <span class="side-label">{{ item.label }}</span>
-              <span v-if="item.disabled" class="side-tag">未开放</span>
-              <!-- 悬停状态气泡：运行中(绿) / 建设中(灰) -->
-              <span v-else class="menu-tip" :class="item.building ? 'gray' : 'green'">{{ item.building ? '建设中' : '运行中' }}</span>
-            </component>
+          <template v-for="(item, i) in displayMenus" :key="i">
+            <template v-if="!item.hidden">
+              <button v-if="item.group" class="side-group" :title="item.group" @click="toggleMenuGroup(item.group)">
+                <span class="side-group-text">{{ item.group }}</span>
+                <svg class="group-caret" :class="{ folded: collapsedGroups[item.group] }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <component
+                :is="item.disabled ? 'div' : 'router-link'"
+                v-else
+                :to="item.disabled ? undefined : item.to"
+                class="side-item"
+                :class="{ active: isActive(item), disabled: item.disabled }"
+                :title="item.label"
+              >
+                <span class="side-icon" v-html="icons[item.icon]"></span>
+                <span class="side-label">{{ item.label }}</span>
+                <span v-if="item.disabled" class="side-tag">未开放</span>
+                <!-- 仅建设中菜单显示状态提示；已上线菜单不再遮挡文字 -->
+                <span v-else-if="item.building" class="menu-tip gray">建设中</span>
+              </component>
+            </template>
           </template>
         </nav>
         <!-- 侧边栏底部用户菜单（复刻 demo sidebar-user） -->
@@ -91,7 +103,7 @@
         </div>
         <!-- qiankun 子应用挂载容器：放在 .content 外层，避免与子应用自身的 .content
              内边距叠加（子应用页面与首页保持同一间距） -->
-        <div id="subapp-container"></div>
+        <div id="subapp-container" :class="{ 'fill-page': isFillPage }"></div>
       </main>
     </div>
   </div>
@@ -116,6 +128,8 @@ onMounted(() => window.addEventListener('uiwb:goto', onCrossGoto))
 onBeforeUnmount(() => window.removeEventListener('uiwb:goto', onCrossGoto))
 // 子应用路由（/fe-xxx 前缀）由 qiankun 渲染，基座不再额外包 .content 内边距
 const isSubApp = computed(() => route.path.startsWith('/fe-'))
+// 体验中心、知识库新版工作台需要撑满内容区高度（内部自行滚动），其余子应用保持自然高度
+const isFillPage = computed(() => route.path.startsWith('/fe-chats') || route.path === '/fe-knowledgebase/kb-next' || route.path.startsWith('/fe-models/models') || route.path.startsWith('/fe-models/model-admin') || route.path.startsWith('/fe-dashboard/usage-logs') || route.path.startsWith('/fe-admin/apikey') || route.path.startsWith('/fe-admin/billing') || route.path.startsWith('/fe-prompt/prompts'))
 
 // 登录/登出会切换路由并改写 localStorage，路由变化时重新读取用户信息
 watch(() => route.path, () => {
@@ -126,6 +140,16 @@ watch(() => route.path, () => {
 
 const userMenuOpen = ref(false)
 const sideOpen = ref(false)
+const sideCollapsed = ref(localStorage.getItem('side_collapsed') === '1')
+const collapsedGroups = ref(JSON.parse(localStorage.getItem('side_groups') || '{}'))
+function toggleSideCollapse() {
+  sideCollapsed.value = !sideCollapsed.value
+  localStorage.setItem('side_collapsed', sideCollapsed.value ? '1' : '0')
+}
+function toggleMenuGroup(group) {
+  collapsedGroups.value = { ...collapsedGroups.value, [group]: !collapsedGroups.value[group] }
+  localStorage.setItem('side_groups', JSON.stringify(collapsedGroups.value))
+}
 
 // 顶部公告：从平台配置（genai_config.announce.*）读取；关闭后按内容指纹记忆，内容变更会重新弹出
 const announce = ref({ show: false, content: '', link: '' })
@@ -152,10 +176,10 @@ const avatarChar = computed(() => (user.value?.name || user.value?.username || '
 function go(path) { router.push(path) }
 
 // 菜单：参考 AI Studio 侧边栏结构；disabled=本期不开发，building=建设中（第二波交付）
-// 含「管理」的菜单仅管理员（role=ADMIN）可见；分组下无可见项时整组隐藏
+// 管理员菜单显式标记 adminOnly，避免用「管理」二字硬匹配造成误判；分组下无可见项时整组隐藏
 const isAdmin = computed(() => String(user.value?.role || '').toUpperCase() === 'ADMIN')
 function filterAdminMenus(list) {
-  const visible = list.filter(it => it.group || !(it.label || '').includes('管理') || isAdmin.value)
+  const visible = list.filter(it => it.group || !it.adminOnly || isAdmin.value)
   const res = []
   for (let i = 0; i < visible.length; i++) {
     const it = visible[i]
@@ -169,21 +193,30 @@ function filterAdminMenus(list) {
   return res
 }
 const visibleMenus = computed(() => filterAdminMenus(menus))
+/** 在可见菜单上再套一层分组折叠状态，分组标题始终保留 */
+const displayMenus = computed(() => {
+  let hidden = false
+  return visibleMenus.value.map(it => {
+    if (it.group) { hidden = !!collapsedGroups.value[it.group]; return it }
+    return hidden ? { ...it, hidden: true } : it
+  })
+})
 
 const menus = [
   { label: '首页', icon: 'home', to: '/home' },
   { group: '开发者中心' },
   { label: 'API Key', icon: 'key', to: '/fe-admin/apikey' },
-  { label: '账单', icon: 'doc', to: '/fe-admin/billing' },
+  { label: '账单', icon: 'wallet', to: '/fe-admin/billing' },
   { label: '成本统计', icon: 'chart', to: '/fe-dashboard/costs' },
   { label: '使用日志', icon: 'file', to: '/fe-dashboard/usage-logs' },
   { group: '模型与能力' },
   { label: '模型广场', icon: 'models', to: '/fe-models/models' },
-  { label: '模型管理', icon: 'models', to: '/fe-models/model-admin' },
+  { label: '模型管理', icon: 'model-admin', to: '/fe-models/model-admin', adminOnly: true },
   { label: '体验中心', icon: 'chat', to: '/fe-chats/playground' },
-  { label: '提示词广场', icon: 'pen', to: '/fe-prompt/square' },
-  { label: '提示词管理', icon: 'pen', to: '/fe-prompt/prompts' },
-  { label: '知识库kb', icon: 'book-new', to: '/fe-knowledgebase/kb-v2' },
+  { label: '提示词广场', icon: 'prompt-market', to: '/fe-prompt/square' },
+  { label: '提示词管理', icon: 'pen', to: '/fe-prompt/prompts', adminOnly: true },
+  { label: '知识库kb', icon: 'kb-next', to: '/fe-knowledgebase/kb-next' },
+  { label: '知识库kb-1', icon: 'book-new', to: '/fe-knowledgebase/kb-v2' },
   { label: '知识库kb（旧）', icon: 'book', to: '/fe-knowledgebase/kb' },
   { label: '知识图谱Graph', icon: 'graph-new', to: '/fe-graph/graph-v2' },
   { label: '知识图谱Graph（旧）', icon: 'graph', to: '/fe-graph/graph' },
@@ -192,16 +225,16 @@ const menus = [
   { label: 'RAG 管理', icon: 'search', to: '/fe-knowledgebase/rag', },
   { label: 'OCR 管理', icon: 'scan-new', to: '/fe-knowledgebase/ocr-v2' },
   { label: 'OCR 管理（旧）', icon: 'scan', to: '/fe-knowledgebase/ocr' },
-  { label: 'MCP 管理', icon: 'plug', to: '/fe-admin/mcp', building: true },
+  { label: 'MCP 管理', icon: 'plug', to: '/fe-admin/mcp', building: true, adminOnly: true },
   { label: 'MCP 广场', icon: 'store', to: '/fe-market/mcp-market', building: true },
-  { label: 'Agent 管理', icon: 'robot', to: '/fe-admin/agent', building: true },
+  { label: 'Agent 管理', icon: 'robot', to: '/fe-admin/agent', building: true, adminOnly: true },
   { label: 'Agent 市场', icon: 'market', to: '/fe-market/agent-market', building: true },
   { label: 'Skill & Agent 市场', icon: 'skills', to: '/fe-market/skill-market', building: true },
   { group: '系统管理' },
-  { label: '平台配置', icon: 'gear', to: '/fe-admin/config' },
-  { label: '权限管理', icon: 'shield', to: '/fe-admin/perms' },
-  { label: '用户管理', icon: 'users', to: '/fe-admin/users' },
-  { label: '运维中心', icon: 'server', to: '/fe-admin/ops' },
+  { label: '平台配置', icon: 'gear', to: '/fe-admin/config', adminOnly: true },
+  { label: '权限管理', icon: 'shield', to: '/fe-admin/perms', adminOnly: true },
+  { label: '用户管理', icon: 'users', to: '/fe-admin/users', adminOnly: true },
+  { label: '运维中心', icon: 'server', to: '/fe-admin/ops', adminOnly: true },
   { group: '帮助中心' },
   { label: '接口文档', icon: 'bookdoc', to: '/fe-docs/api-docs' },
   { label: '帮助与反馈', icon: 'help', to: '/fe-docs/help' }
@@ -217,8 +250,10 @@ const icons = {
   chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-6 4 3 5-8"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h9l5 5v15H6z"/><path d="M9 13h8M9 17h8M9 9h2"/></svg>',
   models: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2m6-2v2M9 20v2m6-2v2M2 9h2m-2 6h2m16-6h2m-2 6h2"/></svg>',
+  'model-admin': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="currentColor" stroke="none"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2" fill="currentColor" stroke="none"/></svg>',
   chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/></svg>',
   pen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+  'prompt-market': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h7M7 13h5"/><path d="m17 14 .8 1.7 1.7.3-1.2 1.2.3 1.7-1.6-.8-1.6.8.3-1.7-1.2-1.2 1.7-.3z"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg>',
   book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>',
   scan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 22H5a2 2 0 0 1-2-2v-2"/><line x1="3" y1="12" x2="21" y2="12"/></svg>',
@@ -235,6 +270,7 @@ const icons = {
   server: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>',
   bookdoc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/></svg>',
   help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+  'kb-next': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M13 10h5M13 14h5"/><path d="M6 8h.01M6 12h.01"/></svg>',
   'book-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/><path d="m17 3 .8 1.7 1.7.3-1.2 1.2.3 1.7L17 7l-1.6.9.3-1.7-1.2-1.2 1.7-.3z"/></svg>',
   'graph-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 8 11 15.5m4.5-7.5L13 15.5M9 6h6"/><path d="m19 14 .7 1.5 1.6.2-1.2 1.1.3 1.6L19 17l-1.4.4.3-1.6-1.2-1.1 1.6-.2z"/></svg>',
   'onto-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/><path d="M12 7v5m0 0-7 5m7-5 7 5"/><path d="m18 2 .7 1.5 1.6.2-1.2 1.1.3 1.6L18 5.6l-1.4.3.3-1.6-1.2-1.1 1.6-.2z"/></svg>',
@@ -288,17 +324,36 @@ function onLogout() {
   display: flex; flex-direction: column;
   height: 100%; overflow: hidden;
 }
+.app .app-side .side-collapse {
+  align-self: flex-end; width: 28px; height: 24px; margin: 0 4px 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 6px; background: none; color: var(--text-tertiary); cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.app .app-side .side-collapse:hover { background: var(--bg-soft); color: var(--text-primary); }
+.app .app-side .side-collapse svg { width: 14px; height: 14px; }
 .app .app-side nav { display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; min-height: 0; }
 .app .app-side .side-group {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; padding: 14px 10px 6px;
+  border: none; background: none; cursor: pointer; text-align: left;
   font-size: 11px; color: var(--text-tertiary); letter-spacing: 1px;
-  padding: 14px 10px 6px;
 }
+.app .app-side .side-group:hover { color: var(--text-secondary); }
+.side-group-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-caret { width: 12px; height: 12px; flex-shrink: 0; transition: transform .15s; }
+.group-caret.folded { transform: rotate(-90deg); }
 .app .app-side .side-item {
   display: flex; align-items: center; gap: 10px;
   padding: 9px 12px; border-radius: 8px; cursor: pointer;
   font-size: 13.5px; color: var(--text-secondary); text-decoration: none;
   white-space: nowrap;
   transition: background .15s, color .15s;
+}
+.app .app-side .side-item:focus { outline: none; }
+.app .app-side .side-item:focus-visible {
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px rgba(77, 107, 254, 0.45);
 }
 .app .app-side .side-item:hover { background: var(--bg-soft); color: var(--text-primary); }
 .app .app-side .side-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
@@ -307,8 +362,8 @@ function onLogout() {
 .app .app-side .side-icon { width: 16px; height: 16px; flex-shrink: 0; display: inline-flex; }
 .app .app-side .side-icon svg { width: 100%; height: 100%; }
 .app .app-side .side-label { flex: 1; }
-.app .app-side /* 菜单悬停状态气泡（运行中=绿 / 建设中=灰） */
-.side-item { position: relative; }
+.app .app-side .side-item { position: relative; }
+/* 仅建设中菜单在悬停时显示状态气泡 */
 .menu-tip {
   position: absolute; right: 8px; top: 50%; transform: translateY(-50%) scale(.9);
   padding: 3px 10px; border-radius: 6px; font-size: 11.5px; white-space: nowrap;
@@ -320,16 +375,38 @@ function onLogout() {
   content: ''; position: absolute; left: -4px; top: 50%; margin-top: -4px;
   border: 4px solid transparent; border-right-color: #1f2430;
 }
-/* 气泡悬浮时标签淡出，避免遮挡 */
-.side-item:hover .side-label { opacity: .45; }
 .side-item:hover .menu-tip { opacity: 1; transform: translateY(-50%) scale(1); }
-.menu-tip.green { color: #22c55e; }
 .menu-tip.gray { color: #9ca3af; }
 .side-tag {
   font-size: 10px; color: var(--text-tertiary);
   border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; line-height: 16px;
 }
+/* 侧栏收起：仅保留图标，分组变为细分隔线 */
+.app .app-side.collapsed { width: 64px; padding-left: 8px; padding-right: 8px; }
+.app .app-side.collapsed .side-collapse { align-self: center; margin-right: 0; }
+.app .app-side.collapsed .side-label,
+.app .app-side.collapsed .side-tag,
+.app .app-side.collapsed .menu-tip,
+.app .app-side.collapsed .side-group-text,
+.app .app-side.collapsed .group-caret,
+.app .app-side.collapsed .user-meta,
+.app .app-side.collapsed .user-caret { display: none; }
+.app .app-side.collapsed .side-group { justify-content: center; padding: 10px 0 4px; }
+.app .app-side.collapsed .side-group::after {
+  content: ''; display: block; width: 26px; height: 1px; background: var(--border-light);
+}
+.app .app-side.collapsed .side-item { justify-content: center; padding: 10px 0; }
+.app .app-side.collapsed .side-icon { width: 18px; height: 18px; }
+.app .app-side.collapsed .sidebar-user { padding: 9px 0 10px; }
+.app .app-side.collapsed .user-chip { justify-content: center; padding: 7px 0; }
+.app .app-side.collapsed .user-dropdown {
+  left: calc(100% + 8px); right: auto; bottom: 6px; width: 208px;
+}
 .app .main { flex: 1; min-width: 0; height: 100%; overflow-y: auto; }
+/* 体验中心：容器与子应用根节点定高，由子应用内部铺满并自行滚动，避免 100vh 计算溢出 */
+.app .main #subapp-container.fill-page { height: 100%; min-height: 0; overflow: hidden; }
+.app .main #subapp-container.fill-page > *,
+.app .main #subapp-container.fill-page #app { height: 100%; min-height: 0; }
 
 /* ===== 侧边栏底部用户菜单（复刻 demo） ===== */
 .hamburger { display: none; background: none; border: none; padding: 6px; margin-right: 4px; cursor: pointer; color: var(--text-secondary); }
@@ -367,6 +444,18 @@ function onLogout() {
   .app .app-side { position: fixed; left: 0; top: var(--header-h, 48px); bottom: 0; width: 200px; z-index: 70; transform: translateX(-100%); transition: transform 0.2s; box-shadow: none; height: auto; }
   .app .app-side.open { transform: none; box-shadow: var(--shadow-lg); }
   .app .app-side .sidebar-user { display: block; }
+  /* 移动端抽屉不显示收起态，始终按完整菜单展示 */
+  .app .app-side.collapsed { width: 200px; padding: 12px 10px 14px; }
+  .app .app-side.collapsed .side-label,
+  .app .app-side.collapsed .side-tag,
+  .app .app-side.collapsed .side-group-text,
+  .app .app-side.collapsed .group-caret,
+  .app .app-side.collapsed .user-meta,
+  .app .app-side.collapsed .user-caret { display: revert; }
+  .app .app-side.collapsed .side-collapse { align-self: flex-end; margin-right: 4px; }
+  .app .app-side.collapsed .side-group { justify-content: space-between; padding: 14px 10px 6px; }
+  .app .app-side.collapsed .side-group::after { display: none; }
+  .app .app-side.collapsed .side-item { justify-content: flex-start; padding: 9px 12px; }
   .app .main { height: calc(100vh - var(--header-h, 48px)); }
 }
 @media (max-width: 640px) {

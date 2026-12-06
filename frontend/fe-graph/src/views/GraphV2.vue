@@ -34,9 +34,8 @@
       <div class="v2-spacer"></div>
       <div class="v2-tabs">
         <button :class="{ on: view === 'graph' }" @click="view = 'graph'">图谱</button>
-        <button :class="{ on: view === 'table' }" @click="view = 'table'">表格</button>
+        <button :class="{ on: view === 'data' }" @click="view = 'data'">数据表</button>
         <button :class="{ on: view === 'model' }" @click="view = 'model'">实体类</button>
-        <button :class="{ on: view === 'data' }" @click="view = 'data'">数据</button>
         <button :class="{ on: view === 'legal' }" @click="view = 'legal'">法规</button>
       </div>
       <button class="v2-btn" @click="openSceneSave">保存场景</button>
@@ -54,11 +53,21 @@
       <select v-model.number="graphId" class="v2-select" @change="onGraphChange">
         <option v-for="g in spaceGraphs" :key="g.id" :value="g.id">{{ g.name }}</option>
       </select>
+      <span class="v2-vline"></span>
+      <span class="v2-label">版本</span>
+      <select v-model.number="versionNo" class="v2-select sm" title="版本快照">
+        <option :value="0">当前版本</option>
+        <option v-for="v in versions" :key="v.id" :value="v.version_no">v{{ v.version_no }} · {{ v.note || v.op }}</option>
+      </select>
+      <button class="v2-btn sm" :disabled="!versionNo || curGraph?.editable === false" @click="restoreVersion">恢复</button>
       <button class="v2-btn sm" @click="openGraphModal('new')">＋ 新建</button>
       <button class="v2-btn sm" :disabled="!curGraph" @click="openGraphModal('rename')">重命名</button>
       <button class="v2-btn sm danger" :disabled="!curGraph || curGraph.editable === false" @click="removeGraph">删除</button>
       <input v-model="graphQ" class="v2-input sm" placeholder="服务端过滤节点/关系" @keydown.enter="reloadGraph" />
       <button class="v2-btn sm" :disabled="loading" @click="reloadGraph">筛选</button>
+      <button class="v2-btn sm" :title="leftCollapsed ? '展开左栏' : '收起左栏'" @click="togglePanel('left')">{{ leftCollapsed ? '»' : '«' }}</button>
+      <button class="v2-btn sm" :title="rightCollapsed ? '展开右栏' : '收起右栏'" @click="togglePanel('right')">{{ rightCollapsed ? '«' : '»' }}</button>
+      <AiContextBar kind="graph" />
       <div class="v2-spacer"></div>
       <span class="v2-ctx-meta" v-if="curGraph">
         已载入 {{ visibleNodes.length }}/{{ graphTotals.nodes }} 节点 · {{ visibleEdges.length }}/{{ graphTotals.edges }} 关系
@@ -70,7 +79,7 @@
     <div v-if="error" class="v2-error">{{ error }}<button @click="error = ''">×</button></div>
 
     <!-- ===== 三栏主体 ===== -->
-    <div class="v2-body">
+    <div class="v2-body" :class="{ 'hide-left': leftCollapsed, 'hide-right': rightCollapsed }">
       <!-- 左栏 -->
       <aside class="v2-left">
         <div class="v2-panel-title">当前空间 · 图谱资产 <span class="v2-hint">{{ spaceGraphs.length }}</span></div>
@@ -128,7 +137,7 @@
 
         <div class="v2-panel-title">关系类型</div>
         <div class="v2-rel-wrap">
-          <span v-for="r in relationTypes" :key="r.name" class="v2-chip" @click="onRelClick(r)">{{ r.name }} <b>{{ r.count }}</b></span>
+          <span v-for="r in relationTypes" :key="r.name" class="v2-chip" :class="{ on: relFilter === r.name }" @click="onRelClick(r)">{{ r.name }} <b>{{ r.count }}</b></span>
           <span v-if="!relationTypes.length" class="v2-empty-sm">暂无关系</span>
         </div>
 
@@ -163,6 +172,7 @@
                 <button class="v2-icon" title="放大" @click="zoomIn">＋</button>
                 <button class="v2-btn sm" @click="fitView">适应</button>
                 <button class="v2-btn sm" @click="relayout">重排</button>
+                <button class="v2-btn sm" :disabled="!hiddenCount" @click="restoreHidden">恢复隐藏 ({{ hiddenCount }})</button>
               </div>
             </div>
 
@@ -188,9 +198,21 @@
               </g>
             </svg>
 
+            <!-- 空图谱冷启动引导：避免新建立后只有一片空白画布 -->
+            <div v-if="curGraph && !visibleNodes.length && !loading" class="v2-coldstart">
+              <div class="v2-cold-title">「{{ curGraph.name }}」还没有节点</div>
+              <div class="v2-cold-sub">从下面任一步开始；实体类定义得越完整，后续 AI 抽取与校验越准。</div>
+              <div class="v2-cold-acts">
+                <button class="v2-cold-btn" @click="openNodeForm()"><b>✎ 新建节点</b><span>手工录入第一个实体</span></button>
+                <button class="v2-cold-btn" @click="view = 'model'"><b>▤ 先定义实体类</b><span>类 / 属性 / 关系模板</span></button>
+                <button class="v2-cold-btn" @click="gotoKbDocs"><b>📄 去知识库准备文档</b><span>解析入库后再抽取入图</span></button>
+              </div>
+            </div>
+
             <div class="v2-minimap">
               <div class="v2-mini-title">全图概览</div>
-              <svg viewBox="0 0 138 90">
+              <svg ref="miniRef" viewBox="0 0 138 90" class="v2-mini-svg"
+                   @mousedown.prevent="onMiniDown" @mousemove="onMiniMove" @mouseup="onMiniUp" @mouseleave="onMiniUp">
                 <rect x="1" y="1" width="136" height="88" fill="#fbfcfe" stroke="#e3e9f1" />
                 <circle v-for="n in miniNodes" :key="'m' + n.id" :cx="mpx(n)" :cy="mpy(n)" r="2.4" :fill="nodeColor(n)" />
                 <rect :x="miniVx" :y="miniVy" :width="miniVw" :height="miniVh" fill="none" stroke="#0d9488" stroke-width="1.4" rx="2" />
@@ -291,6 +313,7 @@
                 <span class="v2-hint">共 {{ browserData.nodeTotal || 0 }} 节点 · {{ browserData.edgeTotal || 0 }} 关系</span>
               </div>
               <div class="v2-spacer"></div>
+              <button class="v2-btn sm" :disabled="!curGraph || curGraph.editable === false" @click="openImport">⇪ 导入 CSV / JSON</button>
               <button class="v2-btn sm" @click="loadBrowser">刷新</button>
             </div>
             <div class="v2-browser-filters">
@@ -456,9 +479,10 @@
           <!-- ===== 原表格视图（保留） ===== -->
           <div v-else class="v2-table-wrap">
             <table class="v2-table">
-              <thead><tr><th>实体 ID</th><th>名称</th><th>类别</th><th>度数</th><th>来源</th><th>置信度</th></tr></thead>
+              <thead><tr><th title="勾选为多起点邻域查询">起点</th><th>实体 ID</th><th>名称</th><th>类别</th><th>度数</th><th>来源</th><th>置信度</th></tr></thead>
               <tbody>
                 <tr v-for="n in visibleNodes" :key="'t' + n.id" :class="{ on: selected === n.id }" @click="view = 'graph'; selected = n.id; pathInfo = null">
+                  <td @click.stop><input type="checkbox" :checked="neighborSeeds.includes(n.id)" @change="toggleSeed(n.id)" /></td>
                   <td class="mono">{{ n.id }}</td>
                   <td><b>{{ n.name }}</b></td>
                   <td><span class="v2-mini-tag" :style="{ color: nodeColor(n) }">{{ n.type }}</span></td>
@@ -466,7 +490,7 @@
                   <td>{{ n.source }}</td>
                   <td>{{ Number(n.confidence).toFixed(2) }}</td>
                 </tr>
-                <tr v-if="!visibleNodes.length"><td colspan="6" class="v2-empty-sm">暂无数据</td></tr>
+                <tr v-if="!visibleNodes.length"><td colspan="7" class="v2-empty-sm">暂无数据</td></tr>
               </tbody>
             </table>
           </div>
@@ -495,7 +519,10 @@
             </div>
             <div v-if="!neighborRows.length" class="v2-empty-sm">（无关联）</div>
             <div class="v2-btn-row">
-              <button class="v2-btn sm" @click="expandNeighbors">展开邻居</button>
+              <select v-model.number="neighborDepth" class="v2-select xs" title="邻域展开层数">
+                <option v-for="d in 7" :key="d" :value="d">{{ d }} 层</option>
+              </select>
+              <button class="v2-btn sm" @click="expandNeighbors">展开邻域（{{ 1 + neighborSeeds.length }} 起点）</button>
               <button class="v2-btn sm" @click="hideSelected">隐藏该节点</button>
             </div>
             <div v-if="editMode" class="v2-btn-row">
@@ -545,12 +572,13 @@
                   <option :value="5">Top 5</option><option :value="8">Top 8</option><option :value="20">Top 20</option>
                 </select></div>
               <div class="v2-ai-hits">
-                <div v-for="(h, i) in aiHits" :key="i" class="v2-ai-hit">
+                <div v-for="(h, i) in aiHits" :key="i" class="v2-ai-hit" :class="{ locatable: !!resolveHitNodeId(h) }" @click="locateAiHit(h)">
                   <div class="v2-ai-hit-head">
                     <b>{{ h.title || ('命中 ' + (i + 1)) }}</b>
                     <span class="v2-mini-tag accent">{{ fmtMeta(h.meta) }}</span>
                     <span class="v2-grow"></span>
                     <span class="v2-hint">score {{ fmtScore(h.score) }}</span>
+                    <span v-if="resolveHitNodeId(h)" class="v2-mini-tag green">定位</span>
                   </div>
                   <pre class="v2-ai-hit-body">{{ h.content }}</pre>
                 </div>
@@ -762,6 +790,54 @@ RETURN n, r, m LIMIT 10
       </div>
     </div>
 
+    <!-- 数据导入弹窗（CSV / JSON） -->
+    <div v-if="importModal" class="v2-mask" @click.self="importModal = false">
+      <div class="v2-modal import">
+        <div class="v2-modal-head">
+          <b>导入节点与关系</b>
+          <button class="v2-x" @click="importModal = false">×</button>
+        </div>
+        <div class="v2-modal-body">
+          <div class="v2-import-pick">
+            <input ref="importFileRef" type="file" accept=".csv,.json,.txt" @change="onImportFile" />
+            <button class="v2-btn sm" @click="downloadTemplate('nodes')">下载节点模板</button>
+            <button class="v2-btn sm" @click="downloadTemplate('edges')">下载关系模板</button>
+          </div>
+          <div class="v2-hint">
+            CSV 节点表头：<code>name,entity,props</code>；关系表头：<code>source,target,rel,props</code>。
+            JSON 支持 <code>{"nodes":[…],"edges":[…]}</code> 或节点对象数组；props 为 JSON 对象，可留空。
+          </div>
+          <div v-if="importForm.note" class="v2-import-note" :class="{ err: importForm.error }">{{ importForm.note }}</div>
+          <div v-if="importForm.job" class="v2-import-sum">
+            待导入 <b>{{ importForm.job.nodes.length }}</b> 节点 · <b>{{ importForm.job.edges.length }}</b> 关系
+            <label class="v2-import-check"><input type="checkbox" v-model="importForm.autoCreate"> 关系缺失的端点自动补建节点</label>
+          </div>
+          <div v-if="importForm.job && importForm.job.preview.length" class="v2-import-table-wrap">
+            <table class="v2-import-table">
+              <thead><tr><th>类型</th><th>内容</th></tr></thead>
+              <tbody>
+                <tr v-for="(p, i) in importForm.job.preview" :key="i">
+                  <td><span class="v2-mini-tag" :class="p.kind === '关系' ? 'accent' : ''">{{ p.kind }}</span></td>
+                  <td class="mono">{{ p.text }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="importForm.receipt" class="v2-import-note">
+            {{ importForm.receipt }}
+            <div v-if="importForm.errors.length" class="v2-import-errs">
+              <div v-for="(e, i) in importForm.errors.slice(0, 6)" :key="i">{{ e }}</div>
+              <div v-if="importForm.errors.length > 6">…共 {{ importForm.errors.length }} 条失败</div>
+            </div>
+          </div>
+        </div>
+        <div class="v2-modal-foot">
+          <button class="v2-btn" @click="importModal = false">关闭</button>
+          <button class="v2-btn primary" :disabled="!importForm.job || importBusy" @click="runImport">{{ importBusy ? '导入中…' : '开始导入' }}</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 实体类型新建 / 编辑弹窗（含父类与属性模型） -->
     <div v-if="entityModal" class="v2-mask" @click.self="entityModal = false">
       <div class="v2-modal">
@@ -797,7 +873,8 @@ import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } 
 import {
   graphSpaces, graphList, graphCreate, graphUpdate, graphDelete,
   graphNodes, graphEdges, graphEntities, graphScenes, graphSceneCreate, graphSceneDelete,
-  graphShortestPath, graphNeighbors, graphQuery, graphStats, graphExport,
+  graphShortestPath, graphNeighborhood, graphVersions, graphVersionRestore,
+  graphQuery, graphStats, graphExport,
   graphNodeCreate, graphNodeUpdate, graphNodeDelete,
   graphEdgeCreate, graphEdgeUpdate, graphEdgeDelete,
   graphAiCommand, graphExecute, graphCommandAudit,
@@ -806,6 +883,7 @@ import {
   legalStats as legalStatsApi, legalLaws as legalLawsApi,
   legalArticles as legalArticlesApi, legalElements as legalElementsApi,
 } from '../api'
+import AiContextBar from '../components/AiContextBar.vue'
 
 const PALETTE = ['#0d9488', '#e08a0c', '#2563eb', '#dc4a63', '#7c3aed', '#64748b', '#0891b2', '#be123c']
 const layouts = [
@@ -816,6 +894,18 @@ const layouts = [
 ]
 
 // ===== 基础状态 =====
+/* 左右栏折叠（记忆用户偏好） */
+const leftCollapsed = ref(localStorage.getItem('graphv2_left_collapsed') === '1')
+const rightCollapsed = ref(localStorage.getItem('graphv2_right_collapsed') === '1')
+function togglePanel(side) {
+  if (side === 'left') {
+    leftCollapsed.value = !leftCollapsed.value
+    localStorage.setItem('graphv2_left_collapsed', leftCollapsed.value ? '1' : '0')
+  } else {
+    rightCollapsed.value = !rightCollapsed.value
+    localStorage.setItem('graphv2_right_collapsed', rightCollapsed.value ? '1' : '0')
+  }
+}
 const spaces = ref([])
 const graphs = ref([])
 const spaceId = ref(0)
@@ -824,6 +914,8 @@ const nodes = ref([])
 const edges = ref([])
 const entities = ref([])
 const scenes = ref([])
+const versions = ref([])
+const versionNo = ref(0)
 const stats = ref(null)
 const loading = ref(false)
 const saving = ref(false)
@@ -880,6 +972,14 @@ const entityModal = ref(false)
 const entityMode = ref('new')
 const entityForm = reactive({ id: null, name: '', parent_id: 0, props_schema: '[]' })
 
+// ===== 数据导入（CSV / JSON，前端解析后逐条写入） =====
+const importModal = ref(false)
+const importBusy = ref(false)
+const importFileRef = ref(null)
+const importForm = reactive({
+  fileName: '', note: '', error: false, job: null, autoCreate: true, receipt: '', errors: [],
+})
+
 // ===== 编辑能力：UI 编辑 / 命令执行 =====
 const editMode = ref(false)
 const rightTab = ref('query')
@@ -908,6 +1008,10 @@ const selected = ref(null)
 const pathInfo = ref(null)
 const hiddenTypes = reactive({})
 const hiddenNodes = reactive({})
+const relFilter = ref('')
+const aiHitIds = ref([])
+const neighborDepth = ref(1)
+const neighborSeeds = ref([])
 const zoom = ref(1)
 const pan = reactive({ x: 0, y: 0 })
 const positions = ref({})
@@ -915,7 +1019,10 @@ const layoutKey = ref(0)
 const canvas = reactive({ w: 900, h: 560 })
 const stageRef = ref(null)
 const svgRef = ref(null)
+const miniRef = ref(null)
 const scenesRef = ref(null)
+const savedPositions = ref({})
+const layoutPositionsKey = computed(() => `graph-layout:${graphId.value}`)
 
 const graphModal = ref(false)
 const graphMode = ref('new')
@@ -967,7 +1074,9 @@ const nodeById = computed(() => {
 })
 const visibleNodes = computed(() => allNodes.value.filter(n => !hiddenTypes[n.type] && !hiddenNodes[n.id]))
 const visibleIds = computed(() => new Set(visibleNodes.value.map(n => n.id)))
-const visibleEdges = computed(() => allEdges.value.filter(e => visibleIds.value.has(e.source_id) && visibleIds.value.has(e.target_id)))
+const visibleEdges = computed(() => allEdges.value.filter(e =>
+  visibleIds.value.has(e.source_id) && visibleIds.value.has(e.target_id) &&
+  (!relFilter.value || e.rel === relFilter.value)))
 const RENDER_NODE_LIMIT = 800
 const RENDER_EDGE_LIMIT = 1600
 const renderNodes = computed(() => visibleNodes.value.slice(0, RENDER_NODE_LIMIT))
@@ -980,6 +1089,7 @@ const miniNodes = computed(() => {
   return visibleNodes.value.filter((_, i) => i % step === 0)
 })
 const forceDowngraded = computed(() => visibleNodes.value.length > FORCE_LAYOUT_LIMIT && layout.value === 'force')
+const hiddenCount = computed(() => Object.keys(hiddenNodes).filter(k => hiddenNodes[k]).length + Object.keys(hiddenTypes).filter(k => hiddenTypes[k]).length)
 const degreeOf = (id) => visibleEdges.value.filter(e => e.source_id === id || e.target_id === id).length
 const degMap = computed(() => {
   const d = {}
@@ -1100,6 +1210,14 @@ const selectedLaw = computed(() => legalLaws.value.find(l => Number(l.id) === Nu
 
 // ===== 画布与布局 =====
 function seeded(i) { const x = Math.sin(i * 12.9898 + 3.17) * 43758.5453; return x - Math.floor(x) }
+function applySavedPositions(pos) {
+  Object.keys(savedPositions.value).forEach(id => {
+    if (!pos[id]) return
+    pos[id].x = savedPositions.value[id].x
+    pos[id].y = savedPositions.value[id].y
+  })
+  return pos
+}
 function computeLayout() {
   const w = canvas.w, h = canvas.h
   const ns = visibleNodes.value, es = visibleEdges.value
@@ -1118,7 +1236,7 @@ function computeLayout() {
       const ang = k / Math.max(1, ns.length) * Math.PI * 2
       pos[n.id] = { x: w / 2 + Math.cos(ang) * R, y: h / 2 + Math.sin(ang) * R }
     })
-    positions.value = pos
+    positions.value = applySavedPositions(pos)
     return
   }
   if (layout.value === 'hierarchy' || layout.value === 'grid') {
@@ -1143,7 +1261,7 @@ function computeLayout() {
         })
       })
     }
-    positions.value = pos
+    positions.value = applySavedPositions(pos)
     return
   }
   // 大图自动降级为网格布局：力导向是 O(n²)×260 次迭代，节点过多会卡死浏览器
@@ -1156,7 +1274,7 @@ function computeLayout() {
         y: 70 + Math.floor(k / cols) * ((Math.max(180, h) - 140) / Math.max(1, rows - 1)),
       }
     })
-    positions.value = pos
+    positions.value = applySavedPositions(pos)
     return
   }
   // 力导向：斥力 + 弹簧 + 向心引力 + 阻尼
@@ -1188,7 +1306,7 @@ function computeLayout() {
       p.y = Math.max(50, Math.min(h - 50, p.y + Math.max(-9, Math.min(9, p.vy))))
     })
   }
-  positions.value = pos
+  positions.value = applySavedPositions(pos)
 }
 watch([layout, visibleNodes, visibleEdges, () => canvas.w, () => canvas.h, layoutKey],
   () => { if (view.value === 'graph') nextTick(computeLayout) }, { immediate: true })
@@ -1207,16 +1325,17 @@ const ey = (e) => (py(e.source_id) + py(e.target_id)) / 2
 const camTransform = computed(() => `translate(${pan.x},${pan.y}) scale(${zoom.value})`)
 const mpx = (n) => Math.max(2, Math.min(136, px(n.id) / canvas.w * 138))
 const mpy = (n) => Math.max(2, Math.min(88, py(n.id) / canvas.h * 90))
-const miniVx = computed(() => Math.max(2, 138 * (1 - zoom.value) / 2))
-const miniVy = computed(() => Math.max(2, 90 * (1 - zoom.value) / 2))
-const miniVw = computed(() => Math.max(20, 136 * zoom.value))
-const miniVh = computed(() => Math.max(14, 86 * zoom.value))
+const miniVw = computed(() => Math.min(138, 138 / zoom.value))
+const miniVh = computed(() => Math.min(90, 90 / zoom.value))
+const miniVx = computed(() => Math.max(0, Math.min(138 - miniVw.value, (-pan.x / zoom.value) / canvas.w * 138)))
+const miniVy = computed(() => Math.max(0, Math.min(90 - miniVh.value, (-pan.y / zoom.value) / canvas.h * 90)))
 
 function nodeClass(n) {
   return {
     sel: selected.value === n.id,
     dim: !!selected.value && selected.value !== n.id && !neighborIds.value.has(n.id) && !pathNodeSet.value.has(n.id),
     path: pathNodeSet.value.has(n.id),
+    aihit: aiHitIds.value.includes(n.id),
   }
 }
 function edgeHot(e) { return e.source_id === selected.value || e.target_id === selected.value }
@@ -1247,10 +1366,9 @@ function onNodeClickById(id, ev) {
   if (n) onNodeClick(n, ev)
 }
 function onEdgeClick(e) {
-  const a = (nodeById.value[e.source_id] || {}).name || e.source_id
-  const b = (nodeById.value[e.target_id] || {}).name || e.target_id
-  if (editMode.value) { selected.value = null; pathInfo.value = null; selectedEdge.value = e; return }
-  toast(`关系 ${e.rel}：${a} → ${b}`)
+  selected.value = null
+  pathInfo.value = null
+  selectedEdge.value = e
 }
 async function findPath(a, b) {
   if (!graphId.value) return
@@ -1265,7 +1383,10 @@ function toggleType(k) {
   hiddenTypes[k] = !hiddenTypes[k]
   if (selectedNode.value && hiddenTypes[selectedNode.value.type]) { selected.value = null; pathInfo.value = null }
 }
-function onRelClick(r) { toast(`关系类型「${r.name}」共 ${r.count} 条`) }
+function onRelClick(r) {
+  relFilter.value = relFilter.value === r.name ? '' : r.name
+  toast(relFilter.value ? `已按关系「${r.name}」过滤，共 ${r.count} 条` : '已清除关系过滤')
+}
 function onPerspective() {
   Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
   const keys = legendTypes.value.map(t => t.key)
@@ -1303,12 +1424,36 @@ function onStageMove(ev) {
     p.y = (sy - pan.y) / zoom.value
   }
 }
-function onStageUp() { dragMode = null; dragId = null; dragStart = null; dragPan = null }
+function onStageUp() {
+  if (dragMode === 'node' && dragId && positions.value[dragId]) {
+    const p = positions.value[dragId]
+    savedPositions.value = { ...savedPositions.value, [dragId]: { x: Math.round(p.x), y: Math.round(p.y) } }
+    try { localStorage.setItem(layoutPositionsKey.value, JSON.stringify(savedPositions.value)) } catch (e) { /* 忽略隐私模式 */ }
+  }
+  dragMode = null; dragId = null; dragStart = null; dragPan = null
+}
+
+let miniDrag = false
+function onMiniPoint(ev) {
+  if (!miniRef.value) return
+  const rect = miniRef.value.getBoundingClientRect()
+  const mx = Math.max(0, Math.min(138, (ev.clientX - rect.left) / Math.max(1, rect.width) * 138))
+  const my = Math.max(0, Math.min(90, (ev.clientY - rect.top) / Math.max(1, rect.height) * 90))
+  pan.x = canvas.w / 2 - (mx / 138) * canvas.w * zoom.value
+  pan.y = canvas.h / 2 - (my / 90) * canvas.h * zoom.value
+}
+function onMiniDown(ev) { miniDrag = true; onMiniPoint(ev) }
+function onMiniMove(ev) { if (miniDrag) onMiniPoint(ev) }
+function onMiniUp() { miniDrag = false }
 
 async function expandNeighbors() {
-  if (!graphId.value || !selected.value) { toast('请先选中一个节点'); return }
+  if (!graphId.value) { toast('请先选择图谱'); return }
+  const seeds = neighborSeeds.value.slice()
+  if (selected.value && !seeds.includes(selected.value)) seeds.push(selected.value)
+  if (!seeds.length) { toast('请先选中节点，或在表格视图勾选起点'); return }
+  const ids = seeds.map(id => Number(id)).filter(id => Number.isFinite(id))
   try {
-    const r = await graphNeighbors(graphId.value, selected.value, 1)
+    const r = await graphNeighborhood(graphId.value, ids, neighborDepth.value)
     if (r.code !== 0) throw new Error(r.detail || '展开失败')
     const d = r.data || {}
     const map = {}; allNodes.value.forEach(n => { map[n.id] = n })
@@ -1316,14 +1461,21 @@ async function expandNeighbors() {
     ;(d.nodes || []).forEach(n => {
       const id = String(n.id)
       if (!map[id]) { nodes.value.push({ ...n, id }); add++ }
+      if (hiddenNodes[id]) delete hiddenNodes[id]
     })
     const emap = {}; allEdges.value.forEach(e => { emap[e.id] = e })
     ;(d.edges || []).forEach(e => {
       const id = String(e.id)
       if (!emap[id]) edges.value.push({ ...e, id })
     })
-    toast(add ? `已展开邻居：新增 ${add} 个节点` : '邻居均已在当前场景中')
-  } catch (e) { toast('展开邻居失败：' + e.message) }
+    toast(`已展开 ${ids.length} 个起点 / ${neighborDepth.value} 层：新增 ${add} 个节点、${(d.edges || []).length} 条关系`)
+  } catch (e) { toast('展开邻域失败：' + e.message) }
+}
+function toggleSeed(id) {
+  const sid = String(id)
+  const i = neighborSeeds.value.indexOf(sid)
+  if (i >= 0) neighborSeeds.value.splice(i, 1)
+  else neighborSeeds.value.push(sid)
 }
 function hideSelected() {
   const n = selectedNode.value
@@ -1331,6 +1483,13 @@ function hideSelected() {
   hiddenNodes[n.id] = true
   toast(`已隐藏节点：${n.name}`)
   selected.value = null; pathInfo.value = null
+}
+function restoreHidden() {
+  Object.keys(hiddenNodes).forEach(k => delete hiddenNodes[k])
+  Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
+  relFilter.value = ''
+  neighborSeeds.value = []
+  toast('已恢复全部隐藏节点与过滤')
 }
 function scrollScenes() { if (scenesRef.value) scenesRef.value.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) }
 
@@ -1350,10 +1509,11 @@ async function runQuery() {
       if (r.code !== 0) throw new Error(r.detail || '检索失败')
       const d = r.data || {}
       aiHits.value = d.hits || []
+      aiHitIds.value = aiHits.value.map(h => resolveHitNodeId(h)).filter(Boolean)
       aiBackend.value = d.backend || 'graph'
       queryResult.value = null
       lastLatency.value = Math.round(performance.now() - t0)
-      toast(aiHits.value.length ? `检索完成：${aiHits.value.length} 条命中` : '检索完成，无命中')
+      toast(aiHits.value.length ? `检索完成：${aiHits.value.length} 条命中，可点击卡片定位` : '检索完成，无命中')
       return
     }
     const r = await graphQuery(graphId.value, q)
@@ -1386,6 +1546,41 @@ function fmtMeta(v) {
   if (typeof v === 'object') return Object.entries(v).map(([k, val]) => `${k}=${val}`).join(' · ')
   return String(v)
 }
+function resolveHitNodeId(h) {
+  if (!h) return ''
+  const meta = (h.meta && typeof h.meta === 'object') ? h.meta : {}
+  const candidates = [h.node_id, h.nodeId, h.id, meta.node_id, meta.nodeId, meta.id, meta.node]
+  for (const v of candidates) {
+    const sid = String(v == null ? '' : v)
+    if (sid && nodeById.value[sid]) return sid
+  }
+  const title = String(h.title || '').trim()
+  if (!title) return ''
+  const exact = allNodes.value.find(n => n.name === title)
+  if (exact) return exact.id
+  const partial = allNodes.value.find(n => n.name && (title.includes(n.name) || n.name.includes(title)))
+  return partial ? partial.id : ''
+}
+async function locateAiHit(h) {
+  let id = resolveHitNodeId(h)
+  const title = String((h && h.title) || '').trim()
+  if (!id && title && graphId.value) {
+    try {
+      const r = await graphNodes(graphId.value, { q: title, size: 20 })
+      if (r.code === 0) {
+        const found = ((r.data || {}).nodes || []).find(n => String(n.name) === title) || ((r.data || {}).nodes || [])[0]
+        if (found) {
+          const sid = String(found.id)
+          if (!nodeById.value[sid]) nodes.value.push({ ...found, id: sid })
+          id = sid
+        }
+      }
+    } catch (e) { /* 搜索失败时仍提示未定位 */ }
+  }
+  if (!id) { toast('该命中暂未关联当前图谱节点'); return }
+  locateNode(id)
+  if (!aiHitIds.value.includes(id)) aiHitIds.value = [...aiHitIds.value, id]
+}
 
 // ===== 数据加载 =====
 async function loadBase() {
@@ -1411,10 +1606,10 @@ async function loadGraph(opts = {}) {
   loading.value = true; error.value = ''
   const t0 = performance.now()
   try {
-    const [rn, re1, rst, rsc] = await Promise.all([
+    const [rn, re1, rst, rsc, rv] = await Promise.all([
       graphNodes(graphId.value, { page: graphPage.value, size: graphSize.value, q: graphQ.value }),
       graphEdges(graphId.value, { page: graphPage.value, size: graphSize.value * 2, q: graphQ.value }),
-      graphStats(graphId.value), graphScenes(graphId.value),
+      graphStats(graphId.value), graphScenes(graphId.value), graphVersions(graphId.value),
     ])
     if (rn.code !== 0) throw new Error(rn.detail || '节点加载失败')
     if (re1.code !== 0) throw new Error(re1.detail || '关系加载失败')
@@ -1428,12 +1623,17 @@ async function loadGraph(opts = {}) {
     graphHasMore.value = !!(ndata.hasMore || edata.hasMore)
     stats.value = rst.code === 0 ? rst.data : null
     scenes.value = rsc.code === 0 ? (rsc.data || []) : []
+    versions.value = rv.code === 0 ? (rv.data || []) : []
+    if (versionNo.value && !versions.value.some(v => v.version_no === versionNo.value)) versionNo.value = 0
     lastLatency.value = Math.round(performance.now() - t0)
     if (!append) {
       selected.value = null; selectedEdge.value = null; pathInfo.value = null
       queryResult.value = null; aiHits.value = null
       Object.keys(hiddenTypes).forEach(k => delete hiddenTypes[k])
       Object.keys(hiddenNodes).forEach(k => delete hiddenNodes[k])
+      relFilter.value = ''; neighborSeeds.value = []; aiHitIds.value = []
+      try { savedPositions.value = JSON.parse(localStorage.getItem(layoutPositionsKey.value) || '{}') || {} }
+      catch (e) { savedPositions.value = {} }
       zoom.value = 1; pan.x = 0; pan.y = 0
       const first = allNodes.value[0]
       if (first) selected.value = first.id
@@ -1443,6 +1643,17 @@ async function loadGraph(opts = {}) {
   finally { loading.value = false }
 }
 function reloadGraph() { loadGraph() }
+async function restoreVersion() {
+  if (!graphId.value || !versionNo.value) return
+  if (!window.confirm('确认恢复到 v' + versionNo.value + '？当前状态会先自动保存为新版本。')) return
+  try {
+    const r = await graphVersionRestore(graphId.value, versionNo.value)
+    if (r.code !== 0) throw new Error(r.detail || '恢复失败')
+    toast('已恢复到 v' + versionNo.value)
+    versionNo.value = 0
+    await loadGraph()
+  } catch (e) { toast('版本恢复失败：' + e.message) }
+}
 async function loadMoreGraph() {
   if (!graphHasMore.value || loading.value) return
   graphPage.value++
@@ -1589,7 +1800,11 @@ function locateNode(id) {
   if (hiddenNodes[sid]) delete hiddenNodes[sid]
   const n = allNodes.value.find(x => x.id === sid)
   if (n && hiddenTypes[n.type]) delete hiddenTypes[n.type]
-  toast('已定位节点 #' + sid)
+  nextTick(() => {
+    const p = positions.value[sid]
+    if (p) { pan.x = canvas.w / 2 - p.x * zoom.value; pan.y = canvas.h / 2 - p.y * zoom.value }
+  })
+  toast('已定位节点：' + (n ? n.name : '#' + sid))
 }
 function onEntityClick(row) {
   browserType.value = String(row.id)
@@ -1717,9 +1932,12 @@ function parseProps(text) {
   } catch (e) { throw new Error('属性必须是合法 JSON 对象：' + e.message) }
 }
 
+/** 空图谱引导：跳到知识库准备文档（新标签页，保留当前图谱上下文） */
+function gotoKbDocs() {
+  window.open('/fe-knowledgebase/kb-v2', '_blank')
+}
 function openNodeForm(node) {
-  if (!graphId.value) { toast('请先选择图谱'); return }
-  nodeMode.value = node ? 'edit' : 'new'
+  if (!graphId.value) { toast('请先选择图谱'); return }  nodeMode.value = node ? 'edit' : 'new'
   nodeForm.id = node ? node.id : null
   nodeForm.entity_id = node ? Number(node.entity_id || 0) : 0
   nodeForm.name = node ? node.name : ''
@@ -1802,6 +2020,230 @@ async function delEdge(edge) {
     toast('关系已删除')
     await loadGraph()
   } catch (e) { error.value = '删除关系失败：' + e.message }
+}
+
+// ===== 数据导入：CSV / JSON 解析 → 逐条写入 =====
+const IMPORT_NODE_KEYS = {
+  name: ['name', '名称', '节点', '节点名称', '实体'],
+  entity: ['entity', 'entity_id', 'entityid', '类型', '实体类', '类别', 'entityname'],
+  props: ['props', '属性', 'properties'],
+}
+const IMPORT_EDGE_KEYS = {
+  source: ['source', 'from', '起点', '源', '源节点', 'sourcename'],
+  target: ['target', 'to', '终点', '目标', '目标节点', 'targetname'],
+  rel: ['rel', 'rel_type', 'reltype', 'relation', '关系', '关系类型', 'type'],
+  props: ['props', '属性', 'properties'],
+}
+
+function openImport() {
+  if (!graphId.value) return toast('请先选择图谱')
+  if (curGraph.value && curGraph.value.editable === false) return toast('只读图谱不可导入')
+  importForm.fileName = ''; importForm.note = ''; importForm.error = false
+  importForm.job = null; importForm.receipt = ''; importForm.errors = []
+  importModal.value = true
+}
+
+/** 拆分一行 CSV，支持双引号包裹与转义 */
+function splitCsvLine(line) {
+  const out = []; let cur = ''; let quoted = false
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    if (quoted) {
+      if (c === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i++ } else quoted = false
+      } else cur += c
+    } else if (c === '"') quoted = true
+    else if (c === ',') { out.push(cur); cur = '' }
+    else cur += c
+  }
+  out.push(cur)
+  return out.map(s => s.trim())
+}
+
+function pickColumns(headers, keys) {
+  const norm = headers.map(h => String(h || '').toLowerCase().replace(/[\s_-]/g, ''))
+  const idx = {}
+  for (const [field, words] of Object.entries(keys)) {
+    idx[field] = norm.findIndex(h => words.includes(h))
+  }
+  return idx
+}
+
+function parsePropsValue(v) {
+  if (v == null || v === '') return {}
+  if (typeof v === 'object' && !Array.isArray(v)) return v
+  try {
+    const o = JSON.parse(String(v))
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {}
+  } catch { return {} }
+}
+
+function resolveEntityId(v) {
+  const s = String(v == null ? '' : v).trim()
+  if (!s) return 0
+  if (/^\d+$/.test(s)) return Number(s)
+  const hit = (entities.value || []).find(e => e.name === s)
+  return hit ? Number(hit.id) : 0
+}
+
+function buildCsvJob(text) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+  if (lines.length < 2) throw new Error('CSV 至少需要表头与一行数据')
+  const headers = splitCsvLine(lines[0])
+  const eIdx = pickColumns(headers, IMPORT_EDGE_KEYS)
+  const isEdge = eIdx.source >= 0 && eIdx.target >= 0 && eIdx.rel >= 0
+  const idx = isEdge ? eIdx : pickColumns(headers, IMPORT_NODE_KEYS)
+  if (!isEdge && idx.name < 0) throw new Error('未识别到 name / 名称 列')
+  if (isEdge && (idx.source < 0 || idx.target < 0 || idx.rel < 0)) throw new Error('关系表需包含 source / target / rel 列')
+  const nodes = []; const edges = []
+  for (let i = 1; i < lines.length; i++) {
+    const cells = splitCsvLine(lines[i])
+    const cell = k => (idx[k] >= 0 ? cells[idx[k]] : '')
+    if (isEdge) {
+      const source = cell('source'); const target = cell('target'); const rel = cell('rel')
+      if (!source || !target || !rel) continue
+      edges.push({ source, target, rel_type: rel, props: parsePropsValue(cell('props')) })
+    } else {
+      const name = cell('name')
+      if (!name) continue
+      nodes.push({ name, entity_id: resolveEntityId(cell('entity')), props: parsePropsValue(cell('props')) })
+    }
+  }
+  return { nodes, edges }
+}
+
+function buildJsonJob(text) {
+  let data
+  try { data = JSON.parse(text) } catch (e) { throw new Error('JSON 解析失败：' + e.message) }
+  const rawNodes = Array.isArray(data) ? data : (Array.isArray(data.nodes) ? data.nodes : [])
+  const rawEdges = Array.isArray(data) && !rawNodes.length ? [] : (Array.isArray(data.edges) ? data.edges : [])
+  const isEdgeList = Array.isArray(data) && data.length && (data[0].source != null || data[0].from != null)
+  const nodes = []; const edges = []
+  for (const n of (isEdgeList ? [] : rawNodes)) {
+    if (!n || typeof n !== 'object') continue
+    const name = String(n.name ?? n.名称 ?? '').trim()
+    if (!name) continue
+    nodes.push({
+      name,
+      entity_id: resolveEntityId(n.entity_id ?? n.entityId ?? n.entity ?? n.类型 ?? 0),
+      props: parsePropsValue(n.props ?? n.属性),
+    })
+  }
+  for (const e of (isEdgeList ? data : rawEdges)) {
+    if (!e || typeof e !== 'object') continue
+    const source = String(e.source ?? e.from ?? e.起点 ?? '').trim()
+    const target = String(e.target ?? e.to ?? e.终点 ?? '').trim()
+    const rel = String(e.rel_type ?? e.rel ?? e.relation ?? e.关系 ?? '').trim()
+    if (!source || !target || !rel) continue
+    edges.push({ source, target, rel_type: rel, props: parsePropsValue(e.props ?? e.属性) })
+  }
+  return { nodes, edges }
+}
+
+function summarizeJob(job) {
+  const preview = []
+  for (const n of job.nodes.slice(0, 6)) {
+    const t = n.entity_id ? `（类型 #${n.entity_id}）` : ''
+    preview.push({ kind: '节点', text: `${n.name}${t}` })
+  }
+  for (const e of job.edges.slice(0, 6)) {
+    preview.push({ kind: '关系', text: `${e.source} -[${e.rel_type}]-> ${e.target}` })
+  }
+  return { ...job, preview }
+}
+
+function onImportFile(e) {
+  const file = (e.target.files && e.target.files[0]) || null
+  importForm.job = null; importForm.receipt = ''; importForm.errors = []; importForm.error = false
+  if (!file) return
+  importForm.fileName = file.name
+  importForm.note = '正在解析 ' + file.name + '…'
+  const reader = new FileReader()
+  reader.onload = () => {
+    try {
+      const text = String(reader.result || '')
+      const job = /\.json$/i.test(file.name) ? buildJsonJob(text) : buildCsvJob(text)
+      if (!job.nodes.length && !job.edges.length) throw new Error('未解析到可导入的节点或关系')
+      importForm.job = summarizeJob(job)
+      importForm.note = `已解析 ${job.nodes.length} 节点 / ${job.edges.length} 关系，请确认后导入。`
+    } catch (err) {
+      importForm.job = null; importForm.error = true
+      importForm.note = '解析失败：' + err.message
+    }
+  }
+  reader.onerror = () => { importForm.error = true; importForm.note = '文件读取失败，请重试' }
+  reader.readAsText(file, 'utf-8')
+}
+
+function downloadTemplate(kind) {
+  const csv = kind === 'edges'
+    ? 'source,target,rel,props\n张三,研发部,works_in,"{}"\n'
+    : 'name,entity,props\n张三,员工,"{""工号"":""A1001""}"\n研发部,部门,{}\n'
+  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = kind === 'edges' ? 'graph-edges-template.csv' : 'graph-nodes-template.csv'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+}
+
+async function runImport() {
+  const job = importForm.job
+  if (!job || !graphId.value) return
+  importBusy.value = true
+  importForm.receipt = ''; importForm.errors = []; importForm.error = false
+  const nameOf = new Map()
+  allNodes.value.forEach(n => { if (!nameOf.has(n.name)) nameOf.set(n.name, n.id) })
+  let nodeCreated = 0; let nodeSkipped = 0; let edgeCreated = 0
+  const ensureNode = async (name) => {
+    if (nameOf.has(name)) return nameOf.get(name)
+    const r = await graphNodeCreate(graphId.value, { entity_id: 0, name, props: '{}' })
+    if (r.code !== 0 || !r.data || r.data.id == null) throw new Error(r.detail || r.message || '创建节点失败')
+    nameOf.set(name, r.data.id); nodeCreated++
+    return r.data.id
+  }
+  try {
+    for (const n of job.nodes) {
+      if (nameOf.has(n.name)) { nodeSkipped++; continue }
+      const r = await graphNodeCreate(graphId.value, { entity_id: n.entity_id || 0, name: n.name, props: JSON.stringify(n.props || {}) })
+      if (r.code !== 0) { importForm.errors.push(`节点「${n.name}」：${r.detail || r.message || '失败'}`); continue }
+      if (r.data && r.data.id != null) nameOf.set(n.name, r.data.id)
+      nodeCreated++
+    }
+    for (const e of job.edges) {
+      try {
+        let sid = nameOf.get(e.source)
+        let tid = nameOf.get(e.target)
+        const missing = []
+        if (sid == null) missing.push(e.source)
+        if (tid == null) missing.push(e.target)
+        if (missing.length && !importForm.autoCreate) {
+          importForm.errors.push(`关系「${e.source}-[${e.rel_type}]->${e.target}」：端点节点不存在（${missing.join('、')}）`)
+          continue
+        }
+        if (sid == null) sid = await ensureNode(e.source)
+        if (tid == null) tid = await ensureNode(e.target)
+        const r = await graphEdgeCreate(graphId.value, {
+          source_id: sid, target_id: tid, rel_type: e.rel_type, props: JSON.stringify(e.props || {}),
+        })
+        if (r.code !== 0) { importForm.errors.push(`关系「${e.source}-[${e.rel_type}]->${e.target}」：${r.detail || r.message || '失败'}`); continue }
+        edgeCreated++
+      } catch (err) {
+        importForm.errors.push(`关系「${e.source}-[${e.rel_type}]->${e.target}」：${err.message}`)
+      }
+    }
+    importForm.receipt = `导入完成：新增节点 ${nodeCreated}（跳过已存在 ${nodeSkipped}）· 新增关系 ${edgeCreated} · 失败 ${importForm.errors.length}`
+    if (importForm.errors.length) importForm.error = true
+    toast('导入完成：节点 ' + nodeCreated + ' · 关系 ' + edgeCreated)
+    const rs = await graphList(); if (rs.code === 0) graphs.value = rs.data || []
+    await loadGraph()
+    if (view.value === 'data') await loadBrowser()
+  } catch (err) {
+    importForm.error = true
+    importForm.receipt = '导入中断：' + err.message
+  } finally {
+    importBusy.value = false
+  }
 }
 
 // ===== 命令执行：手动预览 + AI 生成 + 确认执行 =====
@@ -1980,7 +2422,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer); clear
   --ink: #26334a;
   --shadow: 0 4px 16px rgba(15, 23, 42, .08);
   position: relative;
-  height: calc(100vh - 120px);
+  height: calc(100vh - 40px);
   min-height: 620px;
   display: flex;
   flex-direction: column;
@@ -2059,6 +2501,28 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer); clear
 
 /* 三栏 */
 .v2-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 244px minmax(0, 1fr) 286px }
+.v2-body.hide-left { grid-template-columns: minmax(0, 1fr) 286px }
+.v2-body.hide-right { grid-template-columns: 244px minmax(0, 1fr) }
+.v2-body.hide-left.hide-right { grid-template-columns: minmax(0, 1fr) }
+.v2-body.hide-left .v2-left, .v2-body.hide-right .v2-right { display: none }
+
+/* 空图谱冷启动 */
+.v2-coldstart {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(560px, 92%); padding: 22px 24px; border-radius: 12px; text-align: center;
+  background: rgba(255, 255, 255, .96); border: 1px solid #e3e9f1;
+  box-shadow: 0 12px 36px rgba(15, 23, 42, .10); z-index: 5;
+}
+.v2-cold-title { font-size: 14px; font-weight: 600; color: #1f2a44; }
+.v2-cold-sub { font-size: 11.5px; color: #6b7a91; margin: 6px 0 14px; line-height: 1.7; }
+.v2-cold-acts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.v2-cold-btn {
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 8px; cursor: pointer;
+  border: 1px solid #e3e9f1; border-radius: 8px; background: #f9fbfe; text-align: left;
+}
+.v2-cold-btn b { font-size: 12px; color: #1f2a44; }
+.v2-cold-btn span { font-size: 10.5px; color: #6b7a91; line-height: 1.5; }
+.v2-cold-btn:hover { border-color: var(--kg, #0d9488); background: #f1faf8; }
 .v2-left, .v2-right {
   background: #fff; overflow-y: auto; overflow-x: hidden; min-height: 0;
   scrollbar-width: thin; scrollbar-color: #d9e1ec transparent;
@@ -2126,6 +2590,8 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer); clear
 .v2-rel-wrap { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 12px 8px }
 .v2-chip { font-size: 10.5px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; color: #64748b }
 .v2-chip:hover { color: var(--kg); border-color: var(--kg) }
+.v2-chip.on { color: #fff; background: var(--kg); border-color: var(--kg) }
+.v2-chip.on b { color: rgba(255,255,255,.8) }
 .v2-chip b { color: var(--faint); font-weight: 500; margin-left: 2px }
 .v2-layouts { padding: 0 8px 8px }
 .v2-layout { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-size: 11.5px; border-radius: 6px; cursor: pointer }
@@ -2170,6 +2636,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer); clear
 .v2-node.dim { opacity: .22 }
 .v2-node.sel circle { stroke: #16223a; stroke-width: 3 }
 .v2-node.path circle { stroke: #e0671b; stroke-width: 3 }
+.v2-node.aihit circle { stroke: #7c3aed; stroke-width: 3; stroke-dasharray: 4 2 }
 .v2-minimap {
   position: absolute; right: 12px; bottom: 12px; width: 150px; height: 102px; z-index: 5;
   background: rgba(255, 255, 255, .96); border: 1px solid var(--line); border-radius: 8px;
@@ -2177,6 +2644,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer); clear
 }
 .v2-mini-title { font-size: 9px; color: var(--faint); margin-bottom: 2px }
 .v2-minimap svg { width: 100%; height: 76px; display: block }
+.v2-mini-svg { cursor: crosshair }
 .v2-overlay-note {
   position: absolute; left: 12px; bottom: 12px; z-index: 4; max-width: 460px;
   background: rgba(255, 255, 255, .94); border: 1px solid var(--line); border-radius: 6px;
@@ -2248,6 +2716,8 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer); clear
   border-radius: 6px; padding: 8px 10px; background: #fff;
 }
 .v2-ai-hit:hover { background: #f7fafe }
+.v2-ai-hit.locatable { cursor: pointer }
+.v2-ai-hit.locatable:hover { border-color: var(--kg); background: #f0faf8 }
 .v2-ai-hit-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px }
 .v2-ai-hit-head b { font-size: 12px; color: var(--kg-dark) }
 .v2-ai-hit-body {
@@ -2306,6 +2776,20 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); clearTimeout(toastTimer); clear
 .v2-modal-body { padding: 14px 18px; display: flex; flex-direction: column; gap: 7px }
 .v2-modal-body label { font-size: 11.5px; color: #64748b; margin-top: 4px }
 .v2-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; border-top: 1px solid var(--line2) }
+.v2-modal.import { max-width: 720px; max-height: 86vh }
+.v2-modal.import .v2-modal-body { overflow: auto }
+.v2-import-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.v2-import-pick input[type=file] { flex: 1 1 220px; font-size: 11.5px }
+.v2-import-note { font-size: 11.5px; color: #475569; background: #f8fafc; border: 1px solid var(--line2); border-radius: 6px; padding: 7px 9px; line-height: 1.6 }
+.v2-import-note.err { color: #b91c1c; background: #fef2f2; border-color: #fecaca }
+.v2-import-sum { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11.5px }
+.v2-import-check { display: flex; align-items: center; gap: 5px; color: #64748b }
+.v2-import-table-wrap { max-height: 220px; overflow: auto; border: 1px solid var(--line2); border-radius: 6px }
+.v2-import-table { width: 100%; border-collapse: collapse; font-size: 11px }
+.v2-import-table th, .v2-import-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line2) }
+.v2-import-table th { position: sticky; top: 0; background: #f8fafc; font-weight: 600; color: #64748b }
+.v2-import-table td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all }
+.v2-import-errs { margin-top: 5px; color: #b91c1c; font-size: 11px; line-height: 1.6 }
 
 /* 实体类模型视图（TBox） */
 .v2-model-wrap { position: relative; width: 100%; height: 100%; overflow: hidden; display: flex; flex-direction: column; background: #fbfcfe }

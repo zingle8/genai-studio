@@ -7,6 +7,7 @@ from typing import Optional
 class PingIn(BaseModel):
     db_type: str
     db_config: str = ""
+    kid: int = 0                     # 编辑已有知识库时用于回填掩码口令
 
 
 class SpaceIn(BaseModel):
@@ -23,6 +24,9 @@ class KbIn(BaseModel):
     kb_type: str = "doc"             # golden_answer | qa | doc | faq
     chunk_mode: str = "paragraph"    # paragraph | sentence | fixed
     chunk_len: int = 500
+    overlap: int = 50                # 分块重叠字符数
+    index_method: str = "high"       # high | balanced | fast（pgvector HNSW 的 UI 预设）
+    meta_filter: bool = True         # 是否启用元数据过滤
     embedding_model: str = ""
     reranker_model: str = ""
 

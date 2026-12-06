@@ -32,6 +32,23 @@ public interface RelayGuardMapper {
     @Update("UPDATE genai_billing.tb_account_balance SET balance = balance - #{cost} WHERE id = 1")
     int deductBalance(@Param("cost") BigDecimal cost);
 
+    /* ===== 消费流水（按日汇总，保证账单中心与余额一致） ===== */
+    @Select("SELECT id FROM genai_billing.tb_billing_order "
+            + "WHERE order_no = #{orderNo} AND type = 'consume' LIMIT 1")
+    Long selectDailyConsumeOrder(@Param("orderNo") String orderNo);
+
+    @Update("UPDATE genai_billing.tb_billing_order SET amount = amount + #{cost}, "
+            + "balance_after = #{balanceAfter}, created_at = NOW(), remark = #{remark} WHERE id = #{id}")
+    int updateDailyConsumeOrder(@Param("id") long id, @Param("cost") BigDecimal cost,
+                                @Param("balanceAfter") BigDecimal balanceAfter,
+                                @Param("remark") String remark);
+
+    @Insert("INSERT INTO genai_billing.tb_billing_order(order_no, type, amount, balance_after, channel, status, remark) "
+            + "VALUES(#{orderNo}, 'consume', #{cost}, #{balanceAfter}, 'api', 'success', #{remark})")
+    int insertDailyConsumeOrder(@Param("orderNo") String orderNo, @Param("cost") BigDecimal cost,
+                                @Param("balanceAfter") BigDecimal balanceAfter,
+                                @Param("remark") String remark);
+
     /* ===== 定价（按等级；查不到单价按 0 计） ===== */
     @Select("SELECT price_in AS priceIn, price_out AS priceOut FROM genai_costs.tb_model_price "
             + "WHERE tier = #{tier} LIMIT 1")

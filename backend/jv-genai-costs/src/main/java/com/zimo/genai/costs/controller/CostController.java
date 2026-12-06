@@ -69,4 +69,10 @@ public class CostController {
     public Result<Object> byService(@RequestParam(defaultValue = "30") int days) {
         return Result.ok(mapper.byService(Math.min(Math.max(days, 1), 90)));
     }
+
+    /** 模型等级定价（元 / 千 token）：旗舰 / 标准 / 免费 */
+    @GetMapping("/prices")
+    public Result<Object> prices() {
+        return Result.ok(mapper.prices());
+    }
 }

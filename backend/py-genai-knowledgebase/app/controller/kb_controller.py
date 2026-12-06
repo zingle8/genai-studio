@@ -2,7 +2,7 @@
 """知识库接口层（controller）：路由定义，业务委托 service（create_routers 工厂，风格同 infer）"""
 from typing import Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from app.dto.kb_dto import (
     KbIn, PingIn, SpaceIn, SpaceUpdateIn, DocStatusIn, DocMetadataIn,
@@ -38,17 +38,18 @@ def create_routers(service):
 
     @router.get("/api/kb/search_multi")
     async def kb_search_multi(space_id: int = 0, kb_id: int = 0, q: str = "", top_k: int = 5, mode: str = "kw"):
-        """跨空间/跨库聚合检索（kw=关键词 / sem=语义），结果带 spaceName/kbName"""
+        """跨空间/跨库聚合检索：kw/keyword、sem/semantic、hybrid，结果带 spaceName/kbName"""
         if not q.strip():
             raise HTTPException(400, "q 不能为空")
-        if mode not in ("kw", "sem"):
-            raise HTTPException(400, "mode 仅支持 kw / sem")
+        mode = {"keyword": "kw", "semantic": "sem", "hybrid": "hybrid"}.get(mode, mode)
+        if mode not in ("kw", "sem", "hybrid"):
+            raise HTTPException(400, "mode 仅支持 kw / sem / hybrid（兼容 semantic / keyword）")
         r = service.search_multi(space_id, kb_id, q, top_k, mode)
         return {"code": 0, "data": r["hits"], "total": len(r["hits"]), "backend": r["backend"]}
 
     @router.post("/api/kb/ping")
     async def kb_ping(b: PingIn):
-        r = service.ping(b.db_type, b.db_config)
+        r = service.ping(b.db_type, b.db_config, b.kid)
         ok = r["ok"]
         return {"code": 0 if ok else 1, "data": {"ok": ok}, "message": r["message"]}
 
@@ -87,11 +88,21 @@ def create_routers(service):
 
     @router.post("/api/kb/legal/ingest")
     async def legal_ingest(scope: str = "cn", db_type: str = "pg"):
-        """抓取并入库法律正文。
+        """抓取并入库法律正文（同步，几分钟级，前端应优先用 /ingest/async）。
 
         scope: cn（中国大陆+上海+深圳）/ all（含港澳台新澳）/ marriage（婚姻法大全，独立空间）
         """
         return {"code": 0, "data": service.legal_ingest(scope, db_type)}
+
+    @router.post("/api/kb/legal/ingest/async")
+    async def legal_ingest_async(scope: str = "cn", db_type: str = "pg"):
+        """异步抓取入库：立即返回 taskId，用 /legal/tasks/{tid} 轮询进度与结果"""
+        return {"code": 0, "data": service.legal_ingest_async(scope, db_type)}
+
+    @router.get("/api/kb/legal/tasks/{tid}")
+    async def legal_task(tid: str):
+        """查询法规抓取任务：status=running/done/failed，含 done/total/label/result/error"""
+        return {"code": 0, "data": service.legal_task(tid)}
 
     @router.get("/api/kb/legal/marriage/sources")
     async def marriage_sources():
@@ -106,9 +117,9 @@ def create_routers(service):
         return {"code": 0, "data": service.kb_vectors(kid)}
 
     @router.post("/api/kb/{kid}/vectorize")
-    async def kb_vectorize(kid: int, batch: int = 500):
-        """为全部分块生成向量（幂等，可增量补齐）"""
-        return {"code": 0, "data": service.kb_vectorize(kid, batch)}
+    async def kb_vectorize(kid: int, batch: int = 500, chunk_id: int = 0):
+        """为全部分块或指定分块生成向量（幂等，可增量补齐）"""
+        return {"code": 0, "data": service.kb_vectorize(kid, batch, chunk_id)}
 
     @router.get("/api/kb/{kid}/vector_search")
     async def kb_vector_search(kid: int, q: str, top_k: int = 5, field: str = "reply"):
@@ -130,16 +141,31 @@ def create_routers(service):
         return {"code": 0, "data": service.kb_detail(kid)}
 
     # ===== 文档 =====
-    @router.post("/api/kb/{kid}/docs")
-    async def doc_add(kid: int, name: str = Form(...), text: str = Form(""),
-                      file: Optional[UploadFile] = File(None)):
+    @router.post("/api/kb/{kid}/docs/preview")
+    async def doc_preview(kid: int, name: str = Form(""), text: str = Form(""),
+                          file: Optional[UploadFile] = File(None),
+                          chunk_mode: str = Form(""), chunk_len: int = Form(0),
+                          overlap: int = Form(-1), limit: int = Form(8)):
+        """上传前预览：解析 + 试切分，不写库；参数留空时沿用知识库当前切分配置。"""
         raw = await file.read() if file is not None else None
         fname = (file.filename if file is not None else "") or name
-        return {"code": 0, "data": service.doc_add(kid, name, text, raw, fname)}
+        return {"code": 0, "data": service.doc_preview(
+            kid, name or fname, text, raw, fname, chunk_mode, chunk_len, overlap, limit)}
+
+    @router.post("/api/kb/{kid}/docs")
+    async def doc_add(kid: int, name: str = Form(...), text: str = Form(""),
+                      file: Optional[UploadFile] = File(None),
+                      chunk_mode: str = Form(""), chunk_len: int = Form(0),
+                      overlap: int = Form(-1)):
+        raw = await file.read() if file is not None else None
+        fname = (file.filename if file is not None else "") or name
+        return {"code": 0, "data": service.doc_add(kid, name, text, raw, fname,
+                                                   chunk_mode, chunk_len, overlap)}
 
     @router.get("/api/kb/{kid}/docs")
-    async def doc_list(kid: int, page: int = 1, size: int = 10):
-        return {"code": 0, "data": service.doc_list(kid, page, size)}
+    async def doc_list(kid: int, page: int = 1, size: int = 10, status: str = "",
+                       q: str = "", source: str = "", tag: str = "", folder: str = "", sens: str = ""):
+        return {"code": 0, "data": service.doc_list(kid, page, size, status, q, source, tag, folder, sens)}
 
     @router.put("/api/kb/{kid}/docs/{did}/status")
     async def doc_status(kid: int, did: int, b: DocStatusIn):
@@ -150,6 +176,11 @@ def create_routers(service):
     async def doc_metadata(kid: int, did: int, b: DocMetadataIn):
         """v2: 文档元数据（密级 / 负责人 / 标签 / 生效日期）"""
         return {"code": 0, "data": service.doc_metadata(kid, did, b)}
+
+    @router.post("/api/kb/{kid}/docs/{did}/reparse")
+    async def doc_reparse(kid: int, did: int):
+        """v2: 按当前切分参数重建该文档的分块（状态回到 ready）"""
+        return {"code": 0, "data": service.doc_reparse(kid, did)}
 
     @router.get("/api/kb/{kid}/docs/{did}/chunks")
     async def chunk_list(kid: int, did: int, q: str = "", filter: str = "all"):
@@ -168,7 +199,7 @@ def create_routers(service):
 
     @router.post("/api/kb/{kid}/docs/{did}/chunks/{cid}/revectorize")
     async def chunk_revectorize(kid: int, did: int, cid: int):
-        """v2: 分块重新向量化（模拟：状态回到已索引并刷新时间）"""
+        """v2: 分块重新向量化（pg 存储真实重建三字段向量，其他存储仅刷新索引状态）"""
         return {"code": 0, "data": service.chunk_revectorize(kid, did, cid)}
 
     @router.delete("/api/kb/{kid}/docs/{did}/chunks/{cid}")
@@ -238,6 +269,17 @@ def create_routers(service):
         return {"code": 0, "data": service.hits(kid)}
 
     # ===== 检索 =====
+    @router.post("/api/kb/{kid}/answer")
+    def kb_answer(kid: int, q: str, request: Request, top_k: int = 5):
+        """检索 + 大模型生成：用召回分块作答（需顶栏选择 API Key 与模型）"""
+        if not q.strip():
+            raise HTTPException(400, "q 不能为空")
+        return {"code": 0, "data": service.answer(
+            kid, q, top_k,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
+
     @router.get("/api/kb/{kid}/search")
     async def kb_search(kid: int, q: str, top_k: int = 5):
         if not q.strip():

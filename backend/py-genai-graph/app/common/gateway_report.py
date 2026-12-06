@@ -5,6 +5,7 @@ SDK 能力对齐 Java jv-api-gateway-client-starter：服务注册+心跳+优雅
 协议端点：http://127.0.0.1:28090/api（/discovery/services/*、/discovery/metrics/batch、/trace/logs/batch）
 """
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from genai_apigateway_sdk import GatewayClient  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-MODULE_PORT = 38107  # 本服务端口（注册信息）
+MODULE_PORT = int(os.environ.get("PORT", "38137"))  # 本服务端口（与 run.sh 保持一致）
 
 
 class GatewayReport:

@@ -7,7 +7,9 @@ export default defineConfig({
   plugins: [vue(), qiankun('fe-models', { useDevMode: true })],
   server: {
     proxy: {
-      '/api/models': 'http://localhost:38086'
+      '/api/models': 'http://localhost:38086',
+      // 模型等级定价（jv-genai-costs）
+      '/api/costs': 'http://localhost:38093'
     },
     port: 38204,
     // 允许 qiankun 基座跨域加载

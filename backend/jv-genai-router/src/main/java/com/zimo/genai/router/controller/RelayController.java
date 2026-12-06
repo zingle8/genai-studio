@@ -15,6 +15,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
@@ -22,10 +24,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -46,6 +50,9 @@ public class RelayController {
     private static final Logger log = LoggerFactory.getLogger(RelayController.class);
     private static final Pattern P_PROMPT = Pattern.compile("\"prompt_tokens\"\\s*:\\s*(\\d+)");
     private static final Pattern P_COMPLETION = Pattern.compile("\"completion_tokens\"\\s*:\\s*(\\d+)");
+    // Anthropic Messages 兼容：usage.input_tokens / usage.output_tokens
+    private static final Pattern P_INPUT = Pattern.compile("\"input_tokens\"\\s*:\\s*(\\d+)");
+    private static final Pattern P_OUTPUT = Pattern.compile("\"output_tokens\"\\s*:\\s*(\\d+)");
     private static final int STREAM_CAPTURE_LIMIT = 2 * 1024 * 1024;
     private static final int LOG_TRUNC = 65536; // 请求/回复日志单侧截断 64KB
     // base_url 支持逗号分隔的多实例地址，按请求原子轮询（round-robin）分发
@@ -76,6 +83,10 @@ public class RelayController {
     public void relay(HttpServletRequest request, HttpServletResponse response) throws Exception {
         long t0 = System.currentTimeMillis();
         String path = normalizePath(request.getRequestURI());
+        // 前端可携带 X-Trace-Id，后端统一生成并回显，打通体验中心消息与使用日志
+        String traceId = traceIdOf(request);
+        response.setHeader("X-Trace-Id", traceId);
+        response.setHeader("Access-Control-Expose-Headers", "X-Trace-Id, X-Usage-Cost");
 
         // 1. 读取请求体并解析模型名（同时提取用户当前问题，供内容日志直接展示）
         String body = new String(request.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
@@ -91,7 +102,15 @@ public class RelayController {
         RelayGuardService.AuthKey key;
         RelayGuardService.Ticket ticket = null;
         try {
-            key = guard.authenticate(request.getHeader("Authorization"), modelName);
+            // Anthropic 客户端习惯用 x-api-key；未带 Authorization 时回退，便于 /v1/messages 直连
+            String authorization = request.getHeader("Authorization");
+            if (authorization == null || authorization.isBlank()) {
+                String apiKeyHeader = request.getHeader("x-api-key");
+                if (apiKeyHeader != null && !apiKeyHeader.isBlank()) {
+                    authorization = "Bearer " + apiKeyHeader.trim();
+                }
+            }
+            key = guard.authenticate(authorization, modelName);
             guard.checkBalance();
             ticket = guard.acquire(key, body.length() / 4);
         } catch (GuardException e) {
@@ -131,8 +150,8 @@ public class RelayController {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(upstreamBody, StandardCharsets.UTF_8));
 
-        // 5. 按格式注入上游鉴权头（空 key 不注入，适配本地模型），透传少量调用方头
-        String format = m.getApiFormat() == null ? "openai" : m.getApiFormat();
+        // 5. 按路径格式注入上游鉴权头（空 key 不注入，适配本地模型），透传少量调用方头
+        String format = pickPathFormat(m, path);
         String apiKey = m.getApiKey() == null ? "" : m.getApiKey().trim();
         switch (format) {
             case "claude" -> {
@@ -154,9 +173,9 @@ public class RelayController {
         } catch (Exception e) {
             guard.release(key, ticket);
             log.warn("[relay] 上游调用失败: {} {}", upstreamUrl, e.getMessage());
-            String traceId = guard.recordUsage(key, modelName, m.getTier(), 0, 0,
+            String usageTraceId = guard.recordUsage(traceId, key, modelName, m.getTier(), 0, 0,
                     System.currentTimeMillis() - t0, "fail", request.getRemoteAddr());
-            logRelay(traceId, modelName, request.getMethod(), path, question, isStreamReq(body), 0, upstreamBody, "", e.getMessage());
+            logRelay(usageTraceId, modelName, request.getMethod(), path, question, isStreamReq(body), 0, upstreamBody, "", e.getMessage());
             writeError(response, 502, "上游服务调用失败: " + e.getMessage(),
                     com.zimo.genai.router.common.ErrorCode.UPSTREAM_ERROR, null);
             return;
@@ -170,36 +189,56 @@ public class RelayController {
         try (InputStream in = up.body(); OutputStream out = response.getOutputStream()) {
             response.setStatus(up.statusCode());
             up.headers().map().forEach((k, vs) -> {
-                if (!HOP_HEADERS.contains(k.toLowerCase())) vs.forEach(v -> response.addHeader(k, v));
+                String hk = k.toLowerCase();
+                // X-Trace-Id / X-Usage-Cost 由本服务生成，避免上游同名头覆盖
+                if (!HOP_HEADERS.contains(hk) && !"x-trace-id".equals(hk) && !"x-usage-cost".equals(hk)) {
+                    vs.forEach(v -> response.addHeader(k, v));
+                }
             });
             if (stream) {
-                StringBuilder cap = new StringBuilder(); // 限量收集，用于解析末帧 usage
+                // 按字节收集后再整体解码，避免 8192 字节边界切断 UTF-8 多字节字符导致日志乱码
+                ByteArrayOutputStream cap = new ByteArrayOutputStream();
                 byte[] buf = new byte[8192];
                 int n;
-                while ((n = in.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                    out.flush();
-                    if (cap.length() < STREAM_CAPTURE_LIMIT) {
-                        cap.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                try {
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        out.flush();
+                        if (cap.size() < STREAM_CAPTURE_LIMIT) {
+                            cap.write(buf, 0, Math.min(n, STREAM_CAPTURE_LIMIT - cap.size()));
+                        }
                     }
+                } catch (IOException e) {
+                    // 客户端断开（SSE 写出失败）时立即关闭上游流，避免本地模型继续空跑占显存
+                    try { in.close(); } catch (Exception ignore) { /* 已断开 */ }
+                    throw e;
                 }
-                respContent = cap.toString();
+                respContent = cap.toString(StandardCharsets.UTF_8);
                 long[] u = parseUsage(respContent);
                 prompt = u[0]; completion = u[1];
+                BigDecimal cost = guard.calcCost(m.getTier(), prompt, completion);
+                // 流式响应头在数据写完后无法再改，成本改由 SSE 尾帧回传
+                String usageFrame = "data: " + om.writeValueAsString(Map.of(
+                        "object", "jv.usage",
+                        "usage", Map.of("prompt_tokens", prompt, "completion_tokens", completion),
+                        "jv_cost", cost.toPlainString())) + "\n\ndata: [DONE]\n\n";
+                out.write(usageFrame.getBytes(StandardCharsets.UTF_8));
+                out.flush();
             } else {
                 byte[] all = in.readAllBytes();
-                out.write(all);
-                out.flush();
                 respContent = new String(all, StandardCharsets.UTF_8);
                 long[] u = parseUsage(respContent);
                 prompt = u[0]; completion = u[1];
+                response.setHeader("X-Usage-Cost", guard.calcCost(m.getTier(), prompt, completion).toPlainString());
+                out.write(all);
+                out.flush();
             }
         } finally {
             guard.release(key, ticket, prompt + completion);
-            String traceId = guard.recordUsage(key, modelName, m.getTier(), prompt, completion,
+            String usageTraceId = guard.recordUsage(traceId, key, modelName, m.getTier(), prompt, completion,
                     System.currentTimeMillis() - t0,
                     up.statusCode() < 400 ? "success" : "fail", request.getRemoteAddr());
-            logRelay(traceId, modelName, request.getMethod(), path, question, stream,
+            logRelay(usageTraceId, modelName, request.getMethod(), path, question, stream,
                     up.statusCode(), upstreamBody,
                     stream ? buildStreamRespJson(respContent, modelName, prompt, completion) : respContent, "");
         }
@@ -268,6 +307,17 @@ public class RelayController {
                 try {
                     Map<?, ?> frame = om.readValue(payload, Map.class);
                     if (id.isEmpty() && frame.get("id") != null) id = String.valueOf(frame.get("id"));
+                    // Anthropic Messages 流式：message_start / content_block_delta / message_delta
+                    String frameType = frame.get("type") == null ? "" : String.valueOf(frame.get("type"));
+                    if ("message_start".equals(frameType) && frame.get("message") instanceof Map<?, ?> m0) {
+                        if (id.isEmpty() && m0.get("id") != null) id = String.valueOf(m0.get("id"));
+                    } else if ("content_block_delta".equals(frameType) && frame.get("delta") instanceof Map<?, ?> dm) {
+                        if (dm.get("text") instanceof String s) content.append(s);
+                        if (dm.get("thinking") instanceof String s) reasoning.append(s);
+                    } else if ("message_delta".equals(frameType) && frame.get("delta") instanceof Map<?, ?> md
+                            && md.get("stop_reason") != null) {
+                        finish = String.valueOf(md.get("stop_reason"));
+                    }
                     List<?> choices = (List<?>) frame.get("choices");
                     if (choices != null && !choices.isEmpty() && choices.get(0) instanceof Map<?, ?> c) {
                         Object delta = c.get("delta");
@@ -309,7 +359,7 @@ public class RelayController {
 
     /* ===== 记账工具 ===== */
 
-    /** 从响应体解析 usage（OpenAI 兼容；流式取末帧，解析不到按 0 计） */
+    /** 从响应体解析 usage（OpenAI prompt/completion_tokens；Anthropic Messages 用 input/output_tokens 兜底；流式取末帧） */
     private long[] parseUsage(String body) {
         long prompt = 0, completion = 0;
         try {
@@ -317,6 +367,12 @@ public class RelayController {
             while (mp.find()) prompt = Long.parseLong(mp.group(1));
             Matcher mc = P_COMPLETION.matcher(body);
             while (mc.find()) completion = Long.parseLong(mc.group(1));
+            if (prompt == 0 && completion == 0) {
+                Matcher mi = P_INPUT.matcher(body);
+                while (mi.find()) prompt = Long.parseLong(mi.group(1));
+                Matcher mo = P_OUTPUT.matcher(body);
+                while (mo.find()) completion = Long.parseLong(mo.group(1));
+            }
         } catch (Exception ignore) { /* 解析失败按 0 计 */ }
         return new long[]{prompt, completion};
     }
@@ -326,6 +382,12 @@ public class RelayController {
     private String normalizePath(String uri) {
         if (uri.endsWith("/")) uri = uri.substring(0, uri.length() - 1);
         return uri;
+    }
+
+    /** 接受前端 X-Trace-Id（限制字符集避免响应头注入），无效时服务端生成 UUID */
+    private String traceIdOf(HttpServletRequest request) {
+        String v = request.getHeader("X-Trace-Id");
+        return v != null && v.matches("[A-Za-z0-9._:-]{1,128}") ? v : UUID.randomUUID().toString();
     }
 
     private boolean pathAllowed(String urlPathsJson, String path) {
@@ -341,8 +403,36 @@ public class RelayController {
                 }
             } catch (Exception ignore) { /* 非法 JSON 走兜底 */ }
         }
-        if (paths.isEmpty()) paths.add("/chat/completions");
+        if (paths.isEmpty()) {
+            paths.add("/v1/chat/completions");
+            paths.add("/chat/completions");
+        }
         return paths.contains(path);
+    }
+
+    /** 路径级格式优先；path 未声明格式时用模型级默认格式。anthropic 归一化到 claude */
+    private String pickPathFormat(ModelEntity m, String path) {
+        if (m.getUrlPaths() != null && !m.getUrlPaths().isBlank()) {
+            try {
+                List<?> raw = om.readValue(m.getUrlPaths(), List.class);
+                for (Object o : raw) {
+                    if (o instanceof Map<?, ?> p) {
+                        Object pv = p.get("path");
+                        Object fv = p.get("format");
+                        if (pv != null && path.equals(String.valueOf(pv)) && fv != null && !String.valueOf(fv).isBlank()) {
+                            return normalizeFormat(String.valueOf(fv));
+                        }
+                    }
+                }
+            } catch (Exception ignore) { /* 非法 JSON 走模型级兜底 */ }
+        }
+        return normalizeFormat(m.getApiFormat());
+    }
+
+    private String normalizeFormat(String format) {
+        if (format == null || format.isBlank()) return "openai";
+        String v = format.trim().toLowerCase();
+        return "anthropic".equals(v) ? "claude" : v;
     }
 
     private String extractModel(String body) {

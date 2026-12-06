@@ -18,6 +18,7 @@ const router = createRouter({
   history: createWebHistory(base),
   routes: [
     { path: '/kb', component: () => import('./views/Kb.vue') },
+    { path: '/kb-next', component: () => import('./views/KbNext.vue') },
     { path: '/kb-v2', component: () => import('./views/KbV2.vue') },
     { path: '/rag', component: () => import('./views/Rag.vue') },
     { path: '/ocr', component: () => import('./views/Ocr.vue') },
@@ -40,4 +41,8 @@ renderWithQiankun({
   update() {}
 })
 
-if (!window.proxy) { renderApp() }
+if (!window.proxy) {
+  // 独立访问：标记根节点，便于整页铺满样式生效
+  document.documentElement.classList.add('standalone')
+  renderApp()
+}

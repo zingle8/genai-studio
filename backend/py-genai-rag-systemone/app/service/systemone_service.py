@@ -88,18 +88,19 @@ class SystemOneService:
 
     def jev_decide(self, req) -> Dict[str, Any]:
         """POST /v1/systemone：state + questions → answers（noul/score/choice 三形态，带校准置信度）"""
-        import hashlib, json as _json
+        import json as _json
         engine, backend = self.resolve_engine(req.model)
         t0 = time.perf_counter()
         degraded = False
+        questions = self._engine_questions(req.questions, backend)
         try:
             if backend == "laya":
-                raw = engine.predict(req.state, {k: v.model_dump() for k, v in req.questions.items()})
+                raw = engine.predict(req.state, questions)
             else:
                 raw = engine.predict([{"id": req.state_id or "s1", "state": req.state,
-                                       "questions": {k: v.model_dump() for k, v in req.questions.items()}}])
+                                       "questions": questions}])
             norm = self._normalize_answers(raw, req.questions)
-        except Exception:
+        except EngineNotLoadedError:
             degraded = True
             norm = self._stub_answers(req.state, req.questions)
         answers: Dict[str, Any] = {}
@@ -124,6 +125,17 @@ class SystemOneService:
                 "usage": {"input_tokens": state_len // 4, "output_tokens": 0},
                 "stats": {"latency_ms": round((time.perf_counter() - t0) * 1000, 2),
                           "question_count": len(req.questions)}}
+
+    @staticmethod
+    def _engine_questions(questions, backend: str) -> Dict[str, Any]:
+        """Jev 的 noul 即 nanojev 的 boolean；laya 原生支持 noul，保持原样。"""
+        out = {}
+        for qid, q in questions.items():
+            d = q.model_dump() if hasattr(q, "model_dump") else dict(q)
+            if backend != "laya" and d.get("type") == "noul":
+                d["type"] = "boolean"
+            out[qid] = d
+        return out
 
     @staticmethod
     def _stub_answers(state, questions) -> Dict[str, Any]:
@@ -187,16 +199,26 @@ class SystemOneService:
     def _normalize_answers(raw: Dict, questions) -> Dict[str, AnswerResult]:
         """把引擎原始输出规范化为统一 AnswerResult（兼容 laya 的 noul 字段名）"""
         answers: Dict[str, AnswerResult] = {}
-        raw_answers = raw.get("answers", {}) if isinstance(raw, dict) else {}
+        raw_answers: Dict[str, Any] = {}
+        if isinstance(raw, dict):
+            if isinstance(raw.get("answers"), dict):
+                raw_answers.update(raw["answers"])
+            # nanojev 原生返回 {"states":[{"answers":{...}}]}；laya 直接返回 {"answers":{...}}
+            for state in raw.get("states") or []:
+                if isinstance(state, dict) and isinstance(state.get("answers"), dict):
+                    raw_answers.update(state["answers"])
         for qid, a in raw_answers.items():
             if isinstance(a, AnswerResult):
                 answers[qid] = a
                 continue
+            selected = a.get("selected") or a.get("choice")
+            if isinstance(selected, (int, float)):
+                selected = str(selected)
             answers[qid] = AnswerResult(
                 qid=qid,
                 type=a.get("type", "choice"),
                 confidence=float(a.get("confidence", 0.0)),
-                selected=a.get("selected") or a.get("choice"),
+                selected=selected,
                 probability=a.get("probability", a.get("noul")),
                 value=a.get("value"),
                 score=a.get("score", a.get("expected_score")),

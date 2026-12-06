@@ -89,6 +89,41 @@ _RE_H2_START = re.compile(r"<h2\b[^>]*>\s*澳\s*門\s*特\s*別\s*行\s*政\s*�
 _RE_DATE = re.compile(
     rf"^([0-9{_CN_NUM}]{{4}}年)?([0-9{_CN_NUM}]{{1,3}}月)?([0-9{_CN_NUM}]{{1,3}}日)?$")
 _STRUCT_RE = (_RE_ART, _RE_CHAP, _RE_DIV, _RE_SEC)
+# 旧法例的正文页没有正式标题，首个 h3 常是「本法規的詞句已被第X號法律適應化處理」这类
+# 公告行；它不能当法規名，否则会有一批库同名且不可读。
+_RE_NOTICE = re.compile(
+    r"^(本法規的(詞句|內容)已被|經第[^。]{0,40}號法律處理前文本|本法規已被)")
+
+
+def _is_notice(text):
+    return bool(_RE_NOTICE.match((text or "").strip()))
+
+
+def _cn_text(v):
+    """把官方检索返回的 {cn: ...} / 纯字符串统一取中文。"""
+    if isinstance(v, dict):
+        return (v.get("cn") or "").strip()
+    if isinstance(v, str):
+        return v.strip()
+    return ""
+
+
+def _clean_summary(text):
+    """把官方摘要压成可用的法规名：去掉「－－廢止…」等尾巴与句末标点，限长 60 字。"""
+    s = (text or "").strip()
+    s = re.split(r"[－—–-]{2,}", s)[0]        # 「規範…行為－－廢止…」→ 前半句
+    s = re.sub(r"\s+", " ", s).strip(" \t　。；;，,")   # 不动《》，否则会削掉标题右书名号
+    if len(s) > 60:
+        s = s[:60].rstrip("的及與或、，《（(")
+    return s.strip()
+
+
+def _strip_book_title(name):
+    """去掉整体包裹的书名号（只处理首尾成对的情况，保留嵌套的书名号）。"""
+    s = (name or "").strip(" \t　")
+    if s.startswith("《") and s.endswith("》") and s.count("《") == s.count("》"):
+        s = s[1:-1].strip()
+    return s
 
 
 def parse_mo_page(html_src):
@@ -192,7 +227,7 @@ def parse_mo_page(html_src):
 
         # 其它 h3：正文首行 h3 多为公布日期，其后为法规正题
         if in_preamble:
-            if not law_title and not _RE_DATE.match(t):
+            if not law_title and not _RE_DATE.match(t) and not _is_notice(t):
                 law_title = t
         i += 1
 
@@ -202,63 +237,89 @@ def parse_mo_page(html_src):
 
 
 def _law_name(law_title, fallback):
-    """法规名：优先官方正题（页面 h3），去掉书名号等噪声。"""
-    name = (law_title or "").strip().strip("《》 \t　")
-    return name or (fallback or "").strip()
+    """法规名：优先页面正式标题；旧法例没有标题（只有適應化公告）时退回官方摘要。
+
+    页面标题被排版截断时会以「的 / 及 / 《」等结尾或书名号不配对，同样退回摘要。
+    """
+    name = _strip_book_title(law_title)
+    broken = (name.count("《") != name.count("》")
+              or name.endswith(("的", "及", "與", "或", "、", "，", "《", "（", "(")))
+    if name and not _is_notice(name) and not broken:
+        return name
+    alt = _clean_summary(fallback)
+    return alt or name
 
 
-def collect_mo(max_pages=25):
+def enumerate_mo(max_pages=30, passes=3):
+    """枚举现行有效的澳门金融法例标识。
+
+    官方全文检索（Elasticsearch）的深翻页结果不稳定：同一 page 两次请求返回的集合都不同，
+    单轮翻页会静默漏掉法例。这里做多轮扫描按 identifier 取并集，直到某一轮不再新增为止。
+    返回 {identifier: (category_name, name_cn, desc_cn, type_code)}。
+    """
+    found = {}
+    for _ in range(max(1, passes)):
+        added = 0
+        for cat_id, cat_name in MO_CATEGORIES:
+            try:
+                for page in range(1, max_pages + 1):
+                    j = search(category=cat_id, page=page)
+                    items = j.get("data") or []
+                    if not items:
+                        break
+                    for it in items:
+                        ident = it.get("identifier")
+                        if not ident or ident in found:
+                            continue
+                        di = it.get("document_info") or {}
+                        tcode = ((di.get("type") or {}).get("code") or "")
+                        if tcode not in LEGAL_TYPE_CODES:
+                            continue
+                        states = it.get("states") or []
+                        if not any(s in KEEP_STATES for s in states):
+                            continue
+                        found[ident] = (cat_name, _cn_text(it.get("name")),
+                                        _cn_text(it.get("description")), tcode)
+                        added += 1
+                    last = (j.get("meta") or {}).get("last_page", 1)
+                    if page >= last:
+                        break
+                    time.sleep(0.3)
+            except Exception:
+                # 单轮单分类失败不致命，后续轮次会补；最终仍缺失的由调用方兜底
+                continue
+        if added == 0:
+            break
+    return found
+
+
+def collect_mo(max_pages=30, passes=3):
     """按官方金融分类枚举并抓取澳门金融法例正文。"""
-    docs, seen, failed = [], set(), []
-    for cat_id, cat_name in MO_CATEGORIES:
+    catalog = enumerate_mo(max_pages=max_pages, passes=passes)
+    docs, failed = [], []
+    for ident, (cat_name, name_cn, desc, tcode) in catalog.items():
         try:
-            for page in range(1, max_pages + 1):
-                j = search(category=cat_id, page=page)
-                items = j.get("data") or []
-                if not items:
-                    break
-                for it in items:
-                    ident = it.get("identifier")
-                    if not ident or ident in seen:
-                        continue
-                    di = it.get("document_info") or {}
-                    tcode = ((di.get("type") or {}).get("code") or "")
-                    if tcode not in LEGAL_TYPE_CODES:
-                        continue
-                    states = it.get("states") or []
-                    if not any(s in KEEP_STATES for s in states):
-                        continue
-                    seen.add(ident)
-                    name_cn = (it.get("name") or {}).get("cn") or ""
-                    desc = (it.get("description") or {}).get("cn") or ""
-                    try:
-                        page_html = _http_text(DOC_PAGE.format(identifier=ident))
-                    except Exception as e:
-                        failed.append((name_cn, f"正文抓取失败 {type(e).__name__}: {e}"))
-                        continue
-                    chapters, total, law_title, law_no, preamble = parse_mo_page(page_html)
-                    if not total:
-                        failed.append((name_cn, "未解析出条文"))
-                        continue
-                    docs.append({
-                        "jurisdiction": "澳門",
-                        "law": _law_name(law_title, desc or name_cn),
-                        "law_no": law_no or name_cn,
-                        "law_desc": desc,
-                        "category": cat_name,
-                        "identifier": ident,
-                        "type_code": tcode,
-                        "source_url": DOC_PAGE.format(identifier=ident),
-                        "article_count": total,
-                        "chapters": chapters,
-                    })
-                    time.sleep(0.2)
-                last = (j.get("meta") or {}).get("last_page", 1)
-                if page >= last:
-                    break
-                time.sleep(0.3)
+            page_html = _http_text(DOC_PAGE.format(identifier=ident))
         except Exception as e:
-            failed.append((cat_name, f"{type(e).__name__}: {e}"))
+            failed.append((name_cn, f"正文抓取失败 {type(e).__name__}: {e}"))
+            continue
+        chapters, total, law_title, law_no, preamble = parse_mo_page(page_html)
+        if not total:
+            failed.append((name_cn, "未解析出条文"))
+            continue
+        docs.append({
+            "jurisdiction": "澳門",
+            "law": _law_name(law_title, desc or name_cn),
+            "law_no": law_no or name_cn,
+            "law_desc": desc,
+            "category": cat_name,
+            "identifier": ident,
+            "type_code": tcode,
+            "source_url": DOC_PAGE.format(identifier=ident),
+            "article_count": total,
+            "chapters": chapters,
+        })
+        time.sleep(0.2)
     return docs, failed
 
 

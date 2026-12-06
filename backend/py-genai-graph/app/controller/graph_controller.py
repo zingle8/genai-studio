@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """图谱接口层（controller）：路由定义，业务委托 service（create_routers 工厂，风格同 infer）"""
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.dto.graph_dto import (
     AiCommandIn, EdgeIn, EntityIn, ExecuteIn, GraphIn, NodeIn, QueryIn, SceneIn, SpaceIn, VersionIn,
@@ -262,8 +262,13 @@ def create_routers(service):
 
     # ===== V2 工作台：AI 命令生成 / 预览确认执行 / 审计 =====
     @router.post("/api/graphs/{gid}/ai-command")
-    async def graph_ai_command(gid: int, b: AiCommandIn):
-        return {"code": 0, "data": service.ai_command(gid, b)}
+    def graph_ai_command(gid: int, b: AiCommandIn, request: Request):
+        # 同步函数：模型调用可能耗时数十秒，交给线程池避免阻塞事件循环
+        return {"code": 0, "data": service.ai_command(
+            gid, b,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
 
     @router.post("/api/graphs/{gid}/execute")
     async def graph_execute(gid: int, b: ExecuteIn):

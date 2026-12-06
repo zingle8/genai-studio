@@ -38,12 +38,10 @@ export default defineConfig({
       '/api/perms': 'http://localhost:38088',
       // 接口文档 jv-genai-docs
       '/api/docs': 'http://localhost:38096',
-      // API Key 可用列表（jv-genai-apikey，体验中心子应用经基座访问时需要）
+      // API Key 可用列表 + 开发者中心（jv-genai-apikey）
       '/api/apikeys': 'http://localhost:38091',
       // 模型路由直连（jv-genai-router，体验中心子应用经基座访问时需要）
       '/v1': 'http://localhost:38100',
-      // 开发者中心（fe-admin 相关后端）
-      '/api/apikeys': 'http://localhost:38091',
       '/api/billing': 'http://localhost:38092',
       '/api/costs': 'http://localhost:38093',
       '/api/logs': 'http://localhost:38094'

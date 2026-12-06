@@ -5,10 +5,12 @@ import com.zimo.genai.chats.entity.ChatMessageAction;
 import com.zimo.genai.chats.entity.ChatSession;
 import com.zimo.genai.chats.mapper.ChatMapper;
 import com.zimo.genai.comm.api.Result;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,8 +65,11 @@ public class ChatController {
         return Result.ok(Map.of("id", id, "pinned", pinned));
     }
 
+    @Transactional
     @DeleteMapping("/{id}")
     public Result<Object> delete(@PathVariable Long id) {
+        mapper.deleteActionsBySession(id);
+        mapper.deleteMessagesBySession(id);
         mapper.deleteSession(id);
         return Result.ok(Map.of("id", id));
     }
@@ -75,6 +80,7 @@ public class ChatController {
     }
 
     /** 发送消息（演示回复，已由前端真实调用替代，接口保留兼容） */
+    @Transactional
     @PostMapping("/{id}/messages")
     public Result<Object> send(@PathVariable Long id, @RequestBody Map<String, String> body) {
         String content = body.get("content");
@@ -91,6 +97,7 @@ public class ChatController {
         bot.setContent("（演示回复，体验中心已改为直连模型路由）已收到：「" + content + "」\n"
                 + "— " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
         mapper.insertMessage(bot);
+        mapper.touchSession(id);
 
         return Result.ok(List.of(user, bot));
     }
@@ -100,17 +107,19 @@ public class ChatController {
      * 轮次区分 = trace_id（一次提问 + N 个模型回复共用同一 trace_id）
      * body: { messages: [{role, content, model?, traceId?, promptTokens?, completionTokens?, cost?}] }
      */
+    @Transactional
     @PostMapping("/{id}/messages/batch")
     public Result<Object> saveBatch(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         Object raw = body.get("messages");
         if (!(raw instanceof List<?> list) || list.isEmpty()) return Result.fail(400, "messages 不能为空");
+        List<ChatMessage> batch = new ArrayList<>();
         for (Object o : list) {
             if (!(o instanceof Map<?, ?> m)) continue;
+            Object content = m.get("content");
+            if (content == null || String.valueOf(content).isBlank()) continue;
             ChatMessage msg = new ChatMessage();
             msg.setSessionId(id);
             msg.setRole(m.get("role") == null ? "user" : String.valueOf(m.get("role")));
-            Object content = m.get("content");
-            if (content == null || String.valueOf(content).isBlank()) continue;
             msg.setContent(String.valueOf(content));
             Object reasoning = m.get("reasoningContent");
             msg.setReasoningContent(reasoning == null || String.valueOf(reasoning).isBlank()
@@ -122,9 +131,37 @@ public class ChatController {
             msg.setDurationMs(m.get("durationMs") instanceof Number n ? n.intValue() : 0);
             msg.setCost(m.get("cost") instanceof Number n
                     ? java.math.BigDecimal.valueOf(n.doubleValue()) : java.math.BigDecimal.ZERO);
-            mapper.insertMessage(msg);
+            batch.add(msg);
         }
-        return Result.ok(Map.of("saved", list.size()));
+        if (batch.isEmpty()) return Result.ok(Map.of("saved", 0));
+        int saved = mapper.insertMessages(batch);
+        mapper.touchSession(id);
+        return Result.ok(Map.of("saved", saved));
+    }
+
+    /** 重新生成：原位更新某条 assistant 回复，不新增消息行 */
+    @PutMapping("/{id}/messages/{messageId}")
+    public Result<Object> updateMessage(@PathVariable Long id, @PathVariable Long messageId,
+                                        @RequestBody Map<String, Object> body) {
+        String content = str(body.get("content"));
+        if (content.isBlank()) return Result.fail(400, "消息内容不能为空");
+        ChatMessage m = new ChatMessage();
+        m.setId(messageId);
+        m.setSessionId(id);
+        m.setContent(content);
+        m.setReasoningContent(str(body.get("reasoningContent")));
+        m.setModel(str(body.get("model")));
+        m.setTraceId(str(body.get("traceId")));
+        m.setPromptTokens(intOf(body.get("promptTokens")));
+        m.setCompletionTokens(intOf(body.get("completionTokens")));
+        m.setDurationMs(intOf(body.get("durationMs")));
+        Object cost = body.get("cost");
+        m.setCost(cost instanceof Number n ? java.math.BigDecimal.valueOf(n.doubleValue())
+                : new java.math.BigDecimal(str(cost).isEmpty() ? "0" : str(cost)));
+        int updated = mapper.updateMessage(m);
+        if (updated == 0) return Result.fail(404, "消息不存在或不是 assistant 回复");
+        mapper.touchSession(id);
+        return Result.ok(Map.of("id", messageId, "updated", updated));
     }
 
     /** 按轮次查询消息（trace_id 关联一次提问与 N 个模型回复） */
@@ -172,5 +209,9 @@ public class ChatController {
 
     private String str(Object o) {
         return o == null ? "" : String.valueOf(o);
+    }
+
+    private int intOf(Object o) {
+        return o instanceof Number n ? n.intValue() : 0;
     }
 }

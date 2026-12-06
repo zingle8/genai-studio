@@ -341,6 +341,18 @@ svg { flex-shrink: 0; }
   margin: 0 auto;
 }
 
+/* 铺满模式（知识库新版工作台）：保留与其它菜单一致的页面留白，撑满内容区高度，内部自行滚动 */
+.content.content-fill {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.content.content-fill > * { flex: 1; min-height: 0; }
+
+/* 独立访问（未挂载到基座）时保证根节点有确定高度 */
+html.standalone #app { height: 100%; }
+
 .page-header {
   display: flex;
   align-items: flex-start;

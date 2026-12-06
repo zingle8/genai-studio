@@ -258,21 +258,28 @@ def ingest_legal_doc(space_id, legal_doc, db_type="pg", domain_tag="金融法律
             "created": created, "backend": backend, "vectors": vecs}
 
 
-def ingest_all(legal_docs, db_type="pg", space_id=None, domain_tag="金融法律法规"):
+def ingest_all(legal_docs, db_type="pg", space_id=None, domain_tag="金融法律法规", progress=None):
     """批量入库，返回统计与逐条结果。
 
     space_id 为空时默认使用「金融法律法规」空间。
+    progress(done, total, label) 可选：每入库一部法律回调一次，供任务进度展示。
     """
     if space_id is None:
         space_id = ensure_legal_space()
     results, total_chunks, failed = [], 0, []
-    for doc in legal_docs:
+    total = len(legal_docs)
+    for i, doc in enumerate(legal_docs):
         try:
             r = ingest_legal_doc(space_id, doc, db_type, domain_tag)
             results.append(r)
             total_chunks += r["chunks"]
         except Exception as e:
             failed.append((doc.get("law"), f"{type(e).__name__}: {e}"))
+        if progress:
+            try:
+                progress(i + 1, total, doc.get("law") or "")
+            except Exception:
+                pass
     space_name = storage.one("SELECT name FROM tb_kb_space WHERE id=?", (space_id,))
     return {"spaceId": space_id,
             "spaceName": space_name["name"] if space_name else "",

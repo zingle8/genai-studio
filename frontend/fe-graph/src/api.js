@@ -1,5 +1,6 @@
 
 /** qiankun 环境直连后端（独立访问走 vite 代理） */
+import { genaiHeaders } from './utils/aiContext'
 const IS_QK = true  // 后端已开 CORS，统一直连后端端口
 const GBASES = {
   '/api/graph': IS_QK ? 'http://localhost:38137' : '',
@@ -16,12 +17,18 @@ export async function api(path, options = {}) {
   const opts = options.body && typeof options.body === 'object' && !(options.body instanceof FormData)
     ? { ...options, body: JSON.stringify(options.body) }
     : options
-  const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) }
+  const headers = {
+    'Content-Type': 'application/json',
+    ...genaiHeaders(),
+    ...(token ? { Authorization: token } : {}),
+    ...(opts.headers || {})
+  }
+  const { headers: _ignored, ...rest } = opts
   // qiankun 首次激活子应用时偶发网络失败/5xx，自动重试 1 次（POST/PUT/DELETE 不重试避免重复写）
   const canRetry = !options.method || options.method.toUpperCase() === 'GET'
   for (let attempt = 0; attempt < (canRetry ? 2 : 1); attempt++) {
     try {
-      const res = await fetch(path, { headers, ...opts })
+      const res = await fetch(path, { ...rest, headers })
       if (res.status >= 500 && canRetry && attempt === 0) continue
       return await res.json()
     } catch (e) {
@@ -57,6 +64,11 @@ export async function graphSceneCreate(gid, body) { return api(gpath(`/api/graph
 export async function graphSceneDelete(gid, sid) { return api(gpath(`/api/graphs/v2/${gid}/scenes/${sid}`), { method: 'DELETE' }) }
 export async function graphShortestPath(gid, from, to) { return api(gpath(`/api/graphs/v2/${gid}/shortest-path?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)) }
 export async function graphNeighbors(gid, nid, depth = 1) { return api(gpath(`/api/graphs/v2/${gid}/nodes/${nid}/neighbors?depth=${depth}`)) }
+export async function graphNeighborhood(gid, nids = [], depth = 1) {
+  return api(gpath(`/api/graphs/v2/${gid}/neighborhood?nids=${encodeURIComponent((nids || []).join(','))}&depth=${depth}`))
+}
+export async function graphVersions(gid) { return api(gpath(`/api/graphs/v2/${gid}/versions`)) }
+export async function graphVersionRestore(gid, no) { return api(gpath(`/api/graphs/v2/${gid}/versions/${no}/restore`), { method: 'POST' }) }
 export async function graphQuery(gid, cypher) { return api(gpath(`/api/graphs/v2/${gid}/query`), { method: 'POST', body: { cypher } }) }
 export async function graphStats(gid) { return api(gpath(`/api/graphs/v2/${gid}/stats`)) }
 export async function graphExport(gid, nodeIds = []) { return api(gpath(`/api/graphs/v2/${gid}/export?node_ids=${encodeURIComponent((nodeIds || []).join(','))}`)) }

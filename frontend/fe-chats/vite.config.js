@@ -12,6 +12,8 @@ export default defineConfig({
       '/api/prompts': 'http://localhost:38089',
       // API Key 可用列表（jv-genai-apikey）
       '/api/apikeys': 'http://localhost:38091',
+      // 知识库（py-genai-knowledgebase，调试模式知识库检索）
+      '/api/kb': 'http://localhost:38126',
       // 模型路由（jv-genai-router，体验中心三模式直连）
       '/v1': 'http://localhost:38100'
     },

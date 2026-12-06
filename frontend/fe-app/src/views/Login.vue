@@ -107,9 +107,10 @@
 
 <script setup>
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, getUser } from '../api'
 
+const route = useRoute()
 const router = useRouter()
 const username = ref('admin')
 const password = ref('Admin@123')
@@ -148,7 +149,8 @@ async function submit(u, p) {
         role: res.data.role
       }
       localStorage.setItem('genai_user', JSON.stringify(user))
-      router.push('/home')
+      const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+      router.push(redirect && redirect.startsWith('/') ? redirect : '/home')
     } else {
       error.value = res.message || '登录失败（需网关平台用户服务可用）'
     }

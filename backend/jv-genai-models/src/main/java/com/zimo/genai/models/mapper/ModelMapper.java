@@ -36,6 +36,10 @@ public interface ModelMapper {
     @Select("SELECT id, name, real_name AS realName, provider, vendor, api_format AS apiFormat, base_url AS baseUrl, url_paths AS urlPaths, category, tier, context_len AS contextLen, max_tokens AS maxTokens, top_p AS topP, top_k AS topK, temperature, status FROM tb_model_info WHERE id = #{id}")
     ModelEntity selectById(@Param("id") Long id);
 
+    /** 含明文 api_key：仅供服务端连通性探测使用，不得直接返回给前端 */
+    @Select("SELECT id, name, real_name AS realName, provider, vendor, api_format AS apiFormat, base_url AS baseUrl, api_key AS apiKey, url_paths AS urlPaths, category, tier, context_len AS contextLen, max_tokens AS maxTokens, top_p AS topP, top_k AS topK, temperature, status FROM tb_model_info WHERE id = #{id}")
+    ModelEntity selectWithKey(@Param("id") Long id);
+
 
     @Insert("INSERT INTO tb_model_info(name, real_name, provider, vendor, api_format, base_url, api_key, url_paths, category, tier, context_len, max_tokens, top_p, top_k, temperature, status, description, detail) "
             + "VALUES(#{name}, #{realName}, #{provider}, #{vendor}, #{apiFormat}, #{baseUrl}, #{apiKey}, #{urlPaths}, #{category}, #{tier}, #{contextLen}, #{maxTokens}, #{topP}, #{topK}, #{temperature}, #{status}, #{description}, #{detail})")

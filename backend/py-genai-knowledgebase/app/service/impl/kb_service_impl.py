@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 """知识库业务实现（service/impl）：空间/库/文档/检索的编排与多存储后端路由（es/pg）"""
 import json
+import re
 
 from fastapi import HTTPException
 
 from app.config.settings import settings
 from app.mapper import kb_mapper as storage
+from app.common import llm_client
+from app.common.security import fill_db_config, mask_db_config
 from app.service.kb_service import KbService
 
 
@@ -43,7 +46,12 @@ class KbServiceImpl(KbService):
             "rerankerModels": ["bge-reranker-v2-m3", "bge-reranker-large", "（无）"]
         }
 
-    def ping(self, db_type: str, db_config: str) -> dict:
+    def ping(self, db_type: str, db_config: str, kid: int = 0) -> dict:
+        # 编辑场景下前端回传的是掩码配置，先用库里的真实值回填再连
+        if kid and db_config:
+            old = storage.one("SELECT db_config FROM tb_kb WHERE id=?", (kid,))
+            if old:
+                db_config = fill_db_config(db_config, old.get("db_config"))
         cfg = storage.jload(db_config, {})
         if db_type == "es":
             ok = storage.es_ping(cfg)
@@ -52,6 +60,39 @@ class KbServiceImpl(KbService):
             ok = storage.pg_ping(cfg)
             return {"ok": ok, "message": "PG 连接成功" if ok else "PG 连接失败（检查地址/凭据/库名）"}
         return {"ok": True, "message": "内置存储无需连接"}
+
+    # ===== 召回过滤：停用的文档 / 分块只退出检索，不删除数据 =====
+    def _active_doc_ids(self, kid: int):
+        rows = storage.rows(
+            "SELECT id FROM tb_kb_doc WHERE kb_id=? AND COALESCE(status,'ready')<>'off'", (kid,))
+        return {r["id"] for r in rows}
+
+    def _off_chunk_pairs(self, kid: int):
+        rows = storage.rows(
+            "SELECT doc_id, idx FROM tb_kb_chunk WHERE kb_id=? AND COALESCE(chunk_status,'indexed')='off'",
+            (kid,))
+        return {(r["doc_id"], r["idx"]) for r in rows}
+
+    def _off_chunk_ids(self, kid: int):
+        rows = storage.rows(
+            "SELECT id FROM tb_kb_chunk WHERE kb_id=? AND COALESCE(chunk_status,'indexed')='off'", (kid,))
+        return {str(r["id"]) for r in rows}
+
+    def _filter_hits(self, kid: int, hits):
+        active = self._active_doc_ids(kid)
+        off_pairs = self._off_chunk_pairs(kid)
+        off_ids = self._off_chunk_ids(kid)
+        out = []
+        for h in hits or []:
+            did = h.get("docId", h.get("doc_id"))
+            if did is not None and did not in active:
+                continue
+            if (did, h.get("idx")) in off_pairs:
+                continue
+            if str(h.get("chunkId") or "") in off_ids:
+                continue
+            out.append(h)
+        return out
 
     # ===== 知识空间 =====
     def space_list(self) -> list:
@@ -74,7 +115,7 @@ class KbServiceImpl(KbService):
     # ===== 知识库 =====
     @staticmethod
     def _chunk_count(k) -> int:
-        """按存储后端统计分块总数（内置/ES/PG）"""
+        """分块总数：优先存储后端真实计数（单库场景），失败再用文档表 chunks 汇总兜底"""
         try:
             if k.get("db_type") == "es":
                 return storage.es_req(k, "GET", f"/kb_{k['id']}/_count").get("count", 0)
@@ -86,8 +127,11 @@ class KbServiceImpl(KbService):
                         return cur.fetchone()[0]
                 finally:
                     conn.close()
-            return storage.one("SELECT COUNT(*) n FROM tb_kb_chunk WHERE doc_id IN "
-                               "(SELECT id FROM tb_kb_doc WHERE kb_id=?)", (k["id"],))["n"]
+        except Exception:
+            pass
+        try:
+            return int(storage.one("SELECT COALESCE(SUM(chunks),0) n FROM tb_kb_doc WHERE kb_id=?",
+                                   (k["id"],))["n"] or 0)
         except Exception:
             return 0
 
@@ -96,14 +140,28 @@ class KbServiceImpl(KbService):
         if space_id:
             where, args = "WHERE space_id=?", [space_id]
         kbs = storage.rows(f"SELECT * FROM tb_kb {where} ORDER BY id DESC", args)
+        if not kbs:
+            return []
+        # 一次聚合查询算出全部计数：逐个 COUNT 每次都会新建 MySQL 连接，
+        # 80+ 个库时会拖到数秒；存储连通性改为只在详情页实时探测。
+        ids = [k["id"] for k in kbs]
+        ph = ",".join("?" * len(ids))
+        docs = {}
+        for r in storage.rows(
+                f"SELECT kb_id, COUNT(*) n, COALESCE(SUM(chunks),0) chunks FROM tb_kb_doc "
+                f"WHERE kb_id IN ({ph}) GROUP BY kb_id", tuple(ids)):
+            docs[r["kb_id"]] = (r["n"], int(r["chunks"] or 0))
+        spaces = {r["id"]: r["name"] for r in storage.rows("SELECT id, name FROM tb_kb_space")}
         for k in kbs:
-            k["docCount"] = storage.one("SELECT COUNT(*) n FROM tb_kb_doc WHERE kb_id=?", (k["id"],))["n"]
-            k["spaceName"] = (storage.one("SELECT name FROM tb_kb_space WHERE id=?", (k.get("space_id", 0),)) or {}).get("name", "")
-            k["chunkCount"] = self._chunk_count(k)
-            if k.get("db_type") == "es":
-                k["dbOk"] = storage.es_ping(storage.es_cfg(k))
-            elif k.get("db_type") == "pg":
-                k["dbOk"] = storage.pg_ping(storage.jload(k.get("db_config"), {}))
+            doc_n, chunk_n = docs.get(k["id"], (0, 0))
+            k["docCount"] = doc_n
+            # 分块数取文档表的 chunks 汇总：MySQL 分块表只存部分元数据，
+            # 对 PG/ES 库会明显少算；逐库连存储后端又太慢
+            k["chunkCount"] = chunk_n
+            k["spaceName"] = spaces.get(k.get("space_id") or 0, "")
+            k["dbOk"] = True   # 列表不做逐库连通性探测（会拖慢整页），详情接口返回真实结果
+            # 口令不出后端：下发前统一掩码
+            k["db_config"] = mask_db_config(k.get("db_config"))
         return kbs
 
     @staticmethod
@@ -135,16 +193,25 @@ class KbServiceImpl(KbService):
         if b.db_type == "pg" and not storage.pg_ping(storage.jload(b.db_config, {})):
             raise HTTPException(400, "PG 连接失败，请检查地址/凭据/库名")
         nid = storage.run(
-            "INSERT INTO tb_kb(name, description, space_id, db_type, db_config, kb_type, chunk_mode, chunk_len, embedding_model, reranker_model) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tb_kb(name, description, space_id, db_type, db_config, kb_type, chunk_mode, chunk_len, "
+            "overlap, index_method, meta_filter, embedding_model, reranker_model) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (b.name.strip(), b.description, b.space_id, b.db_type, b.db_config, b.kb_type,
-             b.chunk_mode, b.chunk_len, b.embedding_model, b.reranker_model))
+             b.chunk_mode, b.chunk_len, b.overlap, b.index_method, 1 if b.meta_filter else 0,
+             b.embedding_model, b.reranker_model))
         if b.db_type == "es":
             try:
                 storage.es_ensure_index(storage.one("SELECT * FROM tb_kb WHERE id=?", (nid,)), nid)
             except Exception:
                 pass
-        return storage.one("SELECT * FROM tb_kb WHERE id=?", (nid,))
+        return self._kb_out(storage.one("SELECT * FROM tb_kb WHERE id=?", (nid,)))
+
+    @staticmethod
+    def _kb_out(k):
+        """单个知识库出参统一掩码"""
+        if k:
+            k["db_config"] = mask_db_config(k.get("db_config"))
+        return k
 
     def kb_update(self, kid: int, b) -> dict:
         old = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
@@ -153,26 +220,30 @@ class KbServiceImpl(KbService):
         self._require_space(b.space_id)
         self._require_db_type(b)
         self._require_kb_type(b)
+        # 前端回传的掩码口令用库里真实值回填；切换存储类型时不跨类型复用
+        db_config = b.db_config
+        if b.db_type == old.get("db_type"):
+            db_config = fill_db_config(db_config, old.get("db_config"))
         storage.run(
-            "UPDATE tb_kb SET name=?, description=?, space_id=?, db_type=?, db_config=?, kb_type=?, chunk_mode=?, chunk_len=?, embedding_model=?, reranker_model=? WHERE id=?",
-            (b.name.strip(), b.description, b.space_id, b.db_type, b.db_config, b.kb_type,
-             b.chunk_mode, b.chunk_len, b.embedding_model, b.reranker_model, kid))
-        return storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+            "UPDATE tb_kb SET name=?, description=?, space_id=?, db_type=?, db_config=?, kb_type=?, "
+            "chunk_mode=?, chunk_len=?, overlap=?, index_method=?, meta_filter=?, "
+            "embedding_model=?, reranker_model=? WHERE id=?",
+            (b.name.strip(), b.description, b.space_id, b.db_type, db_config, b.kb_type,
+             b.chunk_mode, b.chunk_len, b.overlap, b.index_method, 1 if b.meta_filter else 0,
+             b.embedding_model, b.reranker_model, kid))
+        return self._kb_out(storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,)))
 
     def kb_delete(self, kid: int) -> None:
         k = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
         if k:
+            storage.delete_kb_storage(k, kid)
             storage.run("DELETE FROM tb_kb_chunk WHERE kb_id=?", (kid,))
             storage.run("DELETE FROM tb_kb_doc WHERE kb_id=?", (kid,))
             storage.run("DELETE FROM tb_kb WHERE id=?", (kid,))
-            if k.get("db_type") == "es":
-                try:
-                    storage.es_req(k, "DELETE", "/kb_%d" % kid)
-                except Exception:
-                    pass
 
     # ===== 文档 =====
-    def doc_add(self, kid: int, name: str, text: str, file_bytes: bytes | None, filename: str = "") -> dict:
+    def doc_add(self, kid: int, name: str, text: str, file_bytes: bytes | None, filename: str = "",
+                chunk_mode: str = "", chunk_len: int = 0, overlap: int = -1) -> dict:
         kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
         if not kb:
             raise HTTPException(404, "知识库不存在")
@@ -180,7 +251,12 @@ class KbServiceImpl(KbService):
         text, parse_type, parse_note = storage.parse_upload(filename or name, file_bytes, text)
         if not text.strip():
             raise HTTPException(400, "文档内容为空（文件解析后无有效文本）")
-        chunks = storage.split_text(text, kb.get("chunk_mode") or "paragraph", kb.get("chunk_len") or 500)
+        mode = (chunk_mode or "").strip() or kb.get("chunk_mode") or "paragraph"
+        if mode not in ("paragraph", "fixed", "sentence"):
+            mode = "paragraph"
+        size = max(50, min(int(chunk_len or kb.get("chunk_len") or 500), 4000))
+        ov = int(kb.get("overlap") or 0) if int(overlap) < 0 else int(overlap)
+        chunks = storage.split_text(text, mode, size, max(0, min(ov, size - 1)))
         metadata = {"parse_type": parse_type}
         if parse_note:
             metadata["parse_note"] = parse_note
@@ -194,18 +270,72 @@ class KbServiceImpl(KbService):
             raise HTTPException(400, f"分块写入 {kb.get('db_type')} 失败：{e}")
         return {"id": did, "name": name, "chunks": len(chunks), "size": len(text),
                 "backend": kb.get("db_type"), "parse_type": parse_type,
-                "parse_note": parse_note, "parse_backend": backend}
+                "parse_note": parse_note, "parse_backend": backend,
+                "chunk_mode": mode, "chunk_len": size,
+                "overlap": max(0, min(ov, size - 1))}
 
-    def doc_list(self, kid: int, page: int = 1, size: int = 10) -> dict:
-        """文档列表（分页），并富化 空间ID/空间名、知识库ID/知识库名 字段"""
+    def doc_preview(self, kid: int, name: str, text: str, file_bytes: bytes | None,
+                    filename: str = "", chunk_mode: str = "", chunk_len: int = 0,
+                    overlap: int = -1, limit: int = 8) -> dict:
+        """上传前预览：解析文件 + 按知识库当前切分参数试切，不写库。"""
+        kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if not kb:
+            raise HTTPException(404, "知识库不存在")
+        text, parse_type, parse_note = storage.parse_upload(filename or name, file_bytes, text)
+        if not text.strip():
+            raise HTTPException(400, "文档内容为空（文件解析后无有效文本）")
+        mode = (chunk_mode or "").strip() or kb.get("chunk_mode") or "paragraph"
+        if mode not in ("paragraph", "fixed", "sentence"):
+            mode = "paragraph"
+        size = int(chunk_len or kb.get("chunk_len") or 500)
+        size = max(50, min(size, 4000))
+        ov = int(kb.get("overlap") or 0) if int(overlap) < 0 else int(overlap)
+        ov = max(0, min(ov, size - 1))
+        chunks = storage.split_text(text, mode, size, ov)
+        n = max(1, min(int(limit or 8), 20))
+        preview = [{"idx": i, "chars": len(c), "content": c[:400]} for i, c in enumerate(chunks[:n])]
+        return {
+            "name": name, "parse_type": parse_type, "parse_note": parse_note,
+            "chars": len(text), "chunk_count": len(chunks),
+            "chunk_mode": mode, "chunk_len": size, "overlap": ov,
+            "avg_chars": (len(text) // len(chunks)) if chunks else 0,
+            "preview": preview, "truncated": len(chunks) > n,
+        }
+
+    def doc_list(self, kid: int, page: int = 1, size: int = 10, status: str = "", q: str = "",
+                 source: str = "", tag: str = "", folder: str = "", sens: str = "") -> dict:
+        """文档列表（服务端分页 + 状态/关键词/来源/目录/密级/标签筛选），并富化空间与知识库字段"""
         kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
         if not kb:
             raise HTTPException(404, "知识库不存在")
         sp = storage.one("SELECT name FROM tb_kb_space WHERE id=?", (kb.get("space_id") or 0,))
-        total = storage.one("SELECT COUNT(*) AS c FROM tb_kb_doc WHERE kb_id=?", (kid,))["c"]
+        where, args = ["kb_id=?"], [kid]
+        if status:
+            where.append("status=?")
+            args.append(status)
+        if q:
+            where.append("(name LIKE ? OR metadata LIKE ?)")
+            args.extend([f"%{q}%", f"%{q}%"])
+        if source:
+            where.append("source=?")
+            args.append(source)
+        if tag:
+            # 标签是 JSON 数组：按元素精确匹配，否则 "复核" 会误命中 "已复核"
+            where.append("(JSON_VALID(metadata) AND JSON_CONTAINS(metadata, ?, '$.tags'))")
+            args.append(json.dumps(tag, ensure_ascii=False))
+        # 目录 / 密级按 JSON 字段值精确比对，避免 "内部" 误命中 "内部-机密"
+        for key, value in (("folder", folder), ("sens", sens)):
+            if not value:
+                continue
+            where.append("(JSON_VALID(metadata) AND "
+                         "CASE WHEN JSON_VALID(metadata) "
+                         "THEN JSON_UNQUOTE(JSON_EXTRACT(metadata, ?)) END = ?)")
+            args.extend([f"$.{key}", value])
+        clause = " AND ".join(where)
+        total = storage.one(f"SELECT COUNT(*) AS c FROM tb_kb_doc WHERE {clause}", tuple(args))["c"]
         rows = storage.rows(
             "SELECT id, name, source, size, chunk_size, chunks, status, created_at, metadata FROM tb_kb_doc "
-            "WHERE kb_id=? ORDER BY id DESC LIMIT ? OFFSET ?", (kid, size, (page - 1) * size))
+            f"WHERE {clause} ORDER BY id DESC LIMIT ? OFFSET ?", (*args, size, (max(1, page) - 1) * size))
         enrich = {
             "kbId": kid, "kbName": kb.get("name"),
             "spaceId": kb.get("space_id"), "spaceName": sp.get("name") if sp else "",
@@ -242,6 +372,7 @@ class KbServiceImpl(KbService):
         if not kb:
             raise HTTPException(404, "知识库不存在")
         hits, backend = self._search_kw_one(kb, q, top_k)
+        storage.record_hits(kid, q, hits)
         return {"hits": hits, "backend": backend}
 
     def _search_kw_one(self, kb, q, top_k):
@@ -250,16 +381,22 @@ class KbServiceImpl(KbService):
         t = kb.get("db_type", "pg")
         if t in ("es", "pg"):
             try:
-                return storage.search_chunks(kb, kid, q, top_k)
+                hits, backend = storage.search_chunks(kb, kid, q, top_k)
+                return self._filter_hits(kid, hits), backend
             except Exception as e:
                 # 后端不可用时降级到内置 MySQL 分块，保证问答/文档仍可检索
                 try:
-                    return storage.search_chunks({"db_type": "mysql"}, kid, q, top_k)
+                    hits, backend = storage.search_chunks({"db_type": "mysql"}, kid, q, top_k)
+                    return self._filter_hits(kid, hits), backend
                 except Exception:
                     raise HTTPException(400, f"{t} 检索失败：{e}")
         # 内置：多词关键词打分
         terms = [x for x in q.replace("，", " ").replace("。", " ").split() if x] or [q.strip()]
-        chunks = storage.rows("SELECT id, doc_id, idx, content FROM tb_kb_chunk WHERE kb_id=?", (kid,))
+        active = self._active_doc_ids(kid)
+        off_pairs = self._off_chunk_pairs(kid)
+        chunks = [c for c in storage.rows(
+            "SELECT id, doc_id, idx, content FROM tb_kb_chunk WHERE kb_id=?", (kid,))
+            if c["doc_id"] in active and (c["doc_id"], c["idx"]) not in off_pairs]
         scored = []
         for c in chunks:
             score = sum(c["content"].lower().count(x.lower()) for x in terms)
@@ -271,7 +408,8 @@ class KbServiceImpl(KbService):
         return scored[:top_k], "mysql"
 
     def search_multi(self, space_id: int = 0, kb_id: int = 0, q: str = "", top_k: int = 5, mode: str = "kw") -> dict:
-        """跨空间/跨库聚合检索，结果带空间/知识库字段"""
+        """跨空间/跨库聚合检索：kw / sem / hybrid（兼容 keyword / semantic）"""
+        mode = {"keyword": "kw", "semantic": "sem"}.get(mode, mode)
         where, args = "", []
         if kb_id:
             where, args = "WHERE id=?", [kb_id]
@@ -280,6 +418,11 @@ class KbServiceImpl(KbService):
         kbs = storage.rows(f"SELECT * FROM tb_kb {where} ORDER BY id DESC", args)
         if mode == "sem":
             return self._search_sem_multi(kbs, q, top_k)
+        if mode == "hybrid":
+            return self._search_hybrid_multi(kbs, q, top_k)
+        return self._search_kw_multi(kbs, q, top_k)
+
+    def _search_kw_multi(self, kbs, q: str, top_k: int) -> dict:
         scored = []
         for kb in kbs:
             try:
@@ -287,11 +430,40 @@ class KbServiceImpl(KbService):
             except HTTPException:
                 continue
             meta = self._kb_meta(kb)
+            storage.record_hits(kb["id"], q, hits)
             for h in hits:
                 h.update(meta)
                 scored.append(h)
         scored.sort(key=lambda x: -x["score"])
         return {"hits": scored[:top_k], "backend": "multi-kw"}
+
+    def _search_hybrid_multi(self, kbs, q: str, top_k: int) -> dict:
+        """关键词 + 语义融合：按 chunk 去重，分别归一化后 45/55 加权。语义不可用时降级为关键词。"""
+        kw = self._search_kw_multi(kbs, q, max(top_k * 3, 10))["hits"]
+        try:
+            sem = self._search_sem_multi(kbs, q, max(top_k * 3, 10))["hits"]
+        except HTTPException:
+            return {"hits": kw[:top_k], "backend": "hybrid-kw-degraded"}
+
+        def normalized(hits):
+            if not hits:
+                return []
+            scores = [float(h.get("score") or 0) for h in hits]
+            lo, hi = min(scores), max(scores)
+            span = hi - lo
+            return [(h, 1.0 if span <= 0 else (s - lo) / span) for h, s in zip(hits, scores)]
+
+        fused = {}
+        for origin, hits in (("kw", kw), ("sem", sem)):
+            for hit, score in normalized(hits):
+                key = (hit.get("kbId"), hit.get("chunkId") or hit.get("docId"),
+                       hit.get("idx"), str(hit.get("content") or "")[:80])
+                rec = fused.setdefault(key, dict(hit, _kw=0.0, _sem=0.0))
+                rec["_" + origin] = max(rec["_" + origin], score)
+        for rec in fused.values():
+            rec["score"] = round(0.45 * rec.pop("_kw") + 0.55 * rec.pop("_sem"), 4)
+        hits = sorted(fused.values(), key=lambda x: -x["score"])[:top_k]
+        return {"hits": hits, "backend": "hybrid-kw+semantic"}
 
     def _kb_meta(self, kb) -> dict:
         sp = storage.one("SELECT name FROM tb_kb_space WHERE id=?", (kb.get("space_id", 0),))
@@ -303,7 +475,12 @@ class KbServiceImpl(KbService):
         pairs = []  # (kb, chunk)
         for kb in kbs:
             try:
+                active = self._active_doc_ids(kb["id"])
+                off_pairs = self._off_chunk_pairs(kb["id"])
                 for c in storage.all_chunks(kb, kb["id"]):
+                    did = c.get("docId", c.get("doc_id"))
+                    if did not in active or (did, c.get("idx")) in off_pairs:
+                        continue
                     pairs.append((kb, c))
             except Exception:
                 continue
@@ -335,7 +512,14 @@ class KbServiceImpl(KbService):
             hit.update(self._kb_meta(kb))
             scored.append(hit)
         scored.sort(key=lambda x: -x["score"])
-        return {"hits": scored[:top_k], "backend": "semantic:" + settings.embedding_model}
+        top = scored[:top_k]
+        by_kb = {}
+        for h in top:
+            by_kb.setdefault(h.get("kbId") or 0, []).append(h)
+        for kbid, hs in by_kb.items():
+            if kbid:
+                storage.record_hits(kbid, q, hs)
+        return {"hits": top, "backend": "semantic:" + settings.embedding_model}
 
     def semantic_search(self, kid: int, q: str, top_k: int = 5) -> dict:
         """语义检索：bge-m3 向量化 query + 全部分块，余弦相似度排序"""
@@ -376,8 +560,11 @@ class KbServiceImpl(KbService):
         if not kb:
             raise HTTPException(404, "知识库不存在")
         terms = storage._split_terms(q)
-        chunks = storage.rows(
+        active = self._active_doc_ids(kid)
+        off_pairs = self._off_chunk_pairs(kid)
+        chunks = [c for c in storage.rows(
             "SELECT id, doc_id, idx, content, name, qa, tags FROM tb_kb_chunk WHERE kb_id=?", (kid,))
+            if c["doc_id"] in active and (c["doc_id"], c["idx"]) not in off_pairs]
         scored = []
         for c in chunks:
             name = (c.get("name") or "").lower()
@@ -405,7 +592,9 @@ class KbServiceImpl(KbService):
                            "score": score, "content": (c.get("content") or "")[:400],
                            "meta": "keyword"})
         scored.sort(key=lambda x: -x["score"])
-        return {"hits": scored[:top_k], "backend": "keyword"}
+        top = scored[:top_k]
+        storage.record_hits(kid, q, top)
+        return {"hits": top, "backend": "keyword"}
 
     # ===== 向量化：问题/原因/回复 三字段各一个 1024 维向量 =====
     def kb_vectors(self, kid: int) -> dict:
@@ -426,10 +615,10 @@ class KbServiceImpl(KbService):
                    "model": settings.embedding_model, "dim": kb_vector.EMBED_DIM})
         return st
 
-    def kb_vectorize(self, kid: int, batch: int = 500) -> dict:
-        """为知识库全部分块生成向量（问题 q / 原因 a / 回复 reply 各 1024 维）。
+    def kb_vectorize(self, kid: int, batch: int = 500, chunk_id: int = 0) -> dict:
+        """为知识库全部分块或指定分块生成向量（q / a / reply 各 1024 维）。
 
-        已存在的向量会跳过（按 chunk_id 幂等），可反复调用增量补齐。
+        已存在的向量会跳过（按 chunk_id 幂等）；指定 chunk_id 时先删旧向量再重建。
         """
         from app.service import kb_vector
         kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
@@ -438,9 +627,20 @@ class KbServiceImpl(KbService):
         if kb.get("db_type") != "pg":
             raise HTTPException(400, "仅 pg 存储支持向量化")
 
-        chunks = storage.rows(
-            "SELECT id, doc_id, content, chunk_type, name, qa FROM tb_kb_chunk "
+        active = self._active_doc_ids(kid)
+        off_pairs = self._off_chunk_pairs(kid)
+        chunks = [c for c in storage.rows(
+            "SELECT id, doc_id, idx, content, chunk_type, name, qa FROM tb_kb_chunk "
             "WHERE kb_id=? ORDER BY doc_id, idx", (kid,))
+            if c["doc_id"] in active and (c["doc_id"], c["idx"]) not in off_pairs]
+        if chunk_id:
+            chunks = [c for c in chunks if c["id"] == chunk_id]
+            try:
+                with kb_vector._pg_conn_ctx(kb) as c:
+                    c.cursor().execute(f"DELETE FROM kb_{kid}_vectors WHERE chunk_id=?", (chunk_id,))
+                    c.commit()
+            except Exception:
+                pass
         if not chunks:
             return {"kbId": kid, "kbName": kb["name"], "vectors": 0, "skipped": 0,
                     "total": 0, "dim": kb_vector.EMBED_DIM, "model": settings.embedding_model}
@@ -477,7 +677,7 @@ class KbServiceImpl(KbService):
             except Exception as e:
                 failed.append(f"{type(e).__name__}: {e}")
         st = kb_vector.vec_stats(kb, kid)
-        return {"kbId": kid, "kbName": kb["name"], "vectors": written,
+        return {"kbId": kid, "kbName": kb["name"], "chunkId": chunk_id, "vectors": written,
                 "skipped": len(done), "total": len(chunks),
                 "dim": kb_vector.EMBED_DIM, "model": settings.embedding_model,
                 "qVec": st.get("qVec"), "aVec": st.get("aVec"),
@@ -496,6 +696,7 @@ class KbServiceImpl(KbService):
             hits = kb_vector.vector_search(kb, kid, q, top_k=top_k, field=field)
         except Exception as e:
             raise HTTPException(503, f"向量检索失败：{type(e).__name__}: {e}")
+        hits = self._filter_hits(kid, hits)
         return {"hits": hits, "field": field, "backend": "pgvector:" + settings.embedding_model,
                 "dim": kb_vector.EMBED_DIM}
 
@@ -538,7 +739,15 @@ class KbServiceImpl(KbService):
         k = storage.kb_detail(kid)
         if not k:
             raise HTTPException(404, "知识库不存在")
-        return k
+        try:
+            if k.get("db_type") == "es":
+                k["dbOk"] = storage.es_ping(storage.es_cfg(k))
+            elif k.get("db_type") == "pg":
+                k["dbOk"] = storage.pg_ping(storage.jload(k.get("db_config"), {}))
+        except Exception:
+            k["dbOk"] = False
+        k["chunkCount"] = self._chunk_count(k)
+        return self._kb_out(k)
 
     def doc_status(self, kid: int, did: int, status: str) -> dict:
         self._require_doc(kid, did)
@@ -549,6 +758,32 @@ class KbServiceImpl(KbService):
     def doc_metadata(self, kid: int, did: int, b) -> dict:
         self._require_doc(kid, did)
         return storage.doc_metadata_set(kid, did, b.metadata or {})
+
+    def doc_reparse(self, kid: int, did: int) -> dict:
+        """按知识库当前切分参数重建文档分块（原始文件未留存，用现有分块文本重组后重切）"""
+        kb = self._require_kb(kid)
+        doc = storage.one("SELECT id,name FROM tb_kb_doc WHERE id=? AND kb_id=?", (did, kid))
+        if not doc:
+            raise HTTPException(404, "文档不存在")
+        texts = storage.doc_chunk_texts(kb, kid, did)
+        text = "\n\n".join(t.strip() for t in texts if t and t.strip())
+        if not text:
+            raise HTTPException(400, "该文档没有可重建的分块内容，请重新上传原件")
+        mode = kb.get("chunk_mode") or "paragraph"
+        size = max(50, min(int(kb.get("chunk_len") or 500), 4000))
+        ov = max(0, min(int(kb.get("overlap") or 0), size - 1))
+        chunks = storage.split_text(text, mode, size, ov)
+        if not chunks:
+            raise HTTPException(400, "按当前规则切分后没有有效分块")
+        try:
+            storage.delete_doc_chunks(kb, kid, did)
+            storage.insert_chunks(kb, kid, did, doc["name"], chunks)
+        except Exception as e:
+            raise HTTPException(503, "重新切分失败：%s" % e)
+        storage.run("UPDATE tb_kb_doc SET chunks=?, chunk_size=?, size=?, status='ready' WHERE id=?",
+                    (len(chunks), size, len(text), did))
+        return {"id": did, "name": doc["name"], "chunks": len(chunks),
+                "chunk_len": size, "overlap": ov, "status": "ready"}
 
     def chunk_list_ext(self, kid: int, did: int, q: str = "", filter_: str = "all") -> list:
         self._require_doc(kid, did)
@@ -569,11 +804,24 @@ class KbServiceImpl(KbService):
 
     def chunk_revectorize(self, kid: int, did: int, cid: int) -> dict:
         self._require_chunk(kid, did, cid)
+        kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if kb and kb.get("db_type") == "pg":
+            try:
+                result = self.kb_vectorize(kid, 1, cid)
+                return {"chunk": storage.chunk_revectorize(cid), "vectorize": result}
+            except HTTPException:
+                raise
+            except Exception as e:
+                raise HTTPException(503, f"分块向量化失败：{type(e).__name__}: {e}")
         return storage.chunk_revectorize(cid)
 
     def chunk_delete(self, kid: int, did: int, cid: int) -> None:
-        self._require_chunk(kid, did, cid)
-        storage.chunk_delete(cid)
+        c = self._require_chunk(kid, did, cid)
+        kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        try:
+            storage.chunk_delete(kb, kid, did, c.get("idx") or 0, cid)
+        except Exception as e:
+            raise HTTPException(503, "删除分块失败（存储后端未同步）：%s" % e)
 
     def version_list(self, kid: int) -> list:
         self._require_kb(kid)
@@ -598,7 +846,8 @@ class KbServiceImpl(KbService):
     def _insert_answer_doc(self, kb, kid, question, reason, answer):
         """一条问答 = 独立文档 + 分块 + tb_kb_answer 记录"""
         text = "问题：%s\n原因/参考文档：%s\n回复：%s" % (question, reason, answer)
-        chunks = storage.split_text(text, kb.get("chunk_mode") or "paragraph", kb.get("chunk_len") or 500)
+        chunks = storage.split_text(text, kb.get("chunk_mode") or "paragraph",
+                                    kb.get("chunk_len") or 500, kb.get("overlap") or 0)
         doc_name = question[:200] or "未命名问答"
         meta = {"source": "answer", "question": question, "reason": reason, "answer": answer}
         did = storage.run(
@@ -693,13 +942,62 @@ class KbServiceImpl(KbService):
         updated = storage.answer_update(kid, aid, question, reason, answer)
         # 同步更新文档与分块，保证检索召回的是最新问答
         text = "问题：%s\n原因/参考文档：%s\n回复：%s" % (question, reason, answer)
-        chunks = storage.split_text(text, kb.get("chunk_mode") or "paragraph", kb.get("chunk_len") or 500)
+        chunks = storage.split_text(text, kb.get("chunk_mode") or "paragraph",
+                                    kb.get("chunk_len") or 500, kb.get("overlap") or 0)
         doc_name = question[:200] or "未命名问答"
         meta = {"source": "answer", "question": question, "reason": reason, "answer": answer}
         storage.run("UPDATE tb_kb_doc SET name=?, size=?, chunks=?, metadata=? WHERE id=? AND kb_id=?",
                     (doc_name, len(text), len(chunks), json.dumps(meta, ensure_ascii=False), old["docId"], kid))
         storage.refresh_answer_chunks(kb, kid, old["docId"], doc_name, chunks, question, answer)
         return updated
+
+    def _answer_hits(self, kb, q, top_k):
+        """为问答做召回加固：整句无命中时依次尝试「去疑问词」与「二元组」，避免中文长问句零命中。"""
+        hits, backend = self._search_kw_one(kb, q, top_k)
+        if hits:
+            return hits, backend
+        cleaned = re.sub(r"(请问|一下|是什么|是多少|多久|多长时间|怎么样|怎么|如何|为什么|哪些|多少|吗|呢|的|？|\?)", " ", q)
+        cleaned = " ".join(cleaned.split())
+        if cleaned and cleaned != q:
+            hits, backend = self._search_kw_one(kb, cleaned, top_k)
+            if hits:
+                return hits, backend
+        grams = " ".join(q[i:i + 2] for i in range(max(1, len(q) - 1)))
+        if grams:
+            hits, backend = self._search_kw_one(kb, grams, top_k)
+        return hits, backend
+
+    def answer(self, kid: int, q: str, top_k: int = 5, api_key: str = "", llm_model: str = "") -> dict:
+        """检索 + 生成：先召回分块，再让大模型基于片段作答（带编号引用）。"""
+        kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if not kb:
+            raise HTTPException(404, "知识库不存在")
+        question = (q or "").strip()
+        if not question:
+            raise HTTPException(400, "q 不能为空")
+        if not llm_client.enabled(api_key, llm_model):
+            raise HTTPException(400, "未选择大模型：请在页面顶栏选择 API Key 与模型后重试")
+        hits, backend = self._answer_hits(kb, question, max(1, min(int(top_k or 5), 10)))
+        storage.record_hits(kid, question, hits)
+        if not hits:
+            return {"answer": "当前知识库中没有检索到与该问题相关的内容，建议调整问法或先补充文档。",
+                    "hits": [], "backend": backend, "model": llm_model, "kbId": kid,
+                    "kbName": kb.get("name", ""), "cited": 0}
+        blocks = []
+        for i, h in enumerate(hits, 1):
+            blocks.append("[%d]（文档：%s，分块 #%s）\n%s" % (
+                i, h.get("doc") or "未知", (h.get("idx") or 0) + 1, (h.get("content") or "")[:1200]))
+        messages = [
+            {"role": "system", "content": "你是知识库问答助手。只能依据给定的检索片段回答；片段不足时明确说明缺少什么，不要编造。引用片段时用 [n] 标注来源。"},
+            {"role": "user", "content": "检索片段：\n\n%s\n\n问题：%s" % ("\n\n".join(blocks), question)},
+        ]
+        try:
+            text = llm_client.chat(messages, api_key=api_key, model=llm_model,
+                                   temperature=0.2, max_tokens=1200)
+        except llm_client.LlmError as e:
+            raise HTTPException(503, "大模型调用失败：%s" % e)
+        return {"answer": text, "hits": hits, "backend": backend, "model": llm_model,
+                "kbId": kid, "kbName": kb.get("name", ""), "cited": len(hits)}
 
     def answer_delete(self, kid, aid) -> None:
         old = storage.answer_get(kid, aid)
@@ -772,13 +1070,13 @@ class KbServiceImpl(KbService):
                                     for d in docs),
                 "jurisdictions": by_juris}
 
-    def legal_ingest(self, scope: str = "cn", db_type: str = "pg") -> dict:
+    def legal_ingest(self, scope: str = "cn", db_type: str = "pg", progress=None) -> dict:
         """抓取法律正文并分层入库，返回统计与逐条结果"""
         from app.service import legal_ingest as ing
 
         # ===== 婚姻法大全：独立空间，不复用金融法规空间 =====
         if scope in ("marriage", "marriage_all"):
-            return self._marriage_ingest(db_type)
+            return self._marriage_ingest(db_type, progress)
 
         from app.service.legal_fetcher_cn import collect_cn
 
@@ -800,11 +1098,31 @@ class KbServiceImpl(KbService):
         if not docs:
             return {"spaceName": ing.LEGAL_SPACE_NAME, "kbCount": 0, "totalChunks": 0,
                     "results": [], "failed": failed}
-        r = ing.ingest_all(docs, db_type)
+        r = ing.ingest_all(docs, db_type, progress=progress)
         r["failed"] = failed + list(r.get("failed") or [])
         return r
 
-    def _marriage_ingest(self, db_type: str = "pg") -> dict:
+    def legal_ingest_async(self, scope: str = "cn", db_type: str = "pg") -> dict:
+        """异步版：立即返回 taskId，抓取与入库在后台线程执行"""
+        from app.service import task_registry as tasks
+
+        def work(tid):
+            def progress(done, total, label):
+                tasks.update(tid, done=done, total=total, label=label, stage="抓取并入库")
+            tasks.update(tid, stage="抓取法条", label="正在抓取来源")
+            return self.legal_ingest(scope, db_type, progress)
+
+        tid = tasks.run_async("legal_ingest", work, stage="抓取法条")
+        return {"taskId": tid, "status": "running"}
+
+    def legal_task(self, tid: str) -> dict:
+        from app.service import task_registry as tasks
+        t = tasks.get(tid)
+        if not t:
+            raise HTTPException(404, "任务不存在或已过期")
+        return t
+
+    def _marriage_ingest(self, db_type: str = "pg", progress=None) -> dict:
         """把「婚姻法大全」各法域法律入库（独立空间 + 三向量写入）。"""
         from app.service import legal_ingest as ing
         mod_name, attr = self._MARRIAGE_MODULE
@@ -819,7 +1137,7 @@ class KbServiceImpl(KbService):
             return {"spaceName": ing.MARRIAGE_SPACE_NAME, "kbCount": 0, "totalChunks": 0,
                     "results": [], "failed": failed}
         space_id = ing.ensure_marriage_space()
-        r = ing.ingest_all(docs, db_type, space_id=space_id, domain_tag="婚姻法大全")
+        r = ing.ingest_all(docs, db_type, space_id=space_id, domain_tag="婚姻法大全", progress=progress)
         r["failed"] = failed + list(r.get("failed") or [])
         r["vectorCount"] = sum(x.get("vectors", 0) for x in r.get("results") or [])
         return r

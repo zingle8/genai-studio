@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from app.dto.graph_dto import NodeIn, EdgeIn
 from app.mapper import graph_mapper as storage
+from app.common import llm_client
 from app.service.graph_service import GraphService
 
 
@@ -890,12 +891,62 @@ class GraphServiceImpl(GraphService):
                 "preview": preview, "risk": self._risk_of(ctype), "params": params,
                 "intent": intent, "mode": "graph", "supported": supported, "note": note}
 
-    def ai_command(self, gid, b):
-        """自然语言意图 → 生成操作命令（只生成不执行，前端预览+确认后再调 execute）"""
-        g = self._get_graph(gid)
+    def ai_command(self, gid, b, api_key="", llm_model=""):
+        """自然语言意图 → 生成操作命令（只生成不执行，前端预览+确认后再调 execute）
+
+        带 API Key + 模型时先用大模型把口语归一化为受控句式，再交给规则引擎生成安全语句；
+        模型不可用时静默回落到原规则实现，保证功能不中断。
+        """
         intent = (b.intent or "").strip()
         if not intent:
             raise HTTPException(400, "请描述想要执行的操作")
+        note = ""
+        normalized = intent
+        if llm_client.enabled(api_key, llm_model):
+            try:
+                normalized = self._llm_intent(intent, api_key, llm_model)
+                if normalized != intent:
+                    note = "已由大模型解析为：%s" % normalized
+            except llm_client.LlmError as e:
+                note = "大模型解析失败，已回落规则引擎（%s）" % e
+        res = self._rule_command(gid, normalized)
+        res["mode"] = b.mode or "graph"
+        if note:
+            res["note"] = note + (("；" + res["note"]) if res.get("note") else "")
+        return res
+
+    # 大模型只负责「把口语改写成受控句式」，真正的语句生成仍走下面的规则，避免模型拼接 SQL/Cypher
+    _LLM_SENTENCES = (
+        "新增节点 张三",
+        "新增节点 张三 类型 员工",
+        "删除节点 张三",
+        "把 张三 的属性 部门 设为 研发部",
+        "新增关系 张三 到 研发部 的 works_in",
+        "删除关系 张三 到 研发部 的 works_in",
+        "查询 员工",
+    )
+
+    def _llm_intent(self, intent, api_key, llm_model):
+        system = (
+            "你是知识图谱指令归一化器。把用户的中文指令改写为下面某一种句式，只输出改写后的那一行：\n- "
+            + "\n- ".join(self._LLM_SENTENCES)
+            + "\n要求：不要输出方括号、引号、编号或解释；类型/属性/关系名等占位内容必须换成用户指令里的真实值；"
+            "无法归入上述句式时原样输出用户指令。"
+        )
+        text = llm_client.chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": intent}],
+            api_key=api_key, model=llm_model, temperature=0, max_tokens=120,
+        )
+        line = llm_client.one_line(text, 120)
+        line = re.sub(r"[\s\[\]【】]+", " ", line).strip()
+        if not line:
+            raise llm_client.LlmError("模型返回空指令")
+        if not re.match(r"^(?:新增|创建|添加|删除|移除|把|查询|查找|列出)", line):
+            return intent
+        return line
+
+    def _rule_command(self, gid, intent):
+        g = self._get_graph(gid)
         t = intent
         label = "Graph_%d" % gid
         is_neo = g["db_type"] == "neo4j"

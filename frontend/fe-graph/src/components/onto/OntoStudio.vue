@@ -1,0 +1,2275 @@
+<template>
+  <div class="onx-pane">
+    <!-- ===== 顶部：本体切换 + 步骤向导 ===== -->
+    <div class="onx-card">
+      <div class="onx-card-b">
+        <div class="onx-studio-top">
+          <span class="onx-faint">当前本体</span>
+          <select class="onx-select" :value="oid" @change="pickOnto($event.target.value)">
+            <option v-for="o in ontos" :key="o.id" :value="o.id">{{ o.name }} · {{ o.version || 'v1' }}</option>
+          </select>
+          <span class="onx-faint onx-mono" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ activeOnto?.namespace || '—' }}</span>
+          <span v-if="classes.length" class="onx-chip green">
+            已装载 {{ classes.length }} 对象 · {{ props.length + rels.length }} 属性关系 · {{ constraints.length + rules.length }} 规则
+          </span>
+          <span v-else class="onx-chip orange">未装载要素</span>
+          <span class="onx-chip" :class="errorCount ? 'red' : 'green'">
+            {{ errorCount ? errorCount + ' 项一致性问题' : '一致性通过' }}
+          </span>
+          <span class="onx-grow"></span>
+          <button class="onx-btn sm" @click="showSpec = !showSpec"><OnxIcon name="book" :size="13" />规范说明</button>
+          <button class="onx-btn sm" :disabled="loading" @click="refresh">↻ 刷新要素</button>
+        </div>
+
+        <div ref="stepsRef" class="onx-steps" style="margin-top:10px">
+          <button v-for="(s, i) in steps" :key="s.key" class="onx-step"
+                  :class="{ on: step === i, done: !stepLocked(i) && stepDone(i), locked: stepLocked(i) }"
+                  :title="stepLocked(i) ? '装载 AI 配置后解锁' : s.desc" @click="goStep(i)">
+            <span class="onx-step-n"><OnxIcon v-if="stepLocked(i)" name="lock" :size="12" style="margin:0" /><template v-else>{{ stepDone(i) ? '✓' : i + 1 }}</template></span>
+            <span class="onx-step-t">
+              <b>{{ s.title }}</b>
+              <span>{{ s.desc }}</span>
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 规范说明（派生公理 / 函数术语等只读定义） -->
+    <div v-if="showSpec" class="onx-card">
+      <div class="onx-card-h"><span>本体要素规范说明</span><i>{{ defs.length }} 项</i></div>
+      <div class="onx-card-b">
+        <div v-if="!defs.length" class="onx-empty"><b>暂无规范说明</b></div>
+        <div v-else class="onx-list">
+          <div v-for="d in defs" :key="d.def_key" class="onx-item">
+            <div class="onx-item-main">
+              <div class="onx-item-t">{{ d.title || d.def_key }}</div>
+              <div class="onx-item-s">{{ d.content }}</div>
+              <div v-if="d.points" class="onx-code">{{ d.points }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= 态 A：领域分析起盘舱（零空白） ================= -->
+    <div v-if="state === 'A'" class="onx-card onx-cabin onx-fillable">
+      <div class="onx-card-h wrap">
+        <span><OnxIcon name="compass" :size="14" />领域分析 · AI 需求解读与流程装配</span>
+        <i>尚未装载任何业务对象，先描述领域与建模诉求</i>
+        <span class="onx-grow"></span>
+      </div>
+      <div class="onx-card-b">
+        <div class="onx-toolbar">
+          <div class="onx-seg sm">
+            <button :class="{ on: cabinSource === 'text' }" @click="cabinSource = 'text'">业务描述文本</button>
+            <button :class="{ on: cabinSource === 'file' }" @click="cabinSource = 'file'">上传需求文档 / SQL / TTL / YAML</button>
+          </div>
+          <span class="onx-grow"></span>
+          <span class="onx-faint">所属行业</span>
+          <input v-model.trim="aiIndustry" class="onx-input sm" style="width:140px" placeholder="如：金融信贷风控" />
+          <span class="onx-faint">快捷示例</span>
+          <button v-for="s in industrySamples" :key="s.label" class="onx-btn xs" @click="useIndustry(s)">{{ s.label }}</button>
+        </div>
+
+        <div v-if="cabinSource === 'text'" class="onx-cabin-text" style="margin-top:10px">
+          <textarea v-model.trim="aiText" class="onx-textarea" rows="5"
+                    placeholder="描述业务里的核心事物、它们之间的关系、需要什么校验与自动推导。例如：包含个人/企业借款人、授信申请、放款账户、还款计划；授信金额必须大于 0，逾期超过 30 天标记高风险…"></textarea>
+        </div>
+        <div v-else style="margin-top:10px">
+          <label class="onx-cabin-drop">
+            <input type="file" multiple accept=".md,.txt,.sql,.json,.ttl,.yaml,.yml,.csv" style="display:none" @change="onCabinFiles" />
+            <b><OnxIcon name="box" :size="14" />点击选择或拖拽文件</b>
+            <span>支持 .md / .txt / .sql / .json / .ttl / .yaml / .csv，内容将作为 AI 抽取依据</span>
+          </label>
+          <div v-if="cabinFiles.length" class="onx-toolbar" style="margin-top:8px">
+            <span v-for="f in cabinFiles" :key="f.name" class="onx-chip green">{{ f.name }} · {{ f.size }} 字</span>
+            <button class="onx-btn xs" @click="cabinFiles = []">清空</button>
+          </div>
+        </div>
+
+        <div class="onx-toolbar" style="margin-top:12px">
+          <span class="onx-faint">装载方式</span>
+          <label class="onx-check-inline"><input type="radio" value="manual" v-model="bpMode" /> 生成配置草案后手动审阅装载</label>
+          <label class="onx-check-inline"><input type="radio" value="auto" v-model="bpMode" /> AI 分析完成后自动装载并展开工作台</label>
+        </div>
+
+        <div v-if="bpRunning" class="onx-bp-steps" style="margin-top:12px">
+          <span v-for="(s, i) in bpStepDefs" :key="s.key" class="onx-bp-step"
+                :class="{ done: i < bpStepIndex, doing: i === bpStepIndex }">
+            <i>{{ i < bpStepIndex ? '✓' : (i === bpStepIndex ? '●' : '○') }}</i>{{ s.label }}
+          </span>
+        </div>
+
+        <div v-if="aiError" class="onx-check err" style="margin-top:10px"><span class="ic">!</span><span>{{ aiError }}</span></div>
+
+        <div class="onx-actions" style="margin-top:14px">
+          <button class="onx-btn primary" :disabled="busy || bpRunning" @click="generateBlueprint">
+            <OnxIcon name="spark" :size="14" />{{ bpRunning ? 'AI 分析中…' : '开始 AI 分析与生成配置' }}
+          </button>
+          <button v-if="state === 'A'" class="onx-btn" :disabled="busy" @click="skipAi">跳过 AI，手工新建第 1 个对象</button>
+          <span class="onx-grow"></span>
+          <span class="onx-hint">未装载时下方不展示空对象树、空表单与空图谱</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= 态 B：AI 建模配置审阅与装载 ================= -->
+    <template v-else-if="state === 'B'">
+      <div class="onx-card">
+        <div class="onx-card-h wrap">
+          <span><OnxIcon name="spark" :size="14" />AI 领域分析配置已就绪</span>
+          <i>共 {{ bpTotal }} 项配置 · 预检 {{ bpIssueCount }} 冲突</i>
+          <span class="onx-grow"></span>
+          <button class="onx-btn xs" :disabled="bpRunning" @click="generateBlueprint">重新分析</button>
+          <button class="onx-btn xs" @click="resetBlueprint">放弃草案</button>
+          <button class="onx-btn xs primary" :disabled="assembling || !bpSelectedCount" @click="assembleBlueprint()">
+            <OnxIcon name="plus" :size="13" />{{ assembling ? '装载中…' : `确认装载所选（${bpSelectedCount} 项）` }}
+          </button>
+        </div>
+        <div class="onx-card-b">
+          <div class="onx-bp-steps">
+            <span v-for="(s, i) in bpStepDefs" :key="s.key" class="onx-bp-step done">
+              <i>✓</i>{{ s.label }}<b v-if="s.count">{{ s.count }}</b>
+            </span>
+          </div>
+          <div class="onx-toolbar" style="margin-top:10px">
+            <div class="onx-seg sm scroll">
+              <button v-for="g in BP_GROUPS" :key="g.key" :class="{ on: bpGroup === g.key }" @click="bpGroup = g.key">
+                {{ g.label }}（{{ groupCount(g) }}）
+              </button>
+            </div>
+            <span class="onx-grow"></span>
+            <button class="onx-btn xs" @click="toggleGroup(curGroup)">全选 / 反选本组</button>
+            <span class="onx-chip">已选 {{ bpSelectedCount }} / {{ bpTotal }}</span>
+          </div>
+
+          <div v-if="!bpTotal" class="onx-empty" style="margin-top:10px">
+            <b>草案为空</b><span>请补充业务描述后重新分析</span>
+          </div>
+
+          <div v-for="sec in curGroup.sections" :key="sec" style="margin-top:12px">
+            <template v-if="sectionItems(sec).length">
+              <div class="onx-bp-sub">
+                <b>{{ sectionLabel(sec) }}</b>
+                <span>{{ sectionItems(sec).length }} 条</span>
+                <span class="onx-grow"></span>
+                <span class="onx-hint">可直接在表格内修改名称、类型与定义</span>
+              </div>
+              <div class="onx-scroll" style="max-height:340px">
+                <table class="onx-table">
+                  <thead>
+                    <tr>
+                      <th style="width:34px"></th>
+                      <th v-for="c in bpCols(sec)" :key="c.key" :style="c.width ? { width: c.width } : null">{{ c.label }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="it in sectionItems(sec)" :key="it.id">
+                      <td>
+                        <input type="checkbox" :checked="isBpSel(sec, it)" @change="toggleBp(sec, it)" />
+                      </td>
+                      <td v-for="c in bpCols(sec)" :key="c.key">
+                        <select v-if="c.type === 'select'" v-model="it[c.key]" class="onx-select sm" style="width:100%">
+                          <option v-for="o in c.options" :key="o" :value="o">{{ o }}</option>
+                        </select>
+                        <input v-else v-model="it[c.key]" class="onx-input sm" style="width:100%" :placeholder="c.label" />
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
+          </div>
+
+          <div v-if="bpIssues.length" class="onx-checks" style="margin-top:12px">
+            <div v-for="(p, i) in bpIssues" :key="i" class="onx-check warn"><span class="ic">!</span><span>{{ p }}</span></div>
+          </div>
+
+          <div class="onx-actions" style="margin-top:14px">
+            <button class="onx-btn" @click="resetBlueprint">放弃草案</button>
+            <span class="onx-grow"></span>
+            <button class="onx-btn primary" :disabled="assembling || !bpSelectedCount" @click="assembleBlueprint()">
+              <OnxIcon name="plus" :size="13" />{{ assembling ? '装载中…' : `确认装载所选（${bpSelectedCount} 项）→` }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ================= Step 1 领域分析 ================= -->
+    <template v-if="state === 'C' && step === 0">
+      <div class="onx-guide">
+        <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
+        <span>
+          用一段话描述<b>所属领域 / 行业</b>与建模诉求（核心事物、关系、校验、自动推导），AI 会给出领域解读与
+          对象/字段/关系/约束/规则/映射建议，并<b>自动装配到后续 4 个步骤</b>；装配后仍可在各步骤手工增补与微调。
+        </span>
+      </div>
+
+      <div class="onx-card onx-ai-panel" :class="{ 'onx-fillable': !classes.length }">
+        <div class="onx-card-h wrap">
+          <span><OnxIcon name="compass" :size="14" />领域分析 · AI 需求解读与流程装配</span>
+          <i>{{ classes.length ? '在现有本体上增量扩充' : '从零生成配置' }}</i>
+          <span class="onx-grow"></span>
+          <span v-if="classes.length" class="onx-chip green">已装载 {{ classes.length }} 对象</span>
+        </div>
+        <div class="onx-card-b">
+          <div class="onx-toolbar">
+            <span class="onx-faint">所属领域 / 行业</span>
+            <input v-model.trim="aiIndustry" class="onx-input" style="width:200px" placeholder="如：金融反洗钱" />
+            <span class="onx-faint">快捷示例</span>
+            <button v-for="s in industrySamples" :key="s.label" class="onx-btn xs" @click="useIndustry(s)">{{ s.label }}</button>
+          </div>
+
+          <div class="onx-toolbar" style="margin-top:8px">
+            <label class="onx-btn xs" style="cursor:pointer">
+              ＋ 上传需求文档 / SQL / TTL / YAML
+              <input type="file" multiple accept=".md,.txt,.sql,.json,.ttl,.yaml,.yml,.csv"
+                     style="display:none" @change="onCabinFiles" />
+            </label>
+            <span v-for="f in cabinFiles" :key="f.name" class="onx-chip green">{{ f.name }} · {{ f.size }} 字</span>
+            <span v-if="!cabinFiles.length" class="onx-hint">上传内容会自动追加到下方描述，作为 AI 分析依据</span>
+          </div>
+
+          <textarea v-model.trim="aiText" class="onx-textarea" :class="{ compact: classes.length }" :rows="classes.length ? 3 : 6" style="margin-top:10px"
+                    placeholder="描述领域与建模要求。例如：面向跨境支付反洗钱，包含个人/企业客户、账户、交易、设备与 IP；交易必须关联收付款账户，金额必须大于 0，单笔超过 5 万美元或 24 小时累计超过 20 万美元触发可疑交易预警，新设备大额转账自动告警…"></textarea>
+
+          <div class="onx-toolbar" style="margin-top:10px">
+            <span class="onx-faint">装配方式</span>
+            <label class="onx-check-inline"><input type="radio" value="auto" v-model="bpMode" /> AI 分析后自动装配到后续步骤</label>
+            <label class="onx-check-inline"><input type="radio" value="manual" v-model="bpMode" /> 先生成配置草案，人工审阅后再装配</label>
+          </div>
+
+          <div v-if="bpRunning" class="onx-bp-steps" style="margin-top:12px">
+            <span v-for="(s, i) in bpStepDefs" :key="s.key" class="onx-bp-step"
+                  :class="{ done: i < bpStepIndex, doing: i === bpStepIndex }">
+              <i>{{ i < bpStepIndex ? '✓' : (i === bpStepIndex ? '●' : '○') }}</i>{{ s.label }}
+            </span>
+          </div>
+
+          <div v-if="aiError" class="onx-check err" style="margin-top:10px"><span class="ic">!</span><span>{{ aiError }}</span></div>
+
+          <div class="onx-actions" style="margin-top:14px">
+            <button class="onx-btn primary" :disabled="busy || bpRunning" @click="generateBlueprint">
+              <OnxIcon name="spark" :size="14" />{{ bpRunning ? 'AI 分析中…' : (classes.length ? 'AI 增量扩充建模' : 'AI 分析并生成配置') }}
+            </button>
+            <span class="onx-grow"></span>
+            <span class="onx-hint">装配完成后可在步骤 2–5 手工增补对象、字段、关系与规则</span>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="classes.length" class="onx-card">
+        <div class="onx-card-h wrap">
+          <span><OnxIcon name="box" :size="14" />已装配到后续流程的配置</span><i>{{ configuredTotal }} 项</i>
+          <span class="onx-grow"></span>
+          <span class="onx-hint">点击卡片跳到对应步骤继续手工增补</span>
+        </div>
+        <div class="onx-card-b">
+          <div class="onx-domain-steps">
+            <button v-for="d in domainSummary" :key="d.key" class="onx-domain-step" @click="$emit('step', d.step)">
+              <b>{{ d.label }}</b>
+              <em>{{ d.count }}</em>
+              <span>{{ d.hint }}</span>
+            </button>
+          </div>
+          <div v-if="domainGaps.length" class="onx-checks" style="margin-top:10px">
+            <div v-for="(g, i) in domainGaps" :key="i" class="onx-check warn"><span class="ic">!</span><span>{{ g }}</span></div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ================= Step 2 定业务对象 ================= -->
+    <template v-else-if="state === 'C' && step === 1">
+      <div class="onx-guide">
+        <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
+        <span>
+          <b>先列出业务里的核心事物</b>（例如：客户、账户、交易订单）。选中对象后可补充别名、分类与主键，
+          也可点 <b><OnxIcon name="spark" :size="12" />AI 推荐</b> 一键细化。
+        </span>
+      </div>
+
+      <!-- 对象树 / 详情 / 图谱 -->
+      <div class="onx-step-body graph">
+        <div class="onx-card">
+          <div class="onx-card-h">
+            <span>业务对象层级</span><i>{{ classes.length }}</i>
+            <span class="onx-grow"></span>
+            <button class="onx-btn xs" @click="newClass">＋ 新增</button>
+          </div>
+          <div class="onx-card-b tight">
+            <input v-model.trim="classQ" class="onx-input sm" placeholder="过滤对象…" style="width:100%" />
+            <div class="onx-tree" style="margin-top:6px">
+              <div v-if="!treeFiltered.length" class="onx-empty"><b>暂无业务对象</b><span>点击「＋ 新增」或使用 AI 起盘</span></div>
+              <div v-for="n in treeFiltered" :key="n.id" class="onx-tree-node"
+                   :class="{ on: selectedName === n.name }" :style="{ paddingLeft: (6 + n.depth * 12) + 'px' }"
+                   :title="n.alias || n.name" @click="pickClass(n)">
+                <span class="caret">{{ n.hasChildren ? '▾' : '·' }}</span>
+                <span class="nm">{{ n.name }}</span>
+                <em>{{ (propsByClass[n.name] || []).length }}F</em>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="onx-card">
+          <div class="onx-card-h">
+            <span>{{ editingClassId ? '编辑业务对象' : '新增业务对象' }}</span>
+            <span class="onx-grow"></span>
+            <button v-if="editingClassId" class="onx-btn xs" :disabled="suggestBusy" @click="aiSuggestClass">
+              <OnxIcon name="spark" :size="13" />{{ suggestBusy ? '推荐中…' : 'AI 推荐子分类与描述' }}
+            </button>
+            <button v-if="selectedName" class="onx-btn xs" @click="$emit('step', 2)">去配它的属性 →</button>
+          </div>
+          <div class="onx-card-b">
+            <div class="onx-form">
+              <div class="onx-field">
+                <label>对象名称<em>*</em></label>
+                <input v-model.trim="classForm.name" class="onx-input" placeholder="如：个人客户" />
+              </div>
+              <div class="onx-field">
+                <label>中文显示别名</label>
+                <input v-model.trim="classForm.alias" class="onx-input" placeholder="如：借款人" />
+              </div>
+              <div class="onx-field">
+                <label>上级分类</label>
+                <select v-model="classForm.parentName" class="onx-select">
+                  <option value="">（无，作为根对象）</option>
+                  <option v-for="c in parentOptions" :key="c" :value="c">{{ c }}</option>
+                </select>
+              </div>
+              <div class="onx-field">
+                <label>对象分类标签</label>
+                <select v-model="classForm.category" class="onx-select">
+                  <option value="">（未分类）</option>
+                  <option v-for="c in classCategories" :key="c" :value="c">{{ c }}</option>
+                </select>
+              </div>
+              <div class="onx-field">
+                <label>唯一标识主键提示</label>
+                <input v-model.trim="classForm.pkHint" class="onx-input" placeholder="如：customerId" />
+              </div>
+              <div class="onx-field full">
+                <label>业务定义</label>
+                <textarea v-model.trim="classForm.comment" class="onx-textarea" rows="3"
+                          placeholder="用业务语言说明这个对象代表什么"></textarea>
+              </div>
+            </div>
+
+            <div v-if="selectedName" class="onx-toolbar" style="margin-top:10px">
+              <span class="onx-hint">已挂载：</span>
+              <button class="onx-q-echip" @click="$emit('step', 2)">字段 {{ curProps.length }}</button>
+              <button class="onx-q-echip" @click="$emit('step', 2)">关系 {{ curRels.length }}</button>
+              <button class="onx-q-echip" @click="$emit('step', 3)">约束 {{ relatedConstraintCount }}</button>
+              <button class="onx-q-echip" @click="$emit('step', 3)">规则 {{ relatedRuleCount }}</button>
+              <span v-if="curClass?.category" class="onx-chip">{{ curClass.category }}</span>
+              <span v-if="curClass?.pkHint || curClass?.pk_hint" class="onx-chip">主键 {{ curClass.pkHint || curClass.pk_hint }}</span>
+            </div>
+
+            <div class="onx-actions" style="margin-top:10px">
+              <button class="onx-btn primary sm" :disabled="busy" @click="saveClass">
+                {{ editingClassId ? '保存修改' : '新增对象' }}
+              </button>
+              <button class="onx-btn sm" @click="newClass">清空</button>
+              <button v-if="editingClassId" class="onx-btn sm danger" @click="removeClass">删除</button>
+              <span class="onx-grow"></span>
+              <span class="onx-hint">{{ selectedName ? `当前对象：${selectedName}` : '' }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="classes.length" class="onx-card onx-graph-col">
+          <div class="onx-card-h">
+            <span>实时概念图谱</span><i>{{ classes.length }} 类</i>
+            <span class="onx-grow"></span>
+            <button class="onx-btn xs" @click="graphScope = graphScope === 'all' ? 'focus' : 'all'">
+              {{ graphScope === 'all' ? '仅看选中邻域' : '查看全部节点' }}
+            </button>
+          </div>
+          <div class="onx-card-b">
+            <OntoGraph :nodes="graphNodes" :edges="graphEdges" :active-id="selectedName" :height="300" @pick="onGraphPick" />
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ================= Step 3 配属性与关系 ================= -->
+    <template v-else-if="state === 'C' && step === 2">
+      <div class="onx-guide">
+        <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
+        <span><b>左侧选一个对象</b>，右侧为它添加「自身字段」「与其他对象的关联」，必要时再配「状态流转」。字段与关系都支持行内编辑。</span>
+      </div>
+
+      <div class="onx-step-body">
+        <div class="onx-card">
+          <div class="onx-card-h"><span>选择业务对象</span><i>{{ classes.length }}</i></div>
+          <div class="onx-card-b tight">
+            <div class="onx-rail">
+              <button v-for="c in classes" :key="c.id" class="onx-rail-item"
+                      :class="{ on: selectedName === c.name }" @click="pickClass(c)">
+                {{ c.name }}
+                <em>{{ (propsByClass[c.name] || []).length }}/{{ (relsByClass[c.name] || []).length }}</em>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
+          <!-- 当前对象名片头 -->
+          <div v-if="selectedName" class="onx-card onx-obj-head">
+            <div class="onx-card-b" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <b style="font-size:14px">{{ selectedName }}</b>
+              <span v-if="curClass?.alias" class="onx-chip">{{ curClass.alias }}</span>
+              <span v-if="curClass?.parent_name" class="onx-chip blue">父类 {{ curClass.parent_name }}</span>
+              <span v-if="curClass?.category" class="onx-chip">{{ curClass.category }}</span>
+              <span class="onx-hint">继承字段提示：{{ inheritedHint }}</span>
+              <span class="onx-grow"></span>
+              <button class="onx-btn xs" :disabled="suggestBusy" @click="aiCompleteObject">
+                <OnxIcon name="spark" :size="13" />{{ suggestBusy ? '补全中…' : 'AI 为该对象补全字段与关系' }}
+              </button>
+            </div>
+          </div>
+
+          <div class="onx-card">
+            <div class="onx-card-h">
+              <span>① 自身特征字段</span><i>{{ curProps.length }}</i>
+              <span class="onx-grow"></span>
+              <button class="onx-btn xs" @click="openPropForm()">{{ propOpen ? '收起表单' : '＋ 加字段' }}</button>
+            </div>
+            <div class="onx-card-b">
+              <div v-if="!selectedName" class="onx-empty"><b>尚未选择业务对象</b><span>请先在左侧选择</span></div>
+              <template v-else>
+                <div v-if="!curProps.length" class="onx-empty"><b>还没有字段</b><span>字段相当于对象自身的属性列</span></div>
+                <table v-else class="onx-table">
+                  <thead><tr><th>字段名</th><th>类型</th><th>必填</th><th>默认值</th><th>枚举/范围</th><th>说明</th><th></th></tr></thead>
+                  <tbody>
+                    <tr v-for="p in curProps" :key="p.id">
+                      <td class="onx-mono">{{ p.name }}<span v-if="p.is_state_field" class="onx-chip" style="margin-left:5px">状态</span></td>
+                      <td>{{ typeText(p.data_type) }}</td>
+                      <td>{{ p.nullable ? '否' : '是' }}</td>
+                      <td class="onx-muted">{{ p.default_val || '—' }}</td>
+                      <td class="onx-muted">{{ p.enum_values || p.value_range || '—' }}</td>
+                      <td class="onx-muted">{{ p.comment || '—' }}</td>
+                      <td class="acts">
+                        <button class="onx-link" @click="editProp(p)">编辑</button>
+                        <button class="onx-link danger" @click="removeProp(p)">删除</button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div v-if="propOpen" class="onx-form" style="margin-top:10px">
+                  <div class="onx-field">
+                    <label>字段名<em>*</em></label>
+                    <input v-model.trim="propForm.name" class="onx-input" placeholder="如：riskLevel" />
+                  </div>
+                  <div class="onx-field">
+                    <label>数据类型</label>
+                    <select v-model="propForm.dataType" class="onx-select">
+                      <option v-for="t in dataTypes" :key="t.value" :value="t.value">{{ t.label }}</option>
+                    </select>
+                  </div>
+                  <div class="onx-field">
+                    <label>是否必填</label>
+                    <select v-model="propForm.required" class="onx-select">
+                      <option :value="false">否（可空）</option>
+                      <option :value="true">是（必填）</option>
+                    </select>
+                  </div>
+                  <div class="onx-field">
+                    <label>默认值</label>
+                    <input v-model.trim="propForm.defaultVal" class="onx-input" placeholder="如：0 / 待审核" />
+                  </div>
+                  <div class="onx-field">
+                    <label>枚举值 / 取值范围</label>
+                    <input v-model.trim="propForm.enumValues" class="onx-input" placeholder="如：高,中,低 或 >0" />
+                  </div>
+                  <div class="onx-field">
+                    <label>状态机字段</label>
+                    <select v-model="propForm.isStateField" class="onx-select">
+                      <option :value="false">否</option>
+                      <option :value="true">是（承载生命周期状态）</option>
+                    </select>
+                  </div>
+                  <div class="onx-field full">
+                    <label>业务说明</label>
+                    <input v-model.trim="propForm.comment" class="onx-input" placeholder="这个字段的业务含义" />
+                  </div>
+                  <div class="onx-field full">
+                    <div class="onx-actions">
+                      <button class="onx-btn primary sm" :disabled="busy" @click="saveProp">
+                        {{ editingPropId ? '保存修改' : '保存字段' }}
+                      </button>
+                      <button v-if="editingPropId" class="onx-btn sm" @click="openPropForm()">取消编辑</button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <div class="onx-card">
+            <div class="onx-card-h">
+              <span>② 对象间关联关系</span><i>{{ curRels.length }}</i>
+              <span class="onx-grow"></span>
+              <button class="onx-btn xs" @click="openRelForm()">{{ relOpen ? '收起表单' : '＋ 加关系' }}</button>
+            </div>
+            <div class="onx-card-b">
+              <div v-if="!selectedName" class="onx-empty"><b>尚未选择业务对象</b></div>
+              <template v-else>
+                <div v-if="!curRels.length" class="onx-empty"><b>还没有关系</b><span>关系描述两个对象之间怎么关联</span></div>
+                <table v-else class="onx-table">
+                  <thead><tr><th>方向</th><th>关系</th><th>基数</th><th>说明</th><th></th></tr></thead>
+                  <tbody>
+                    <tr v-for="r in curRels" :key="r.id">
+                      <td>
+                        <span class="onx-chip" :class="r.subj_class === selectedName ? 'blue' : ''">
+                          {{ r.subj_class === selectedName ? '出边' : '入边' }}
+                        </span>
+                      </td>
+                      <td>
+                        <span class="onx-mono">{{ r.subj_class }}</span>
+                        <b class="onx-rel-arrow">─({{ r.name }} · {{ r.cardinality === 'one' ? '1:1' : '1:N' }})→</b>
+                        <span class="onx-mono">{{ r.obj_class }}</span>
+                      </td>
+                      <td>{{ r.cardinality === 'one' ? '1:1' : '1:N' }}</td>
+                      <td class="onx-muted">{{ r.comment || '—' }}</td>
+                      <td class="acts">
+                        <button class="onx-link" @click="editRel(r)">编辑</button>
+                        <button class="onx-link danger" @click="removeRel(r)">删除</button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div v-if="relOpen" class="onx-form" style="margin-top:10px">
+                  <div class="onx-field">
+                    <label>关系名称<em>*</em></label>
+                    <input v-model.trim="relForm.name" class="onx-input" placeholder="如：owns / 持有" />
+                  </div>
+                  <div class="onx-field">
+                    <label>基数</label>
+                    <select v-model="relForm.cardinality" class="onx-select">
+                      <option value="many">1:N（一对多）</option>
+                      <option value="one">1:1（一对一）</option>
+                    </select>
+                  </div>
+                  <div class="onx-field">
+                    <label>主体对象</label>
+                    <select v-model="relForm.subjClass" class="onx-select">
+                      <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
+                    </select>
+                  </div>
+                  <div class="onx-field">
+                    <label>客体对象</label>
+                    <select v-model="relForm.objClass" class="onx-select">
+                      <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
+                    </select>
+                  </div>
+                  <div class="onx-field full">
+                    <label>说明</label>
+                    <input v-model.trim="relForm.comment" class="onx-input" placeholder="这条关系的业务含义" />
+                  </div>
+                  <div class="onx-field full">
+                    <div class="onx-actions">
+                      <button class="onx-btn primary sm" :disabled="busy" @click="saveRel">
+                        {{ editingRelId ? '保存修改' : '保存关系' }}
+                      </button>
+                      <button v-if="editingRelId" class="onx-btn sm" @click="openRelForm()">取消编辑</button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <div class="onx-card">
+            <div class="onx-card-h">
+              <span>③ 生命周期状态流转（可选）</span><i>{{ curStates.length }}</i>
+              <span class="onx-grow"></span>
+              <button v-if="curStates.length" class="onx-btn xs" @click="stateOpen = !stateOpen">{{ stateOpen ? '收起表单' : '＋ 加流转' }}</button>
+            </div>
+            <div class="onx-card-b">
+              <div v-if="!selectedName" class="onx-empty"><b>尚未选择业务对象</b></div>
+              <template v-else>
+                <button v-if="!curStates.length" class="onx-state-capsule" @click="stateOpen = true">
+                  ＋ 为该对象启用生命周期状态机（如：待审核 → 已生效 → 已归档）
+                </button>
+                <div v-else class="onx-list">
+                  <div v-for="s in curStates" :key="s.id" class="onx-item">
+                    <div class="onx-item-main">
+                      <div class="onx-item-t">
+                        {{ s.from_state || '（初始）' }} → {{ s.to_state }}
+                        <span v-if="s.is_initial" class="onx-chip green">初始</span>
+                        <span v-if="s.is_terminal" class="onx-chip">终态</span>
+                      </div>
+                      <div v-if="s.guard_expr" class="onx-item-s">守卫条件：{{ s.guard_expr }}</div>
+                    </div>
+                    <div class="onx-item-acts"><button class="onx-link danger" @click="removeState(s)">删除</button></div>
+                  </div>
+                </div>
+
+                <div v-if="stateOpen" class="onx-form" style="margin-top:10px">
+                  <div class="onx-field">
+                    <label>起始状态</label>
+                    <input v-model.trim="stateForm.fromState" class="onx-input" placeholder="留空表示初始状态" />
+                  </div>
+                  <div class="onx-field">
+                    <label>目标状态<em>*</em></label>
+                    <input v-model.trim="stateForm.toState" class="onx-input" placeholder="如：已生效" />
+                  </div>
+                  <div class="onx-field">
+                    <label>标记</label>
+                    <select v-model="stateForm.mark" class="onx-select">
+                      <option value="">普通流转</option>
+                      <option value="initial">初始状态</option>
+                      <option value="terminal">终态</option>
+                    </select>
+                  </div>
+                  <div class="onx-field">
+                    <label>守卫条件</label>
+                    <input v-model.trim="stateForm.guardExpr" class="onx-input" placeholder="如：校验通过后进入" />
+                  </div>
+                  <div class="onx-field full">
+                    <button class="onx-btn primary sm" :disabled="busy" @click="saveState">保存流转</button>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ================= Step 4 设校验与规则 ================= -->
+    <template v-else-if="state === 'C' && step === 3">
+      <div class="onx-guide">
+        <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
+        <span>
+          <b>数据防呆</b>：对象/字段必须满足什么底线；<b>自动推导</b>：发生什么情况时系统自动得出新结论。
+          可用向导拼装表达式，也可切换源码模式自由编辑。
+        </span>
+      </div>
+
+      <div v-if="!constraints.length && !rules.length" class="onx-card">
+        <div class="onx-card-b" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span><OnxIcon name="spark" :size="14" />从当前已装载的 {{ classes.length }} 个对象自动推导防呆约束与业务规则</span>
+          <span class="onx-grow"></span>
+          <button class="onx-btn primary sm" :disabled="aiDeriveBusy" @click="aiDeriveRules">
+            {{ aiDeriveBusy ? '推导中…' : '一键推导并装载' }}
+          </button>
+          <button class="onx-btn sm" @click="constraintOpen = true">手工创建约束</button>
+        </div>
+      </div>
+
+      <div class="onx-grid2">
+        <!-- 约束 -->
+        <div class="onx-card">
+          <div class="onx-card-h">
+            <span><OnxIcon name="shield" :size="14" />数据防呆校验</span><i>{{ constraints.length }}</i>
+            <span class="onx-grow"></span>
+            <button class="onx-btn xs" :disabled="busy" @click="runValidate">▶ 运行校验</button>
+            <button class="onx-btn xs" @click="constraintOpen = !constraintOpen">{{ constraintOpen ? '收起' : '＋ 新增' }}</button>
+          </div>
+          <div class="onx-card-b" :class="{ 'onx-form-first': constraintOpen }">
+            <div v-if="validateResult" class="onx-checks" style="margin-bottom:10px">
+              <div class="onx-check" :class="validateResult.violations?.length ? 'err' : 'ok'">
+                <span class="ic">{{ validateResult.violations?.length ? '!' : '✓' }}</span>
+                <span>
+                  校验完成：{{ (validateResult.violations || []).length }} 个违规 ·
+                  {{ (validateResult.warnings || []).length }} 个提醒
+                </span>
+              </div>
+              <div v-for="(v, i) in (validateResult.violations || []).slice(0, 6)" :key="'v' + i" class="onx-check err">
+                <span class="ic">×</span><span>{{ v.constraint }}：{{ v.message }}</span>
+              </div>
+              <div v-for="(w, i) in (validateResult.warnings || []).slice(0, 4)" :key="'w' + i" class="onx-check warn">
+                <span class="ic">!</span><span>{{ w.constraint }}：{{ w.message }}</span>
+              </div>
+            </div>
+
+            <div v-if="!constraints.length" class="onx-empty"><b>还没有校验约束</b><span>用上方一键推导，或从模板快速新增</span></div>
+            <div v-else class="onx-list">
+              <div v-for="c in constraints" :key="c.id" class="onx-item">
+                <div class="onx-item-main">
+                  <div class="onx-item-t">
+                    {{ c.name }}
+                    <span class="onx-chip" :class="c.severity === 'Violation' ? 'red' : 'orange'">
+                      {{ c.severity === 'Violation' ? '阻断错误' : '提醒' }}
+                    </span>
+                    <span class="onx-chip">{{ c.ctype }}</span>
+                  </div>
+                  <div class="onx-code" style="margin-top:4px">{{ c.expr }}</div>
+                </div>
+                <div class="onx-item-acts">
+                  <button class="onx-link" @click="editConstraint(c)">编辑</button>
+                  <button class="onx-link danger" @click="removeConstraint(c)">删除</button>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="constraintOpen" class="onx-form-float" style="margin-top:10px">
+              <div class="onx-toolbar" style="margin-bottom:8px">
+                <div class="onx-seg sm">
+                  <button :class="{ on: constraintMode === 'wizard' }" @click="constraintMode = 'wizard'">向导拼装</button>
+                  <button :class="{ on: constraintMode === 'source' }" @click="constraintMode = 'source'">源码模式</button>
+                </div>
+                <span class="onx-grow"></span>
+                <span class="onx-hint">向导会自动生成规范的 SHACL 表达式</span>
+              </div>
+
+              <div v-if="constraintMode === 'wizard'" class="onx-form">
+                <div class="onx-field">
+                  <label>业务对象</label>
+                  <select v-model="wiz.object" class="onx-select">
+                    <option value="">（选择对象）</option>
+                    <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
+                  </select>
+                </div>
+                <div class="onx-field">
+                  <label>字段 / 关系</label>
+                  <select v-model="wiz.target" class="onx-select">
+                    <option value="">（选择字段或关系）</option>
+                    <option v-for="p in wizTargets" :key="p" :value="p">{{ p }}</option>
+                  </select>
+                </div>
+                <div class="onx-field">
+                  <label>运算符</label>
+                  <select v-model="wiz.op" class="onx-select">
+                    <option value="minExclusive">大于（minExclusive）</option>
+                    <option value="maxInclusive">小于等于（maxInclusive）</option>
+                    <option value="minCount">数量至少（minCount）</option>
+                    <option value="notEmpty">非空（minCount 1）</option>
+                    <option value="disjoint">分类互斥（Disjoint）</option>
+                    <option value="implies">属性依赖（implies）</option>
+                  </select>
+                </div>
+                <div class="onx-field">
+                  <label>{{ wiz.op === 'disjoint' || wiz.op === 'implies' ? '关联对象 / 字段' : '阈值' }}</label>
+                  <select v-if="wiz.op === 'disjoint'" v-model="wiz.other" class="onx-select">
+                    <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
+                  </select>
+                  <input v-else-if="wiz.op === 'implies'" v-model.trim="wiz.other" class="onx-input" placeholder="另一个字段名" />
+                  <input v-else v-model.trim="wiz.value" class="onx-input" placeholder="如：0 / 1" />
+                </div>
+                <div class="onx-field full">
+                  <label>生成的表达式</label>
+                  <div class="onx-code">{{ wizExpr }}</div>
+                </div>
+                <div class="onx-field">
+                  <label>约束名称<em>*</em></label>
+                  <input v-model.trim="constraintForm.name" class="onx-input" placeholder="如：交易金额必须大于 0" />
+                </div>
+                <div class="onx-field">
+                  <label>违规级别</label>
+                  <select v-model="constraintForm.severity" class="onx-select">
+                    <option value="Violation">阻断错误（Violation）</option>
+                    <option value="Warning">提醒（Warning）</option>
+                  </select>
+                </div>
+                <div class="onx-field full">
+                  <button class="onx-btn primary sm" :disabled="busy || !wiz.object" @click="saveWizardConstraint">
+                    {{ editingConstraintId ? '保存修改' : '保存约束' }}
+                  </button>
+                  <button v-if="editingConstraintId" class="onx-btn sm" style="margin-left:8px" @click="resetConstraintForm">取消编辑</button>
+                </div>
+              </div>
+
+              <div v-else class="onx-form">
+                <div class="onx-field full">
+                  <label>场景模板</label>
+                  <div class="onx-actions">
+                    <button v-for="t in constraintTemplates" :key="t.label" class="onx-btn xs" @click="useConstraintTemplate(t)">
+                      {{ t.label }}
+                    </button>
+                  </div>
+                </div>
+                <div class="onx-field">
+                  <label>约束名称<em>*</em></label>
+                  <input v-model.trim="constraintForm.name" class="onx-input" placeholder="如：交易金额必须大于 0" />
+                </div>
+                <div class="onx-field">
+                  <label>类型</label>
+                  <select v-model="constraintForm.ctype" class="onx-select">
+                    <option value="Cardinality">数量/基数</option>
+                    <option value="Value Range">数值/枚举范围</option>
+                    <option value="Disjoint">分类互斥</option>
+                    <option value="Dependency">属性依赖</option>
+                  </select>
+                </div>
+                <div class="onx-field full">
+                  <label>表达式<em>*</em></label>
+                  <textarea v-model.trim="constraintForm.expr" class="onx-textarea mono" rows="3"
+                            placeholder="如：Transaction.amount minExclusive 0"></textarea>
+                </div>
+                <div class="onx-field">
+                  <label>违规级别</label>
+                  <select v-model="constraintForm.severity" class="onx-select">
+                    <option value="Violation">阻断错误（Violation）</option>
+                    <option value="Warning">提醒（Warning）</option>
+                  </select>
+                </div>
+                <div class="onx-field">
+                  <label>&nbsp;</label>
+                  <div class="onx-actions">
+                    <button class="onx-btn primary sm" :disabled="busy" @click="saveConstraint">
+                      {{ editingConstraintId ? '保存修改' : '保存约束' }}
+                    </button>
+                    <button v-if="editingConstraintId" class="onx-btn sm" @click="resetConstraintForm">取消编辑</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 规则 -->
+        <div class="onx-card">
+          <div class="onx-card-h">
+            <span><OnxIcon name="spark" :size="14" />自动推导与事件规则</span><i>{{ rules.length }}</i>
+            <span class="onx-grow"></span>
+            <button class="onx-btn xs" @click="openRuleForm()">{{ ruleOpen ? '收起' : '＋ 新增' }}</button>
+          </div>
+          <div class="onx-card-b" :class="{ 'onx-form-first': ruleOpen }">
+            <div class="onx-toolbar" style="margin-bottom:10px">
+              <input v-model.trim="ruleIntent" class="onx-input sm" style="flex:1;min-width:180px"
+                     placeholder="用一句话写规则：加规则 R09: 交易金额>50000 → 可疑交易" />
+              <button class="onx-btn sm" :disabled="aiRuleBusy" @click="aiDraftRule">
+                <OnxIcon name="spark" :size="13" />{{ aiRuleBusy ? '生成中…' : '生成草稿' }}
+              </button>
+            </div>
+
+            <div v-if="!rules.length" class="onx-empty"><b>还没有推导规则</b><span>如：大额高风险交易自动标记为可疑</span></div>
+            <div v-else class="onx-list">
+              <div v-for="r in rules" :key="r.id" class="onx-item">
+                <div class="onx-item-main">
+                  <div class="onx-item-t">
+                    {{ r.rule_code || ('R' + r.id) }}
+                    <span class="onx-chip" :class="ruleLevel(r) === 'P0' ? 'red' : (ruleLevel(r) === 'P1' ? 'orange' : '')">
+                      {{ ruleLevel(r) }}
+                    </span>
+                    <span class="onx-chip" :class="r.enabled ? 'green' : ''">{{ r.enabled ? '已启用' : '已停用' }}</span>
+                    {{ r.name }}
+                  </div>
+                  <div class="onx-code" style="margin-top:4px">{{ r.swrl }}</div>
+                  <div v-if="ruleTests[r.id]" class="onx-check" :class="ruleTests[r.id].ok ? 'ok' : 'warn'" style="margin-top:6px">
+                    <span class="ic">{{ ruleTests[r.id].ok ? '✓' : '!' }}</span>
+                    <span>{{ ruleTests[r.id].message || ('命中 ' + (ruleTests[r.id].hits || 0) + ' 条') }}</span>
+                  </div>
+                </div>
+                <div class="onx-item-acts">
+                  <button class="onx-link" @click="editRule(r)">编辑</button>
+                  <button class="onx-link" @click="runRuleTest(r)">▶ 试跑</button>
+                  <button class="onx-link" @click="toggleRule(r)">{{ r.enabled ? '停用' : '启用' }}</button>
+                  <button class="onx-link danger" @click="removeRule(r)">删除</button>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="ruleOpen" class="onx-form onx-form-float" style="margin-top:10px">
+              <div class="onx-field">
+                <label>规则编号</label>
+                <input v-model.trim="ruleForm.rule_code" class="onx-input" placeholder="留空自动生成" />
+              </div>
+              <div class="onx-field">
+                <label>优先级</label>
+                <select v-model="ruleForm.severity" class="onx-select">
+                  <option value="P0">P0 最高</option>
+                  <option value="P1">P1 高</option>
+                  <option value="P2">P2 普通</option>
+                </select>
+              </div>
+              <div class="onx-field full">
+                <label>规则名称<em>*</em></label>
+                <input v-model.trim="ruleForm.name" class="onx-input" placeholder="如：大额高危跨境交易标记" />
+              </div>
+              <div class="onx-field full">
+                <label>SWRL 表达式<em>*</em></label>
+                <textarea v-model.trim="ruleForm.swrl" class="onx-textarea mono" rows="3"
+                          placeholder="Transaction(?t) ∧ amount(?t,?v) ∧ greaterThan(?v,50000) → Suspicious(?t)"></textarea>
+              </div>
+              <div class="onx-field full">
+                <div class="onx-actions">
+                  <button class="onx-btn primary sm" :disabled="busy" @click="saveRule">
+                    {{ editingRuleId ? '保存修改' : '保存规则' }}
+                  </button>
+                  <button v-if="editingRuleId" class="onx-btn sm" @click="openRuleForm()">取消编辑</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="onx-card-h" style="border-bottom:0;padding:14px 0 6px">
+              <span>事件与时间窗</span>
+              <i>{{ eventDefs.length }} 事件 · {{ timeline.length }} 时间窗</i>
+              <span class="onx-grow"></span>
+              <button class="onx-btn xs" @click="eventOpen = !eventOpen">{{ eventOpen ? '收起' : '＋ 事件' }}</button>
+            </div>
+            <div v-if="eventOpen" class="onx-form">
+              <div class="onx-field">
+                <label>事件名称<em>*</em></label>
+                <input v-model.trim="eventForm.name" class="onx-input" placeholder="如：可疑交易预警" />
+              </div>
+              <div class="onx-field">
+                <label>关联对象</label>
+                <select v-model="eventForm.className" class="onx-select">
+                  <option value="">（不限）</option>
+                  <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
+                </select>
+              </div>
+              <div class="onx-field">
+                <label>触发方式</label>
+                <select v-model="eventForm.triggerType" class="onx-select">
+                  <option value="属性变更">属性变更</option>
+                  <option value="状态迁移">状态迁移</option>
+                  <option value="规则命中">规则命中</option>
+                  <option value="定时">定时</option>
+                </select>
+              </div>
+              <div class="onx-field">
+                <label>&nbsp;</label>
+                <button class="onx-btn sm primary" :disabled="busy" @click="saveEventDef">保存事件</button>
+              </div>
+            </div>
+            <div class="onx-list" style="margin-top:8px">
+              <div v-for="e in eventDefs.slice(0, 6)" :key="e.id" class="onx-item">
+                <div class="onx-item-main">
+                  <div class="onx-item-t">{{ e.name }} <span class="onx-chip">{{ e.trigger_type }}</span></div>
+                  <div class="onx-item-s">{{ e.class_name || '不限对象' }} · {{ e.time_semantics || 'Instant' }}</div>
+                </div>
+                <div class="onx-item-acts"><button class="onx-link danger" @click="removeEventDef(e)">删除</button></div>
+              </div>
+              <div v-if="!eventDefs.length" class="onx-state-capsule" style="cursor:default">
+                暂无事件定义 · 需要时点「＋ 事件」按需展开
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ================= Step 5 映数据与体检 ================= -->
+    <template v-else-if="state === 'C' && step === 4">
+      <div class="onx-guide">
+        <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
+        <span>把本体要素绑定到真实图谱数据，并跑完<b>上线前体检</b>；体检问题可直接定位到对应步骤修复。版本快照与发布在下一步完成。</span>
+      </div>
+
+      <div class="onx-grid2 lopsided">
+        <!-- 映射 -->
+        <div class="onx-card">
+          <div class="onx-card-h">
+            <span><OnxIcon name="link" :size="14" />物理图谱数据映射</span><i>{{ mappings.length }}</i>
+            <span class="onx-grow"></span>
+            <button class="onx-btn xs" @click="mapOpen = !mapOpen">{{ mapOpen ? '收起' : '＋ 绑定映射' }}</button>
+          </div>
+          <div class="onx-card-b">
+            <div class="onx-bp-sub">
+              <b>待映射对齐清单</b>
+              <span>{{ pendingMaps.length }} 项</span>
+              <span class="onx-grow"></span>
+              <button class="onx-btn xs" :disabled="pendingBusy || !pendingMaps.length" @click="autoMatchMappings">
+                <OnxIcon name="spark" :size="13" />{{ pendingBusy ? '绑定中…' : '同名/近义物理标签自动匹配' }}
+              </button>
+            </div>
+            <div v-if="!pendingMaps.length" class="onx-check ok" style="margin-top:6px">
+              <span class="ic">✓</span><span>所有业务对象与关系都已绑定物理映射</span>
+            </div>
+            <div v-else class="onx-list" style="margin-top:6px">
+              <div v-for="p in pendingMaps.slice(0, 8)" :key="p.kind + p.ontoType" class="onx-item">
+                <div class="onx-item-main">
+                  <div class="onx-item-t">
+                    {{ p.ontoType }}
+                    <span class="onx-chip">{{ p.kind === 'edge' ? '关系' : '节点' }}</span>
+                    <span class="onx-hint">建议标签 {{ p.suggested }}</span>
+                  </div>
+                </div>
+                <div class="onx-item-acts">
+                  <button class="onx-link" :disabled="pendingBusy" @click="bindPending(p)">一键绑定</button>
+                </div>
+              </div>
+              <div v-if="pendingMaps.length > 8" class="onx-hint">另有 {{ pendingMaps.length - 8 }} 项，可点击上方自动匹配</div>
+            </div>
+
+            <div class="onx-bp-sub" style="margin-top:12px"><b>已绑定映射</b><span>{{ mappings.length }} 项</span></div>
+            <div v-if="!mappings.length" class="onx-empty" style="padding:12px"><span>还没有映射</span></div>
+            <table v-else class="onx-table">
+              <thead><tr><th>本体要素</th><th>类型</th><th>物理标签</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="m in mappings" :key="m.id">
+                  <td>{{ m.onto_type }}</td>
+                  <td>{{ m.kind === 'edge' ? '关系' : '节点' }}</td>
+                  <td class="onx-mono">{{ m.physical_type }}</td>
+                  <td class="acts"><button class="onx-link danger" @click="removeMapping(m)">解绑</button></td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div v-if="mapOpen" class="onx-form" style="margin-top:10px">
+              <div class="onx-field">
+                <label>本体要素</label>
+                <select v-model="mapForm.ontoType" class="onx-select">
+                  <option v-for="c in classNames" :key="'c' + c" :value="c">对象 · {{ c }}</option>
+                  <option v-for="r in rels" :key="'r' + r.id" :value="r.name">关系 · {{ r.name }}</option>
+                </select>
+              </div>
+              <div class="onx-field">
+                <label>类型</label>
+                <select v-model="mapForm.kind" class="onx-select">
+                  <option value="node">节点</option>
+                  <option value="edge">关系</option>
+                </select>
+              </div>
+              <div class="onx-field full">
+                <label>物理节点 / 边标签</label>
+                <input v-model.trim="mapForm.physicalType" class="onx-input" placeholder="如：cust_individual / REL_OWNS_ACCT" />
+              </div>
+              <div class="onx-field full">
+                <button class="onx-btn primary sm" :disabled="busy" @click="saveMapping">保存映射</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
+          <!-- 体检 -->
+          <div class="onx-card">
+            <div class="onx-card-h">
+              <span><OnxIcon name="activity" :size="14" />上线前一键体检</span>
+              <span class="onx-grow"></span>
+              <button class="onx-btn xs" :disabled="checkBusy" @click="runChecks">
+                {{ checkBusy ? '体检中…' : '▶ 重新体检' }}
+              </button>
+            </div>
+            <div class="onx-card-b">
+              <div class="onx-checks">
+                <div class="onx-check" :class="checkIssues.some(i => i.level === 'error') ? 'err' : 'ok'">
+                  <span class="ic">{{ checkIssues.some(i => i.level === 'error') ? '!' : '✓' }}</span>
+                  <span>逻辑一致性（结构检查）：{{ checkIssues.filter(i => i.level === 'error').length }} 错误 · {{ checkIssues.filter(i => i.level === 'warn').length }} 提醒</span>
+                </div>
+                <div v-for="(i, idx) in checkIssues.slice(0, 6)" :key="idx" class="onx-check" :class="i.level === 'error' ? 'err' : 'warn'">
+                  <span class="ic">{{ i.level === 'error' ? '×' : '!' }}</span>
+                  <span style="flex:1">{{ i.message }}</span>
+                  <button class="onx-link" @click="fixIssue(i)">定位修复 →</button>
+                </div>
+                <div v-if="owl" class="onx-check" :class="owl.consistent ? 'ok' : 'err'">
+                  <span class="ic">{{ owl.consistent ? '✓' : '×' }}</span>
+                  <span>架构规范（{{ owl.profile }}）：{{ owl.consistent ? '0 错误' : '存在架构问题' }}</span>
+                  <button v-if="!owl.consistent" class="onx-link" @click="$emit('step', 2)">定位修复 →</button>
+                </div>
+                <div v-if="foundry" class="onx-check" :class="foundry.consistent ? 'ok' : 'warn'">
+                  <span class="ic">{{ foundry.consistent ? '✓' : '!' }}</span>
+                  <span>
+                    元模型完备度：{{ foundry.totals?.objectTypes || 0 }} 对象类型 · {{ foundry.totals?.linkTypes || 0 }} 关系类型 ·
+                    {{ foundry.errors || 0 }} 错误 / {{ foundry.warnings || 0 }} 提醒
+                  </span>
+                  <button v-if="(foundry.errors || 0) + (foundry.warnings || 0)" class="onx-link" @click="$emit('step', 4)">定位修复 →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ================= Step 6 版本与发布 ================= -->
+    <template v-else-if="state === 'C' && step === 5">
+      <div class="onx-guide">
+        <span><OnxIcon name="shield" :size="13" style="margin:0" /></span>
+        <span>
+          发布前确认<b>映射覆盖率</b>与<b>上线前体检</b>结果，提交版本快照后把指定版本发布到环境；
+          线上异常可对比差异并一键回滚到历史版本。发布动作会写入审计日志。
+        </span>
+      </div>
+
+      <div class="onx-grid2 lopsided">
+        <div class="onx-card">
+          <div class="onx-card-h">
+            <span><OnxIcon name="activity" :size="14" />发布前检查</span>
+            <span class="onx-grow"></span>
+            <button class="onx-btn xs" @click="refresh">↻ 刷新检查</button>
+          </div>
+          <div class="onx-card-b">
+            <div class="onx-checks">
+              <div class="onx-check" :class="pendingMaps.length ? 'warn' : 'ok'">
+                <span class="ic">{{ pendingMaps.length ? '!' : '✓' }}</span>
+                <span style="flex:1">
+                  物理映射：{{ mappings.length }} 项已绑定{{ pendingMaps.length ? ' · ' + pendingMaps.length + ' 项待对齐' : ' · 全部对齐' }}
+                </span>
+                <button v-if="pendingMaps.length" class="onx-link" @click="$emit('step', 4)">去绑定 →</button>
+              </div>
+              <div class="onx-check" :class="checkIssues.some(i => i.level === 'error') ? 'err' : 'ok'">
+                <span class="ic">{{ checkIssues.some(i => i.level === 'error') ? '×' : '✓' }}</span>
+                <span style="flex:1">
+                  上线前体检：{{ checkIssues.filter(i => i.level === 'error').length }} 错误 ·
+                  {{ checkIssues.filter(i => i.level === 'warn').length }} 提醒
+                </span>
+                <button class="onx-link" @click="$emit('step', 4)">去体检 →</button>
+              </div>
+              <div class="onx-check" :class="releasedVersion ? 'ok' : 'warn'">
+                <span class="ic">{{ releasedVersion ? '✓' : '!' }}</span>
+                <span style="flex:1">
+                  线上版本：{{ releasedVersion
+                    ? (releasedVersion.label || ('v' + releasedVersion.version_no)) + ' · ' + (releasedVersion.env || '生产环境')
+                    : '尚未发布任何版本' }}
+                </span>
+              </div>
+            </div>
+
+            <div class="onx-toolbar" style="margin-top:12px">
+              <input v-model.trim="commitNote" class="onx-input sm" style="flex:1;min-width:150px"
+                     placeholder="版本备注：本次变更摘要" />
+              <button class="onx-btn sm primary" :disabled="busy" @click="doCommit">提交版本快照</button>
+            </div>
+            <div class="onx-hint" style="margin-top:6px">
+              先提交快照，再在右侧列表把目标版本发布到环境；同一时间线上只保留一个「已发布」版本。
+            </div>
+          </div>
+        </div>
+
+        <div class="onx-card">
+          <div class="onx-card-h">
+            <span><OnxIcon name="layers" :size="14" />版本快照与环境发布</span><i>{{ versions.length }}</i>
+            <span class="onx-grow"></span>
+            <span v-if="releasedVersion" class="onx-chip green">线上 {{ releasedVersion.label || ('v' + releasedVersion.version_no) }}</span>
+          </div>
+          <div class="onx-card-b">
+            <div v-if="!versions.length" class="onx-empty" style="padding:14px">
+              <b>暂无版本快照</b><span>填写版本备注后点击「提交版本快照」，即可生成可发布的版本</span>
+            </div>
+            <div v-else class="onx-list">
+              <div v-for="v in versions.slice(0, 12)" :key="v.id" class="onx-item">
+                <div class="onx-item-main">
+                  <div class="onx-item-t">
+                    {{ v.label || ('v' + v.version_no) }}
+                    <span class="onx-chip" :class="v.state === '已发布' ? 'green' : ''">{{ v.state || '验证中' }}</span>
+                    <span class="onx-chip">{{ v.env || '测试环境' }}</span>
+                  </div>
+                  <div class="onx-item-s">{{ v.note || v.op || '—' }}</div>
+                  <div class="onx-item-s onx-faint">{{ shortTime(v.created_at) }}</div>
+                </div>
+                <div class="onx-item-acts">
+                  <button class="onx-link" @click="doDiff(v)">对比</button>
+                  <button v-if="v.state !== '已发布'" class="onx-link" @click="doRelease(v)">发布</button>
+                  <button class="onx-link danger" @click="doRollback(v)">回滚</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- 版本对比 -->
+    <div v-if="diffData" class="onx-mask" @click.self="diffData = null">
+      <div class="onx-modal wide">
+        <div class="onx-modal-h"><span>版本对比</span><button class="x" @click="diffData = null">×</button></div>
+        <div class="onx-modal-b">
+          <div v-if="diffData.message" class="onx-hint">{{ diffData.message }}</div>
+          <div v-if="!diffRows.length" class="onx-empty"><b>与当前版本无差异</b></div>
+          <table v-else class="onx-table">
+            <thead><tr><th>要素</th><th>变更</th><th>名称</th></tr></thead>
+            <tbody>
+              <tr v-for="(d, i) in diffRows" :key="i">
+                <td>{{ d.section }}</td>
+                <td>
+                  <span class="onx-chip" :class="d.op === 'add' ? 'green' : (d.op === 'del' ? 'red' : 'orange')">
+                    {{ d.op === 'add' ? '新增' : (d.op === 'del' ? '删除' : '修改') }}
+                  </span>
+                </td>
+                <td>{{ d.name }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="onx-modal-f"><button class="onx-btn" @click="diffData = null">关闭</button></div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import OntoGraph from './OntoGraph.vue'
+import OnxIcon from './OnxIcon.vue'
+import {
+  oid, ontos, loading, classes, rels, props, states, eventDefs, constraints, rules,
+  mappings, versions, defs, events, timeline, checkIssues, stages, activeOnto,
+  propsByClass, statesByClass, relsByClass, classTree, classNames,
+  selectOnto, loadBundle, toast,
+  addClass, updateClass, deleteClass, addRel, updateRel, deleteRel, addProp, updateProp, deleteProp,
+  addState, deleteState, addEventDef, deleteEventDef, addConstraint, updateConstraint, deleteConstraint,
+  validateConstraints, addRule, updateRule, deleteRule, testRule, addMapping, addMappingQuiet, deleteMapping,
+  commitVersion, releaseVersion, rollbackVersion, diffVersion, aiBlueprint, aiAssemble,
+  aiCommand, aiClassSuggest, aiClassFields, owlCheck, foundryCheck, consistencyCheck, fmtShortTime
+} from '../../utils/ontoStore'
+
+const p = defineProps({ step: { type: Number, default: 0 } })
+const emit = defineEmits(['goto', 'step'])
+
+/** 窄屏下步骤条可横向滚动：切换步骤后把当前步骤滚到可视区中间 */
+const stepsRef = ref(null)
+watch(() => p.step, () => {
+  const box = stepsRef.value
+  const el = box && box.querySelector('.onx-step.on')
+  if (!box || !el) return
+  const boxRect = box.getBoundingClientRect()
+  const elRect = el.getBoundingClientRect()
+  const left = box.scrollLeft + (elRect.left - boxRect.left) - (box.clientWidth - elRect.width) / 2
+  box.scrollTo({ left: Math.max(0, left), behavior: 'smooth' })
+}, { immediate: true, flush: 'post' })
+
+const steps = [
+  { key: 'domain', title: '领域分析', desc: 'AI 解读需求 + 流程配置' },
+  { key: 'objects', title: '定业务对象', desc: 'AI 蓝图 + 实体类' },
+  { key: 'attrs', title: '配属性与关系', desc: '字段 · 关联 · 状态流转' },
+  { key: 'rules', title: '设校验与规则', desc: '防呆约束 + 推导规则' },
+  { key: 'mapping', title: '映数据与体检', desc: '物理映射 + 上线前体检' },
+  { key: 'publish', title: '版本与发布', desc: '快照 · 发布 · 回滚' }
+]
+
+const busy = ref(false)
+const showSpec = ref(false)
+const classQ = ref('')
+const selectedName = ref('')
+const manualMode = ref(false)
+
+const classCategories = ['核心实体', '主数据', '业务单据', '枚举字典']
+
+/* 三态状态机：A 未装载 / B 草案审阅 / C 已装载 */
+const state = computed(() => {
+  if (blueprint.value) return 'B'
+  if (classes.value.length) return 'C'
+  if (manualMode.value) return 'C'
+  return 'A'
+})
+
+const errorCount = computed(() => (checkIssues.value || []).filter(i => i.level === 'error').length)
+
+const treeFiltered = computed(() => {
+  const kw = classQ.value.toLowerCase()
+  return classTree.value.filter(n => !kw || n.name.toLowerCase().includes(kw))
+})
+
+function stepLocked(i) {
+  return state.value !== 'C' && i > 0
+}
+
+function goStep(i) {
+  if (stepLocked(i)) {
+    toast(state.value === 'A'
+      ? '先完成领域分析并装载 AI 配置，后续步骤才会解锁'
+      : '请先在配置草案中确认装载，后续步骤才会解锁', 'warn')
+    return
+  }
+  emit('step', i)
+}
+
+function stepDone(i) {
+  if (i === 0) return !!aiText.value.trim() || classes.value.length > 0
+  if (i === 1) return classes.value.length > 0
+  if (i === 2) return props.value.length + rels.value.length > 0
+  if (i === 3) return constraints.value.length + rules.value.length > 0
+  if (i === 4) return mappings.value.length > 0
+  return !!releasedVersion.value
+}
+
+/** 当前已发布到环境的版本（同一时间线只保留一个） */
+const releasedVersion = computed(() => versions.value.find(v => v.state === '已发布') || null)
+
+/* 领域分析：已装配配置概览 */
+const configuredTotal = computed(() => classes.value.length + props.value.length + rels.value.length +
+  states.value.length + constraints.value.length + rules.value.length + eventDefs.value.length + mappings.value.length)
+
+const domainSummary = computed(() => [
+  { key: 'objects', step: 1, label: '业务对象', count: classes.value.length, hint: '对象分层 · 别名 · 业务定义' },
+  { key: 'attrs', step: 2, label: '字段与关系', count: props.value.length + rels.value.length + states.value.length, hint: '字段 · 关联 · 状态流转' },
+  { key: 'rules', step: 3, label: '约束与规则', count: constraints.value.length + rules.value.length + eventDefs.value.length, hint: '防呆约束 · 推导规则 · 事件' },
+  { key: 'mapping', step: 4, label: '映射与体检', count: mappings.value.length, hint: '物理映射 · 上线前体检' },
+  { key: 'publish', step: 5, label: '版本与发布', count: versions.value.length, hint: '版本快照 · 发布 · 回滚' }
+])
+
+const domainGaps = computed(() => {
+  const g = []
+  if (!props.value.length) g.push('还没有字段属性，可在「配属性与关系」为对象补字段')
+  if (!rels.value.length) g.push('还没有对象关系，建议至少建立 1 条关联')
+  if (!constraints.value.length && !rules.value.length) g.push('还没有约束或规则，可在「设校验与规则」补防呆与推导')
+  if (!mappings.value.length) g.push('还没有物理映射，发布前需在「映数据与体检」绑定')
+  return g.slice(0, 3)
+})
+
+async function pickOnto(id) { await selectOnto(Number(id)) }
+async function refresh() { await loadBundle(oid.value); toast('要素已刷新') }
+
+/* ---------- 起盘舱 ---------- */
+const cabinSource = ref('text')
+const cabinFiles = ref([])
+const bpMode = ref('auto')
+const industrySamples = [
+  { label: '金融反洗钱', industry: '金融反洗钱', text: '包含个人/企业客户、账户、跨境交易、大额与拆分交易监控；交易金额必须大于 0，单笔超过 5 万美元或 24 小时内累计超过 20 万美元需上报可疑交易，命中黑名单或新设备大额转账自动预警。' },
+  { label: '信贷审批', industry: '金融信贷风控', text: '包含个人/企业借款人、授信申请、放款账户、还款计划；授信申请需记录申请额度、期限与审批流，放款账户绑定收款与还款扣划，逾期超过 30 天标记高风险并触发催收事件。' },
+  { label: '电商供应链', industry: '电商供应链', text: '包含供应商、采购订单、仓库、物流单、结算单；采购订单必须关联供应商与仓库，结算金额不得超过订单金额，发货后自动进入运输中状态，超时未签收触发异常事件。' }
+]
+function useIndustry(s) {
+  aiIndustry.value = s.industry
+  aiText.value = s.text
+  cabinSource.value = 'text'
+}
+async function onCabinFiles(e) {
+  const list = Array.from(e.target.files || [])
+  let merged = ''
+  for (const f of list) {
+    try {
+      const text = await f.text()
+      cabinFiles.value.push({ name: f.name, size: text.length })
+      merged += `\n\n===== ${f.name} =====\n${text}`
+    } catch (err) { toast(`读取 ${f.name} 失败`, 'err') }
+  }
+  if (merged) {
+    aiText.value = (aiText.value + merged).slice(0, 20000)
+    cabinSource.value = 'text'
+  }
+  if (e.target) e.target.value = ''
+}
+function skipAi() {
+  manualMode.value = true
+  newClass()
+  emit('step', 1)
+}
+
+/* ---------- AI 蓝图：进度 / 审阅 / 装载 ---------- */
+const showAi = ref(false)
+const aiIndustry = ref('')
+const aiText = ref('')
+const aiError = ref('')
+const blueprint = ref(null)
+const assembling = ref(false)
+const bpRunning = ref(false)
+const bpStepIndex = ref(0)
+let bpTimer = 0
+
+const bpStepDefs = computed(() => {
+  const sec = (blueprint.value && blueprint.value.sections) || {}
+  const pc = (blueprint.value && blueprint.value.precheck) || {}
+  const issues = (pc.errors || []).length + (pc.conflicts || []).length
+  return [
+    { key: 'terms', label: '术语识别', count: (blueprint.value && blueprint.value.terms || []).length || (sec.classes || []).length },
+    { key: 'classes', label: '对象分层', count: (sec.classes || []).length },
+    { key: 'fields', label: '字段建模', count: (sec.properties || []).length + (sec.state_transitions || []).length },
+    { key: 'relations', label: '关系推导', count: (sec.relations || []).length },
+    { key: 'rules', label: '约束与规则合成', count: (sec.constraints || []).length + (sec.rules || []).length + (sec.event_defs || []).length },
+    { key: 'precheck', label: '冲突预检', count: issues }
+  ]
+})
+
+const bpIssueCount = computed(() => {
+  const pc = (blueprint.value && blueprint.value.precheck) || {}
+  return (pc.errors || []).length + (pc.conflicts || []).length
+})
+
+const bpIssues = computed(() => {
+  const pc = (blueprint.value && blueprint.value.precheck) || {}
+  const arr = [...(pc.errors || []), ...(pc.conflicts || []), ...(pc.warnings || [])]
+  return arr.slice(0, 6).map(x => (typeof x === 'string' ? x : (x.message || x.detail || ''))).filter(Boolean)
+})
+
+const SECTION_LABEL = {
+  classes: '业务对象', properties: '字段属性', state_transitions: '状态流转', relations: '对象关系',
+  constraints: '防呆约束', event_defs: '事件定义', rules: '推导规则', test_individuals: '测试个体', mappings: '物理映射'
+}
+const sectionLabel = (k) => SECTION_LABEL[k] || k
+
+const BP_GROUPS = [
+  { key: 'objects', label: '业务对象', sections: ['classes'] },
+  { key: 'fields', label: '字段与状态', sections: ['properties', 'state_transitions'] },
+  { key: 'relations', label: '关联关系', sections: ['relations'] },
+  { key: 'rules', label: '校验与规则', sections: ['constraints', 'rules', 'event_defs'] },
+  { key: 'other', label: '个体与映射', sections: ['test_individuals', 'mappings'] }
+]
+const bpGroup = ref('objects')
+const curGroup = computed(() => BP_GROUPS.find(g => g.key === bpGroup.value) || BP_GROUPS[0])
+const bpSel = reactive({})
+
+const sectionItems = (sec) => ((blueprint.value && blueprint.value.sections && blueprint.value.sections[sec]) || [])
+const bpTotal = computed(() => Object.keys(SECTION_LABEL).reduce((s, k) => s + sectionItems(k).length, 0))
+const bpSelectedCount = computed(() => Object.values(bpSel).reduce((s, arr) => s + (arr || []).length, 0))
+function groupCount(g) { return g.sections.reduce((s, k) => s + sectionItems(k).length, 0) }
+
+const bpCols = (sec) => ({
+  classes: [
+    { key: 'name', label: '对象名称' },
+    { key: 'parentName', label: '上级父类', width: '110px' },
+    { key: 'comment', label: 'AI 提炼业务定义' }
+  ],
+  properties: [
+    { key: 'className', label: '所属对象', width: '110px' },
+    { key: 'name', label: '字段名', width: '110px' },
+    { key: 'dataType', label: '类型', type: 'select', options: dataTypeValues, width: '100px' },
+    { key: 'comment', label: '说明' }
+  ],
+  state_transitions: [
+    { key: 'className', label: '所属对象', width: '110px' },
+    { key: 'fromState', label: '起始状态', width: '100px' },
+    { key: 'toState', label: '目标状态', width: '100px' },
+    { key: 'guardExpr', label: '守卫条件' }
+  ],
+  relations: [
+    { key: 'name', label: '关系名', width: '110px' },
+    { key: 'subjClass', label: '主体', width: '110px' },
+    { key: 'objClass', label: '客体', width: '110px' },
+    { key: 'cardinality', label: '基数', type: 'select', options: ['one', 'many'], width: '80px' }
+  ],
+  constraints: [
+    { key: 'name', label: '约束名称', width: '140px' },
+    { key: 'ctype', label: '类型', type: 'select', options: ['Cardinality', 'Value Range', 'Disjoint', 'Dependency'], width: '120px' },
+    { key: 'expr', label: '表达式' },
+    { key: 'severity', label: '级别', type: 'select', options: ['Violation', 'Warning'], width: '100px' }
+  ],
+  rules: [
+    { key: 'rule_code', label: '编号', width: '80px' },
+    { key: 'name', label: '规则名称', width: '140px' },
+    { key: 'swrl', label: 'SWRL 表达式' },
+    { key: 'priority', label: '优先级', type: 'select', options: ['P0', 'P1', 'P2'], width: '80px' }
+  ],
+  event_defs: [
+    { key: 'name', label: '事件名称', width: '140px' },
+    { key: 'className', label: '关联对象', width: '110px' },
+    { key: 'triggerType', label: '触发方式', type: 'select', options: ['属性变更', '状态迁移', '规则命中', '定时'], width: '110px' }
+  ],
+  test_individuals: [
+    { key: 'iri', label: 'IRI' },
+    { key: 'type_name', label: '所属对象', width: '110px' },
+    { key: 'note', label: '说明' }
+  ],
+  mappings: [
+    { key: 'ontoType', label: '本体要素', width: '140px' },
+    { key: 'physicalType', label: '物理标签', width: '160px' },
+    { key: 'kind', label: '类型', type: 'select', options: ['node', 'edge'], width: '80px' }
+  ]
+}[sec] || [{ key: 'name', label: '名称' }])
+
+function initBpSel() {
+  Object.keys(bpSel).forEach(k => delete bpSel[k])
+  Object.keys(SECTION_LABEL).forEach(sec => {
+    const arr = sectionItems(sec)
+    if (arr.length) bpSel[sec] = arr.map(x => String(x.id))
+  })
+}
+const isBpSel = (sec, it) => (bpSel[sec] || []).includes(String(it.id))
+function toggleBp(sec, it) {
+  const arr = bpSel[sec] || (bpSel[sec] = [])
+  const id = String(it.id)
+  const i = arr.indexOf(id)
+  if (i >= 0) arr.splice(i, 1)
+  else arr.push(id)
+}
+function toggleGroup(g) {
+  const all = g.sections.every(sec => {
+    const items = sectionItems(sec)
+    return !items.length || items.every(it => isBpSel(sec, it))
+  })
+  g.sections.forEach(sec => {
+    const items = sectionItems(sec)
+    if (!items.length) return
+    bpSel[sec] = all ? [] : items.map(x => String(x.id))
+  })
+}
+
+async function generateBlueprint() {
+  if (!aiText.value.trim()) return toast('请先填写业务场景描述或上传文件', 'warn')
+  aiError.value = ''
+  blueprint.value = null
+  Object.keys(bpSel).forEach(k => delete bpSel[k])
+  bpRunning.value = true
+  bpStepIndex.value = 0
+  if (bpTimer) clearInterval(bpTimer)
+  bpTimer = setInterval(() => {
+    if (bpStepIndex.value < 5) bpStepIndex.value += 1
+  }, 520)
+  busy.value = true
+  try {
+    const data = await aiBlueprint(oid.value, {
+      industry: aiIndustry.value,
+      text: aiText.value,
+      mode: state.value === 'C' ? 'incremental' : 'from_scratch',
+      scopes: []
+    })
+    blueprint.value = data
+    initBpSel()
+    if (bpMode.value === 'auto') {
+      const pc = data.precheck || {}
+      if (!(pc.errors || []).length && !(pc.conflicts || []).length) {
+        await assembleBlueprint(true)
+      } else {
+        toast('预检存在冲突，已转入手动审阅', 'warn')
+      }
+    } else {
+      toast('AI 建模配置已生成，请复核后装载')
+    }
+  } catch (e) {
+    aiError.value = e.message || '生成失败'
+  } finally {
+    if (bpTimer) { clearInterval(bpTimer); bpTimer = 0 }
+    bpStepIndex.value = 6
+    bpRunning.value = false
+    busy.value = false
+  }
+}
+
+async function assembleBlueprint(auto = false) {
+  if (!blueprint.value) return
+  const selected = {}
+  Object.entries(bpSel).forEach(([sec, ids]) => { if ((ids || []).length) selected[sec] = ids })
+  const count = Object.values(selected).reduce((s, a) => s + a.length, 0)
+  if (!count) return toast('请至少勾选一项配置', 'warn')
+  assembling.value = true
+  try {
+    await aiAssemble(oid.value, {
+      blueprint: blueprint.value,
+      strategy: 'merge',
+      stages: [],
+      selected,
+      commit_before: true,
+      note: auto ? 'AI 自动装载建模配置' : 'AI 蓝图装配（人工审阅）'
+    })
+    blueprint.value = null
+    Object.keys(bpSel).forEach(k => delete bpSel[k])
+    await loadBundle(oid.value)
+    if (classes.value.length) pickClass(classes.value[0])
+    emit('step', 1)
+    toast(`已装配 ${count} 项配置到后续步骤，可继续手工增补`)
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    assembling.value = false
+  }
+}
+
+function resetBlueprint() {
+  blueprint.value = null
+  Object.keys(bpSel).forEach(k => delete bpSel[k])
+  aiError.value = ''
+  toast('已放弃草案')
+}
+
+/* ---------- 图谱 ---------- */
+const graphScope = ref('all')
+const graphNodes = computed(() => {
+  const list = classes.value.map(c => ({ id: c.name, name: c.name, type: c.parent_name || '根对象' }))
+  if (graphScope.value === 'focus' && selectedName.value) {
+    const keep = new Set([selectedName.value])
+    rels.value.forEach(r => {
+      if (r.subj_class === selectedName.value) keep.add(r.obj_class)
+      if (r.obj_class === selectedName.value) keep.add(r.subj_class)
+    })
+    return list.filter(n => keep.has(n.name))
+  }
+  return list
+})
+const graphEdges = computed(() => {
+  const names = new Set(graphNodes.value.map(n => n.name))
+  return rels.value
+    .filter(r => names.has(r.subj_class) && names.has(r.obj_class))
+    .map(r => ({ source: r.subj_class, target: r.obj_class, type: r.name }))
+})
+
+function onGraphPick(n) {
+  const c = classes.value.find(x => x.name === n.name)
+  if (c) pickClass(c)
+}
+
+/* ---------- Step1：对象 ---------- */
+const editingClassId = ref(0)
+const classForm = reactive({ name: '', parentName: '', comment: '', alias: '', category: '', pkHint: '' })
+const parentOptions = computed(() => classNames.value.filter(n => n !== classForm.name))
+const curClass = computed(() => classes.value.find(c => c.name === selectedName.value) || null)
+const suggestBusy = ref(false)
+
+const relatedConstraintCount = computed(() =>
+  selectedName.value ? constraints.value.filter(c => (c.expr || '').includes(selectedName.value)).length : 0)
+const relatedRuleCount = computed(() =>
+  selectedName.value ? rules.value.filter(r => (r.swrl || '').includes(selectedName.value) || (r.name || '').includes(selectedName.value)).length : 0)
+
+const inheritedHint = computed(() => {
+  const parent = curClass.value?.parent_name
+  if (!parent) return '无父类'
+  const n = (propsByClass.value[parent] || []).length
+  return n ? `继承自 ${parent}，含 ${n} 个父类字段` : `继承自 ${parent}（父类暂无字段）`
+})
+
+function pickClass(c) {
+  selectedName.value = c.name
+  editingClassId.value = c.id
+  classForm.name = c.name
+  classForm.parentName = c.parent_name || ''
+  classForm.comment = c.comment || ''
+  classForm.alias = c.alias || ''
+  classForm.category = c.category || ''
+  classForm.pkHint = c.pk_hint || ''
+  propForm.className = c.name
+  relForm.subjClass = c.name
+  stateForm.className = c.name
+}
+
+function newClass() {
+  editingClassId.value = 0
+  selectedName.value = ''
+  classForm.name = ''
+  classForm.parentName = ''
+  classForm.comment = ''
+  classForm.alias = ''
+  classForm.category = ''
+  classForm.pkHint = ''
+}
+
+async function saveClass() {
+  if (!classForm.name) return toast('请填写对象名称', 'warn')
+  busy.value = true
+  try {
+    if (editingClassId.value) await updateClass(editingClassId.value, { ...classForm })
+    else await addClass({ ...classForm })
+    selectedName.value = classForm.name
+  } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+
+async function removeClass() {
+  if (!editingClassId.value) return
+  if (!window.confirm(`确认删除对象「${classForm.name}」？`)) return
+  busy.value = true
+  try { await deleteClass(editingClassId.value); newClass() }
+  catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+
+async function aiSuggestClass() {
+  if (!selectedName.value) return toast('请先选择对象', 'warn')
+  suggestBusy.value = true
+  try {
+    const r = await aiClassSuggest(oid.value, selectedName.value)
+    if (r.alias) classForm.alias = r.alias
+    if (r.category) classForm.category = r.category
+    if (r.pkHint) classForm.pkHint = r.pkHint
+    if (r.comment) classForm.comment = r.comment
+    toast(r.note || 'AI 已推荐对象元数据，请复核后保存')
+  } catch (e) { toast(e.message, 'err') } finally { suggestBusy.value = false }
+}
+
+/** 单对象 AI 补全字段与关系：推荐后逐条写入，已存在的自动跳过 */
+async function aiCompleteObject() {
+  if (!selectedName.value) return toast('请先选择对象', 'warn')
+  suggestBusy.value = true
+  let n = 0
+  try {
+    const r = await aiClassFields(oid.value, selectedName.value)
+    for (const it of (r.props || [])) {
+      if (!it.name || curProps.value.some(x => x.name === it.name)) continue
+      await addProp({
+        className: selectedName.value,
+        name: it.name,
+        dataType: it.dataType || 'xsd:string',
+        nullable: !it.required,
+        comment: it.comment || ''
+      })
+      n += 1
+    }
+    for (const it of (r.rels || [])) {
+      if (!it.name || !it.objClass) continue
+      await addRel({
+        name: it.name,
+        subjClass: selectedName.value,
+        objClass: it.objClass,
+        cardinality: it.cardinality === 'one' ? 'one' : 'many',
+        comment: it.comment || ''
+      })
+      n += 1
+    }
+    toast(n ? `AI 已补全 ${n} 项字段/关系，请复核` : '没有可补充的新字段或关系', n ? 'ok' : 'warn')
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    suggestBusy.value = false
+  }
+}
+
+/* 从新建弹窗带入的 AI 描述 + 恢复上次未装载的蓝图草案 */
+let seededIndustry = ''
+let seededText = ''
+
+function applyAiSeed() {
+  if (!oid.value) return false
+  const seed = sessionStorage.getItem('onto_ai_seed_' + oid.value)
+  if (!seed) return false
+  try {
+    const s = JSON.parse(seed)
+    aiIndustry.value = s.industry || ''
+    aiText.value = s.text || ''
+    seededIndustry = aiIndustry.value
+    seededText = aiText.value
+    sessionStorage.removeItem('onto_ai_seed_' + oid.value)
+    return true
+  } catch { return false }
+}
+
+/** 切到没有种子的本体时，清掉上一个本体带入的描述，避免误把别的领域需求用到当前本体 */
+function clearSeedIfUntouched() {
+  if (!seededIndustry && !seededText) return
+  if (seededIndustry && aiIndustry.value === seededIndustry) aiIndustry.value = ''
+  if (seededText && aiText.value === seededText) aiText.value = ''
+  seededIndustry = ''
+  seededText = ''
+}
+
+onMounted(async () => {
+  if (!oid.value) return
+  if (applyAiSeed()) emit('step', 0)
+  restoreDraft()
+})
+
+/* 切换本体后同样尝试恢复草案，避免刷新/切换丢失 AI 生成结果 */
+watch(oid, () => {
+  blueprint.value = null
+  // 新建本体后立即切换时，组件可能已挂载但不重新 onMounted，这里补读一次种子
+  if (applyAiSeed()) emit('step', 0)
+  else clearSeedIfUntouched()
+  restoreDraft()
+})
+
+function restoreDraft() {
+  if (classes.value.length || blueprint.value) return
+  const row = (stages.value || []).find(s => s.stage_key === 'domain_analysis')
+  if (!row || !row.artifacts_json) return
+  let art = null
+  try { art = JSON.parse(row.artifacts_json) } catch { return }
+  const bp = art && art.blueprint
+  if (!bp || !bp.sections) return
+  blueprint.value = bp
+  initBpSel()
+  bpStepIndex.value = 6
+}
+
+/* ---------- Step2：字段 / 关系 / 状态 ---------- */
+const propOpen = ref(false)
+const relOpen = ref(false)
+const stateOpen = ref(false)
+const editingPropId = ref(0)
+const editingRelId = ref(0)
+const propForm = reactive({
+  className: '', name: '', dataType: 'xsd:string', required: false,
+  defaultVal: '', enumValues: '', isStateField: false, comment: ''
+})
+const relForm = reactive({ name: '', subjClass: '', objClass: '', cardinality: 'many', comment: '' })
+const stateForm = reactive({ className: '', fromState: '', toState: '', mark: '', guardExpr: '' })
+
+const dataTypes = [
+  { value: 'xsd:string', label: '文本' },
+  { value: 'xsd:integer', label: '整数' },
+  { value: 'xsd:decimal', label: '小数金额' },
+  { value: 'xsd:boolean', label: '布尔开关' },
+  { value: 'xsd:dateTime', label: '日期时间' }
+]
+const dataTypeValues = dataTypes.map(t => t.value)
+const typeText = (t) => (dataTypes.find(x => x.value === t) || {}).label || (t || '文本')
+const shortTime = (s) => fmtShortTime(s)
+
+const curProps = computed(() => propsByClass.value[selectedName.value] || [])
+const curRels = computed(() => relsByClass.value[selectedName.value] || [])
+const curStates = computed(() => statesByClass.value[selectedName.value] || [])
+
+function openPropForm() {
+  if (propOpen.value && editingPropId.value) {
+    editingPropId.value = 0
+    propForm.name = ''; propForm.enumValues = ''; propForm.comment = ''
+    propForm.defaultVal = ''; propForm.required = false; propForm.isStateField = false
+  }
+  propOpen.value = !propOpen.value
+}
+function editProp(row) {
+  editingPropId.value = row.id
+  propForm.className = row.class_name
+  propForm.name = row.name
+  propForm.dataType = row.data_type || 'xsd:string'
+  propForm.required = !row.nullable
+  propForm.defaultVal = row.default_val || ''
+  propForm.enumValues = row.enum_values || row.value_range || ''
+  propForm.isStateField = !!row.is_state_field
+  propForm.comment = row.comment || ''
+  propOpen.value = true
+}
+
+async function saveProp() {
+  if (!selectedName.value) return toast('请先选择对象', 'warn')
+  if (!propForm.name) return toast('请填写字段名', 'warn')
+  busy.value = true
+  try {
+    const body = {
+      className: selectedName.value,
+      name: propForm.name,
+      dataType: propForm.dataType,
+      nullable: !propForm.required,
+      defaultVal: propForm.defaultVal,
+      enumValues: propForm.enumValues,
+      valueRange: propForm.enumValues,
+      isStateField: !!propForm.isStateField,
+      comment: propForm.comment
+    }
+    if (editingPropId.value) await updateProp(editingPropId.value, body)
+    else await addProp(body)
+    editingPropId.value = 0
+    propForm.name = ''; propForm.enumValues = ''; propForm.comment = ''
+    propForm.defaultVal = ''; propForm.required = false; propForm.isStateField = false
+    propOpen.value = false
+  } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function removeProp(row) {
+  busy.value = true
+  try { await deleteProp(row.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+
+function openRelForm() {
+  if (relOpen.value && editingRelId.value) {
+    editingRelId.value = 0
+    relForm.name = ''; relForm.comment = ''
+  }
+  relOpen.value = !relOpen.value
+}
+function editRel(row) {
+  editingRelId.value = row.id
+  relForm.name = row.name
+  relForm.subjClass = row.subj_class
+  relForm.objClass = row.obj_class
+  relForm.cardinality = row.cardinality === 'one' ? 'one' : 'many'
+  relForm.comment = row.comment || ''
+  relOpen.value = true
+}
+
+async function saveRel() {
+  if (!relForm.name) return toast('请填写关系名称', 'warn')
+  if (!relForm.subjClass || !relForm.objClass) return toast('请选择主体与客体对象', 'warn')
+  busy.value = true
+  try {
+    if (editingRelId.value) await updateRel(editingRelId.value, { ...relForm })
+    else await addRel({ ...relForm })
+    editingRelId.value = 0
+    relForm.name = ''; relForm.comment = ''
+    relOpen.value = false
+  } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function removeRel(r) {
+  busy.value = true
+  try { await deleteRel(r.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+
+async function saveState() {
+  if (!selectedName.value) return toast('请先选择对象', 'warn')
+  if (!stateForm.toState) return toast('请填写目标状态', 'warn')
+  busy.value = true
+  try {
+    await addState({
+      className: selectedName.value,
+      fromState: stateForm.fromState,
+      toState: stateForm.toState,
+      isInitial: stateForm.mark === 'initial',
+      isTerminal: stateForm.mark === 'terminal',
+      guardExpr: stateForm.guardExpr
+    })
+    stateForm.fromState = ''; stateForm.toState = ''; stateForm.guardExpr = ''; stateForm.mark = ''
+    stateOpen.value = false
+  } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function removeState(s) {
+  busy.value = true
+  try { await deleteState(s.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+
+/* 进入 Step 2 时自动聚焦首个已装载对象，避免 3 连空卡片 */
+watch(() => p.step, (s) => {
+  if (s === 2 && classes.value.length && !classes.value.some(c => c.name === selectedName.value)) {
+    pickClass(classes.value[0])
+  }
+})
+watch(() => classes.value.length, (n) => {
+  if (n && p.step === 2 && !selectedName.value) pickClass(classes.value[0])
+})
+
+/* ---------- Step3：约束 / 规则 / 事件 ---------- */
+const constraintOpen = ref(false)
+const ruleOpen = ref(false)
+const eventOpen = ref(false)
+const validateResult = ref(null)
+const ruleIntent = ref('')
+const aiRuleBusy = ref(false)
+const aiDeriveBusy = ref(false)
+const editingRuleId = ref(0)
+const editingConstraintId = ref(0)
+const constraintMode = ref('wizard')
+const ruleTests = reactive({})
+
+const constraintForm = reactive({ name: '', ctype: 'Cardinality', expr: '', severity: 'Violation' })
+const ruleForm = reactive({ rule_code: '', name: '', swrl: '', severity: 'P1' })
+const eventForm = reactive({ name: '', className: '', triggerType: '属性变更' })
+const wiz = reactive({ object: '', target: '', op: 'minExclusive', value: '0', other: '' })
+
+const wizTargets = computed(() => {
+  const o = wiz.object
+  if (!o) return []
+  return [
+    ...(propsByClass.value[o] || []).map(x => x.name),
+    ...rels.value.filter(r => r.subj_class === o).map(r => r.name)
+  ]
+})
+
+const wizExpr = computed(() => {
+  const o = wiz.object || 'ClassName'
+  const t = wiz.target || 'field'
+  if (wiz.op === 'minCount') return `${o}.${t} minCount ${wiz.value || 1}`
+  if (wiz.op === 'notEmpty') return `${o}.${t} minCount 1`
+  if (wiz.op === 'disjoint') return `DisjointClasses(${o}, ${wiz.other || 'OtherClass'})`
+  if (wiz.op === 'implies') return `${o}.${t} implies ${o}.${wiz.other || 'otherField'}`
+  return `${o}.${t} ${wiz.op} ${wiz.value || 0}`
+})
+
+let wizAutoName = ''
+watch(wizExpr, (v) => {
+  if (constraintMode.value !== 'wizard') return
+  constraintForm.expr = v
+  const auto = wiz.op === 'disjoint'
+    ? `${wiz.object || '对象'} 分类互斥`
+    : `${wiz.object || '对象'}.${wiz.target || '字段'} ${wiz.op}`
+  if (!constraintForm.name || constraintForm.name === wizAutoName) {
+    constraintForm.name = auto
+  }
+  wizAutoName = auto
+})
+watch(() => wiz.op, (op) => {
+  constraintForm.ctype = op === 'disjoint' ? 'Disjoint'
+    : (op === 'implies' ? 'Dependency'
+      : (op === 'minCount' || op === 'notEmpty' ? 'Cardinality' : 'Value Range'))
+})
+
+const constraintTemplates = [
+  { label: '必填/数量限制', ctype: 'Cardinality', name: '必填数量约束', expr: 'ClassName.relation minCount 1' },
+  { label: '数值/枚举范围', ctype: 'Value Range', name: '取值范围约束', expr: 'ClassName.field minExclusive 0' },
+  { label: '分类互斥', ctype: 'Disjoint', name: '分类互斥约束', expr: 'DisjointClasses(ClassA, ClassB)' },
+  { label: '属性依赖', ctype: 'Dependency', name: '属性依赖约束', expr: 'ClassA.fieldA implies ClassA.fieldB' }
+]
+
+function useConstraintTemplate(t) {
+  constraintForm.ctype = t.ctype
+  constraintForm.name = t.name
+  constraintForm.expr = t.expr
+}
+function resetConstraintForm() {
+  editingConstraintId.value = 0
+  constraintForm.name = ''
+  constraintForm.expr = ''
+  wiz.object = ''; wiz.target = ''; wiz.other = ''; wiz.value = '0'
+}
+function editConstraint(c) {
+  editingConstraintId.value = c.id
+  constraintForm.name = c.name
+  constraintForm.ctype = c.ctype
+  constraintForm.expr = c.expr
+  constraintForm.severity = c.severity
+  constraintMode.value = 'source'
+  constraintOpen.value = true
+}
+
+async function saveConstraint() {
+  if (!constraintForm.name || !constraintForm.expr) return toast('请填写名称与表达式', 'warn')
+  busy.value = true
+  try {
+    if (editingConstraintId.value) await updateConstraint(editingConstraintId.value, { ...constraintForm })
+    else await addConstraint({ ...constraintForm })
+    resetConstraintForm()
+    constraintOpen.value = false
+  } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function saveWizardConstraint() {
+  if (!wiz.object) return toast('请选择业务对象', 'warn')
+  constraintForm.expr = wizExpr.value
+  if (!constraintForm.name) constraintForm.name = `${wiz.object} 约束`
+  await saveConstraint()
+}
+async function removeConstraint(c) {
+  busy.value = true
+  try { await deleteConstraint(c.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function runValidate() {
+  busy.value = true
+  try { validateResult.value = await validateConstraints() }
+  catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+
+function openRuleForm() {
+  if (ruleOpen.value && editingRuleId.value) {
+    editingRuleId.value = 0
+    ruleForm.rule_code = ''; ruleForm.name = ''; ruleForm.swrl = ''
+  }
+  ruleOpen.value = !ruleOpen.value
+}
+/** 规则级别以 priority 为准（severity 列仅作历史数据兜底），并兼容早期把 0/1/2 写成整数的情况 */
+function ruleLevel(r) {
+  const v = String((r && (r.priority || r.severity)) || 'P1').trim().toUpperCase()
+  const legacy = { '0': 'P0', '1': 'P1', '2': 'P2' }
+  return legacy[v] || (['P0', 'P1', 'P2'].includes(v) ? v : 'P1')
+}
+
+function editRule(r) {
+  editingRuleId.value = r.id
+  ruleForm.rule_code = r.rule_code || ''
+  ruleForm.name = r.name || ''
+  ruleForm.swrl = r.swrl || ''
+  ruleForm.severity = ruleLevel(r)
+  ruleOpen.value = true
+}
+
+async function saveRule() {
+  if (!ruleForm.name || !ruleForm.swrl) return toast('请填写规则名称与表达式', 'warn')
+  busy.value = true
+  try {
+    const body = {
+      rule_code: ruleForm.rule_code,
+      name: ruleForm.name,
+      swrl: ruleForm.swrl,
+      severity: ruleForm.severity,
+      priority: ruleForm.severity,
+      enabled: true
+    }
+    if (editingRuleId.value) await updateRule(editingRuleId.value, body)
+    else await addRule(body)
+    editingRuleId.value = 0
+    ruleForm.rule_code = ''; ruleForm.name = ''; ruleForm.swrl = ''
+    ruleOpen.value = false
+  } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+
+async function runRuleTest(r) {
+  try {
+    const res = await testRule(r.id)
+    ruleTests[r.id] = {
+      ok: res.ok !== false && !(res.errors || []).length,
+      hits: res.hits || res.matched || 0,
+      message: res.message || res.summary || `试跑完成：命中 ${res.hits || 0} 条`
+    }
+  } catch (e) {
+    ruleTests[r.id] = { ok: false, message: e.message || '试跑失败' }
+  }
+}
+
+async function aiDraftRule() {
+  if (!ruleIntent.value.trim()) return toast('先描述一条规则', 'warn')
+  aiRuleBusy.value = true
+  try {
+    const r = await aiCommand(ruleIntent.value)
+    if (r && r.params && (r.params.swrl || r.params.name)) {
+      ruleForm.name = r.params.name || r.preview || ''
+      ruleForm.swrl = r.params.swrl || ''
+      ruleOpen.value = true
+      toast('已生成规则草稿，请复核后保存')
+    } else {
+      toast(r.preview || r.command || '未能识别为规则，请换一种说法', 'warn')
+    }
+  } catch (e) { toast(e.message, 'err') } finally { aiRuleBusy.value = false }
+}
+
+async function aiDeriveRules() {
+  aiDeriveBusy.value = true
+  try {
+    const text = `基于已装载的 ${classes.value.length} 个业务对象、${props.value.length} 个字段与 ${rels.value.length} 条关系，` +
+      '推导必要的防呆约束、自动推导规则与触发事件。对象：' + classes.value.slice(0, 12).map(c => c.name).join('、')
+    const bp = await aiBlueprint(oid.value, { industry: activeOnto.value?.name || '', text, mode: 'incremental', scopes: ['constraints', 'rules', 'event_defs'] })
+    const sec = (bp && bp.sections) || {}
+    const selected = {}
+    ;['constraints', 'rules', 'event_defs'].forEach(k => {
+      if ((sec[k] || []).length) selected[k] = sec[k].map(x => x.id)
+    })
+    if (!Object.keys(selected).length) return toast('模型未推导出可用规则，请补充对象与关系', 'warn')
+    await aiAssemble(oid.value, {
+      blueprint: bp, strategy: 'merge', stages: [], selected,
+      commit_before: true, note: 'AI 从已装载对象推导约束与规则'
+    })
+    await loadBundle(oid.value)
+    toast('已推导并装载约束/规则/事件，请复核')
+  } catch (e) {
+    toast(e.message, 'err')
+  } finally {
+    aiDeriveBusy.value = false
+  }
+}
+
+async function toggleRule(r) {
+  try { await updateRule(r.id, { ...r, enabled: !r.enabled }) }
+  catch (e) { toast(e.message, 'err') }
+}
+async function removeRule(r) {
+  busy.value = true
+  try { await deleteRule(r.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+
+async function saveEventDef() {
+  if (!eventForm.name) return toast('请填写事件名称', 'warn')
+  busy.value = true
+  try {
+    await addEventDef({
+      name: eventForm.name,
+      className: eventForm.className,
+      triggerType: eventForm.triggerType,
+      timeSemantics: 'Instant',
+      payload: '[]',
+      description: ''
+    })
+    eventForm.name = ''
+    eventOpen.value = false
+  } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function removeEventDef(e) {
+  busy.value = true
+  try { await deleteEventDef(e.id) } catch (err) { toast(err.message, 'err') } finally { busy.value = false }
+}
+
+/* ---------- Step4：映射 / 体检 / 版本 ---------- */
+const mapOpen = ref(false)
+const mapForm = reactive({ ontoType: '', physicalType: '', kind: 'node' })
+const checkBusy = ref(false)
+const owl = ref(null)
+const foundry = ref(null)
+const commitNote = ref('')
+const diffData = ref(null)
+const pendingBusy = ref(false)
+
+function slugOf(s) {
+  return String(s || '').replace(/[^\w\u4e00-\u9fff]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'node'
+}
+
+const pendingMaps = computed(() => {
+  const mapped = new Set(mappings.value.map(m => `${m.kind}:${m.onto_type}`))
+  const out = []
+  classes.value.forEach(c => {
+    if (!mapped.has('node:' + c.name)) out.push({ kind: 'node', ontoType: c.name, suggested: slugOf(c.name) })
+  })
+  rels.value.forEach(r => {
+    if (!mapped.has('edge:' + r.name)) out.push({ kind: 'edge', ontoType: r.name, suggested: slugOf(r.name) })
+  })
+  return out
+})
+
+async function bindPending(item) {
+  pendingBusy.value = true
+  try { await addMapping({ ontoType: item.ontoType, kind: item.kind, physicalType: item.suggested }) }
+  catch (e) { toast(e.message, 'err') } finally { pendingBusy.value = false }
+}
+async function autoMatchMappings() {
+  pendingBusy.value = true
+  let n = 0
+  try {
+    for (const item of pendingMaps.value.slice(0, 8)) {
+      try { await addMappingQuiet({ ontoType: item.ontoType, kind: item.kind, physicalType: item.suggested }); n += 1 }
+      catch { /* 单条失败不阻断 */ }
+    }
+    if (n) await loadBundle(oid.value)
+    toast(n ? `已自动匹配并绑定 ${n} 项映射` : '没有可自动绑定的要素', n ? 'ok' : 'warn')
+  } finally {
+    pendingBusy.value = false
+  }
+}
+
+function issueStep(issue) {
+  const m = String((issue && issue.message) || issue || '')
+  if (/映射|物理/.test(m)) return 4
+  if (/规则|约束|校验|SHACL|SWRL/.test(m)) return 3
+  if (/字段|属性|关系|状态/.test(m)) return 2
+  return 1
+}
+
+/** 体检问题定位：先跳到对应步骤，若能识别到具体规则则直接打开编辑弹层 */
+function fixIssue(issue) {
+  emit('step', issueStep(issue))
+  const m = String((issue && issue.message) || issue || '')
+  const code = (m.match(/\bR\d+\b/) || [])[0]
+  if (!code) return
+  const r = rules.value.find(x => String(x.rule_code || '').toUpperCase() === code.toUpperCase())
+  if (r) editRule(r)
+}
+
+const diffRows = computed(() => {
+  const d = diffData.value
+  if (!d) return []
+  if (Array.isArray(d.diff)) {
+    return d.diff.map(s => {
+      const m = String(s).match(/^([+~-])\s*(\S+)\s+(.*)$/)
+      if (!m) return { section: '变更', op: 'mod', name: String(s) }
+      return { section: m[2], op: m[1] === '+' ? 'add' : (m[1] === '-' ? 'del' : 'mod'), name: m[3] }
+    })
+  }
+  const out = []
+  const push = (section, arr) => (arr || []).forEach(x => out.push({ section, op: x.op || x.change || 'mod', name: x.name || x.onto_type || '' }))
+  if (Array.isArray(d)) {
+    d.forEach(x => out.push({ section: x.section || x.type || '—', op: x.op || 'mod', name: x.name || x.item || '' }))
+    return out
+  }
+  push('对象', d.classes)
+  push('关系', d.rels)
+  push('映射', d.mappings)
+  return out
+})
+
+async function saveMapping() {
+  if (!mapForm.ontoType || !mapForm.physicalType) return toast('请选择本体要素并填写物理标签', 'warn')
+  busy.value = true
+  try {
+    await addMapping({ ...mapForm })
+    mapForm.physicalType = ''
+  } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function removeMapping(m) {
+  busy.value = true
+  try { await deleteMapping(m.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+
+async function runChecks() {
+  checkBusy.value = true
+  try {
+    const [o, f] = await Promise.all([
+      owlCheck(oid.value).catch(() => null),
+      foundryCheck(oid.value).catch(() => null)
+    ])
+    owl.value = o
+    foundry.value = f
+    checkIssues.value = await consistencyCheck(oid.value)
+    toast('体检完成')
+  } catch (e) { toast(e.message, 'err') } finally { checkBusy.value = false }
+}
+
+async function doCommit() {
+  busy.value = true
+  try { await commitVersion(commitNote.value); commitNote.value = '' }
+  catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function doRelease(v) {
+  if (!window.confirm(`确认发布版本「${v.label || v.version_no}」到生产环境？`)) return
+  busy.value = true
+  try { await releaseVersion(v.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function doRollback(v) {
+  if (!window.confirm(`确认回滚到版本「${v.label || v.version_no}」？当前要素会被覆盖。`)) return
+  busy.value = true
+  try { await rollbackVersion(v.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function doDiff(v) {
+  try { diffData.value = await diffVersion(v.id) }
+  catch (e) { toast(e.message, 'err') }
+}
+
+/* 切换本体时重置局部选择 */
+watch(oid, () => {
+  newClass()
+  validateResult.value = null
+  owl.value = null
+  foundry.value = null
+  diffData.value = null
+  blueprint.value = null
+  manualMode.value = false
+})
+
+onBeforeUnmount(() => { if (bpTimer) clearInterval(bpTimer) })
+</script>

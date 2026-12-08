@@ -21,7 +21,7 @@ import yaml
 
 def parse_ttl(text):
     """解析为 {classes: [{name, comment}], rels: [{name, subj, obj, cardinality, nullable, comment}]}；解析失败抛 ValueError"""
-    classes, rels = [], []
+    classes, rels, prop_items = [], [], []
     # 拆语句（按 " ." 结尾）
     body = re.sub(r"@prefix[^\n]*\n", "", text or "")
     body = re.sub(r"#[^\n]*", "", body)
@@ -29,7 +29,7 @@ def parse_ttl(text):
         stmt = stmt.strip()
         if not stmt:
             continue
-        m = re.match(r"<([^>]+)>\s+a\s*:?(Class|Relation)\s*(.*)$", stmt, re.S)
+        m = re.match(r"<([^>]+)>\s+a\s*:?(Class|Relation|Property)\s*(.*)$", stmt, re.S)
         if not m:
             raise ValueError(f"无法解析语句：{stmt[:60]}…（格式：<名称> a :Class ; 属性… ）")
         name, kind, rest = m.group(1), m.group(2), m.group(3)
@@ -39,6 +39,14 @@ def parse_ttl(text):
             props[k] = v_str if v_str is not None else (v_ref if v_ref is not None else v_raw)
         if kind == "Class":
             classes.append({"name": name, "comment": props.get("comment", "")})
+        elif kind == "Property":
+            prop_items.append({
+                "name": name, "class": props.get("domain", ""),
+                "type": props.get("datatype", props.get("range", "xsd:string")),
+                "nullable": str(props.get("nullable", "true")).lower() != "false",
+                "default": props.get("default", ""), "enum": props.get("enum", ""),
+                "range": "", "stateField": False, "comment": props.get("comment", ""),
+            })
         else:
             if "domain" not in props or "range" not in props:
                 raise ValueError(f"关系 {name} 缺少 domain 或 range")
@@ -52,7 +60,9 @@ def parse_ttl(text):
                 "inherits": props.get("inherits", ""),
                 "comment": props.get("comment", ""),
             })
-    return {"classes": classes, "rels": rels}
+    return {"classes": classes, "rels": rels, "props": prop_items,
+            "states": [], "constraints": [], "rules": [],
+            "event_defs": [], "timeline": [], "individuals": [], "mappings": []}
 
 
 def parse_yaml(text):
@@ -103,16 +113,95 @@ def parse_yaml(text):
             "inherits": str(r.get("inherits") or r.get("inheritsFrom") or ""),
             "comment": str(r.get("comment") or ""),
         })
-    return {"classes": classes, "rels": rels}
+    out = {"classes": classes, "rels": rels,
+           "props": [], "states": [], "constraints": [], "rules": [],
+           "event_defs": [], "timeline": [], "individuals": [], "mappings": []}
+    for p in doc.get("props") or []:
+        if not isinstance(p, dict) or not str(p.get("name", "")).strip():
+            continue
+        out["props"].append({
+            "class": str(p.get("class") or p.get("className") or ""),
+            "name": str(p["name"]).strip(),
+            "type": str(p.get("type") or p.get("dataType") or "xsd:string"),
+            "nullable": not bool(p.get("required")),
+            "default": str(p.get("default") or p.get("defaultVal") or ""),
+            "enum": str(p.get("enum") or p.get("enumValues") or ""),
+            "range": str(p.get("range") or p.get("valueRange") or ""),
+            "stateField": bool(p.get("stateField") or p.get("isStateField")),
+            "comment": str(p.get("comment") or ""),
+        })
+    for s in doc.get("state_transitions") or []:
+        if not isinstance(s, dict) or not str(s.get("to", "")).strip():
+            continue
+        out["states"].append({
+            "class": str(s.get("class") or s.get("className") or ""),
+            "from": str(s.get("from") or ""), "to": str(s["to"]).strip(),
+            "initial": bool(s.get("initial")), "terminal": bool(s.get("terminal")),
+            "guard": str(s.get("guard") or ""),
+        })
+    for c in doc.get("constraints") or []:
+        if not isinstance(c, dict) or not str(c.get("name", "")).strip():
+            continue
+        out["constraints"].append({
+            "name": str(c["name"]).strip(), "ctype": str(c.get("ctype") or "Cardinality"),
+            "expr": str(c.get("expr") or ""), "severity": str(c.get("severity") or "Violation"),
+        })
+    for r2 in doc.get("rules") or []:
+        if not isinstance(r2, dict) or not str(r2.get("code", "")).strip():
+            continue
+        out["rules"].append({
+            "code": str(r2["code"]).strip(), "name": str(r2.get("name") or ""),
+            "swrl": str(r2.get("swrl") or ""), "priority": r2.get("priority"),
+            "enabled": r2.get("enabled") is not False,
+        })
+    for e in doc.get("event_defs") or []:
+        if not isinstance(e, dict) or not str(e.get("name", "")).strip():
+            continue
+        out["event_defs"].append({
+            "name": str(e["name"]).strip(), "class": str(e.get("class") or e.get("className") or ""),
+            "triggerType": str(e.get("triggerType") or "属性变更"),
+            "timeSemantics": str(e.get("timeSemantics") or "Instant"),
+            "payload": str(e.get("payload") or "[]"), "description": str(e.get("description") or ""),
+        })
+    for t in doc.get("timeline") or []:
+        if not isinstance(t, dict) or not str(t.get("name", "")).strip():
+            continue
+        out["timeline"].append({
+            "name": str(t["name"]).strip(), "ttype": str(t.get("ttype") or "Instant"),
+            "rel": str(t.get("rel") or ""), "owner": str(t.get("owner") or ""),
+            "pos": int(t.get("pos") or 0), "width": int(t.get("width") or 10),
+        })
+    for x in doc.get("individuals") or []:
+        if not isinstance(x, dict) or not str(x.get("iri", "")).strip():
+            continue
+        out["individuals"].append({
+            "iri": str(x["iri"]).strip(), "type": str(x.get("type") or x.get("type_name") or ""),
+            "props": str(x.get("props") or ""), "note": str(x.get("note") or ""),
+        })
+    for m in doc.get("mappings") or []:
+        if not isinstance(m, dict) or not str(m.get("ontoType", "")).strip():
+            continue
+        out["mappings"].append({
+            "ontoType": str(m["ontoType"]).strip(),
+            "physicalType": str(m.get("physicalType") or ""),
+            "kind": str(m.get("kind") or "node"),
+        })
+    return out
 
 
 def to_yaml(oid_data):
-    """将本体（类+规则）导出为 YAML 文本"""
+    """将本体全量要素导出为 YAML（对象 / 关系 / 字段 / 状态流转 / 约束 / 规则 / 事件 / 时间窗 / 个体 / 映射）"""
     doc = {"classes": [], "rels": []}
     for c in oid_data["classes"]:
         item = {"name": c["name"]}
         if c.get("parent_name"):
             item["parent"] = c["parent_name"]
+        if c.get("alias"):
+            item["alias"] = c["alias"]
+        if c.get("category"):
+            item["category"] = c["category"]
+        if c.get("pk_hint"):
+            item["pkHint"] = c["pk_hint"]
         if c.get("comment"):
             item["comment"] = c["comment"]
         doc["classes"].append(item)
@@ -124,12 +213,116 @@ def to_yaml(oid_data):
         if r.get("comment"):
             item["comment"] = r["comment"]
         doc["rels"].append(item)
+
+    props = []
+    for p in oid_data.get("props") or []:
+        item = {"class": p.get("class_name"), "name": p.get("name"), "type": p.get("data_type") or "xsd:string"}
+        if not p.get("nullable", 1):
+            item["required"] = True
+        if p.get("default_val"):
+            item["default"] = p["default_val"]
+        if p.get("enum_values"):
+            item["enum"] = p["enum_values"]
+        if p.get("value_range"):
+            item["range"] = p["value_range"]
+        if p.get("is_state_field"):
+            item["stateField"] = True
+        if p.get("comment"):
+            item["comment"] = p["comment"]
+        props.append(item)
+    if props:
+        doc["props"] = props
+
+    transitions = []
+    for s in oid_data.get("states") or []:
+        item = {"class": s.get("class_name"), "from": s.get("from_state") or "", "to": s.get("to_state") or ""}
+        if s.get("is_initial"):
+            item["initial"] = True
+        if s.get("is_terminal"):
+            item["terminal"] = True
+        if s.get("guard_expr"):
+            item["guard"] = s["guard_expr"]
+        transitions.append(item)
+    if transitions:
+        doc["state_transitions"] = transitions
+
+    constraints = []
+    for c in oid_data.get("constraints") or []:
+        item = {"name": c.get("name"), "ctype": c.get("ctype") or "Cardinality"}
+        if c.get("expr"):
+            item["expr"] = c["expr"]
+        if c.get("severity"):
+            item["severity"] = c["severity"]
+        constraints.append(item)
+    if constraints:
+        doc["constraints"] = constraints
+
+    rules = []
+    for r in oid_data.get("rules") or []:
+        item = {"code": r.get("rule_code"), "name": r.get("name") or ""}
+        if r.get("swrl"):
+            item["swrl"] = r["swrl"]
+        if r.get("priority") is not None:
+            item["priority"] = r["priority"]
+        if r.get("enabled") is not None:
+            item["enabled"] = bool(r["enabled"])
+        rules.append(item)
+    if rules:
+        doc["rules"] = rules
+
+    event_defs = []
+    for e in oid_data.get("event_defs") or []:
+        item = {"name": e.get("name"), "class": e.get("class_name") or "",
+                "triggerType": e.get("trigger_type") or "属性变更"}
+        if e.get("time_semantics"):
+            item["timeSemantics"] = e["time_semantics"]
+        if e.get("payload") and e["payload"] not in ("[]", ""):
+            item["payload"] = e["payload"]
+        if e.get("description"):
+            item["description"] = e["description"]
+        event_defs.append(item)
+    if event_defs:
+        doc["event_defs"] = event_defs
+
+    timeline = []
+    for t in oid_data.get("timeline") or []:
+        item = {"name": t.get("name"), "ttype": t.get("ttype") or "Instant"}
+        for src, dst in (("rel", "rel"), ("owner", "owner")):
+            if t.get(src):
+                item[dst] = t[src]
+        if t.get("pos") is not None:
+            item["pos"] = t["pos"]
+        if t.get("width") is not None:
+            item["width"] = t["width"]
+        timeline.append(item)
+    if timeline:
+        doc["timeline"] = timeline
+
+    individuals = []
+    for x in oid_data.get("individuals") or []:
+        item = {"iri": x.get("iri"), "type": x.get("type_name") or ""}
+        if x.get("props"):
+            item["props"] = x["props"]
+        if x.get("note"):
+            item["note"] = x["note"]
+        individuals.append(item)
+    if individuals:
+        doc["individuals"] = individuals
+
+    mappings = []
+    for m in oid_data.get("mappings") or []:
+        mappings.append({"ontoType": m.get("onto_type"), "physicalType": m.get("physical_type"),
+                         "kind": m.get("kind") or "node"})
+    if mappings:
+        doc["mappings"] = mappings
+
     return yaml.safe_dump(doc, allow_unicode=True, sort_keys=False, default_flow_style=False)
 
 
 def to_ttl(oid_data):
-    """将本体（类+规则）导出为 Turtle 文本"""
-    lines = ["@prefix : <urn:onto:> .", ""]
+    """将本体（对象 / 关系 / 字段）导出为 Turtle；约束、规则、时间窗等请用 YAML 全量导出"""
+    lines = ["@prefix : <urn:onto:> .",
+             "# 字段、约束、规则、事件、时间窗与映射请使用 YAML 导出/导入", ""]
     for c in oid_data["classes"]:
         seg = f"<{c['name']}> a :Class"
         if c.get("comment"):
@@ -142,5 +335,16 @@ def to_ttl(oid_data):
             seg += f" ; inherits <{r['inherits_from']}>"
         if r.get("comment"):
             seg += f' ; comment "{r["comment"]}"'
+        lines.append(seg + " .")
+    for p in oid_data.get("props") or []:
+        seg = (f"<{p.get('name')}> a :Property ; domain <{p.get('class_name')}> ; "
+               f"datatype \"{p.get('data_type') or 'xsd:string'}\" ; "
+               f"nullable {'true' if p.get('nullable', 1) else 'false'}")
+        if p.get("default_val"):
+            seg += f' ; default "{p["default_val"]}"'
+        if p.get("enum_values"):
+            seg += f' ; enum "{p["enum_values"]}"'
+        if p.get("comment"):
+            seg += f' ; comment "{p["comment"]}"'
         lines.append(seg + " .")
     return "\n".join(lines)

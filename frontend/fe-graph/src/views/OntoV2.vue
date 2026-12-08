@@ -5,7 +5,7 @@
       <div class="ov2-brand">
         <span class="ov2-logo">O</span>
         <div>
-          <div class="ov2-title">OntoForge · 智能本体工作台 <span class="ov2-new">新版</span></div>
+          <div class="ov2-title">OntoForge · 智能本体工作台 <span class="ov2-new">Onto-1</span></div>
           <div class="ov2-sub">实体类 / 属性 / 关系 / 约束 / 规则 / 事件 / 个体 / 时间 / 版本 · OWL 2 + SWRL</div>
         </div>
       </div>
@@ -1262,9 +1262,14 @@ import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import AiContextBar from '../components/AiContextBar.vue'
 import { genaiHeaders } from '../utils/aiContext'
 
-/* qiankun 环境直连后端（独立访问亦可，后端已开 CORS）；不修改 api.js */
-const ONTO_BASE = 'http://localhost:38105'
-const RAG_BASE = 'http://localhost:38109'
+/* 开发态走同源 /api 代理，生产沿用当前主机直连；异机部署用 VITE_ONTO_BASE、VITE_RAG_BASE 覆盖 */
+const IS_DEV = !!(import.meta.env && import.meta.env.DEV)
+const hostOrigin = (port) => {
+  try { const u = new URL(window.location.origin); u.port = String(port); return u.origin }
+  catch (e) { return 'http://localhost:' + port }
+}
+const ONTO_BASE = String((import.meta.env && import.meta.env.VITE_ONTO_BASE) || (IS_DEV ? '' : hostOrigin(38105))).replace(/\/+$/, '')
+const RAG_BASE = String((import.meta.env && import.meta.env.VITE_RAG_BASE) || (IS_DEV ? '' : hostOrigin(38109))).replace(/\/+$/, '')
 function withBase(path) {
   if (path.startsWith('/api/onto')) return ONTO_BASE + path
   if (path.startsWith('/api/rag')) return RAG_BASE + path

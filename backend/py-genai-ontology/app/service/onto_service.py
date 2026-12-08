@@ -112,7 +112,7 @@ def onto_create(body) -> dict:
     _require_space(body.space_id)
     new_id = db.run("INSERT INTO tb_ontology(name, space_id, scope, namespace, authority, comment) VALUES(?,?,?,?,?,?)",
                     (body.name.strip(), body.space_id, body.scope, body.namespace or body.name, body.authority, body.comment))
-    db.save_version(new_id, "create_onto", f"创建本体 {body.name.strip()}")
+    db.save_version(new_id, "create_onto", f"创建本体 {body.name.strip()} · 空间 #{body.space_id} · 权威级 {body.authority}")
     return db.one("SELECT * FROM tb_ontology WHERE id=?", (new_id,))
 
 
@@ -120,16 +120,18 @@ def onto_update(oid: int, body) -> None:
     _require_space(body.space_id)
     db.run("UPDATE tb_ontology SET name=?, space_id=?, scope=?, namespace=?, authority=?, comment=? WHERE id=?",
            (body.name.strip(), body.space_id, body.scope, body.namespace, body.authority, body.comment, oid))
-    db.save_version(oid, "update_onto", f"更新本体 {body.name.strip()}")
+    db.save_version(oid, "update_onto", f"更新本体 {body.name.strip()} · 范围 {body.scope} · 权威级 {body.authority}")
 
 
 def onto_delete(oid: int) -> None:
     db.save_version(oid, "delete_onto", "删除本体（删除前快照）")
-    db.exec_many([("DELETE FROM tb_ontology WHERE id=?", (oid,)),
-                  ("DELETE FROM tb_onto_class WHERE ontology_id=?", (oid,)),
-                  ("DELETE FROM tb_onto_rel WHERE ontology_id=?", (oid,)),
-                  ("DELETE FROM tb_onto_mapping WHERE ontology_id=?", (oid,)),
-                  ("DELETE FROM tb_onto_version WHERE ontology_id=?", (oid,))])
+    # 连同要素表与阶段/定义表一起清理，避免残留孤立数据被其他空间/本体误统计
+    sqls = [("DELETE FROM %s WHERE ontology_id=?" % t, (oid,)) for _, t in db.SNAPSHOT_TABLES]
+    for extra in ("tb_onto_def", "tb_onto_stage"):
+        sqls.append(("DELETE FROM %s WHERE ontology_id=?" % extra, (oid,)))
+    sqls.append(("DELETE FROM tb_onto_version WHERE ontology_id=?", (oid,)))
+    sqls.append(("DELETE FROM tb_ontology WHERE id=?", (oid,)))
+    db.exec_many(sqls)
 
 
 def onto_full(oid: int, limit: int = 0, q: str = "") -> dict:
@@ -180,9 +182,11 @@ def class_add(body) -> None:
     dup = db.one("SELECT id FROM tb_onto_class WHERE ontology_id=? AND name=?", (body.ontologyId, body.name.strip()))
     if dup:
         raise HTTPException(400, f"类 {body.name} 已存在（同名类不可重复定义）")
-    db.run("INSERT INTO tb_onto_class(ontology_id, name, parent_name, comment) VALUES(?,?,?,?)",
-           (body.ontologyId, body.name.strip(), body.parentName, body.comment))
-    db.save_version(body.ontologyId, "create_class", f"新增类 {body.name.strip()}")
+    db.run("INSERT INTO tb_onto_class(ontology_id, name, parent_name, comment, alias, category, pk_hint) VALUES(?,?,?,?,?,?,?)",
+           (body.ontologyId, body.name.strip(), body.parentName, body.comment,
+            getattr(body, "alias", "") or "", getattr(body, "category", "") or "",
+            getattr(body, "pkHint", "") or ""))
+    db.save_version(body.ontologyId, "create_class", f"新增类 {body.name.strip()} · 父类 {body.parentName or '无'}")
 
 
 def class_update(cid: int, body) -> None:
@@ -193,9 +197,11 @@ def class_update(cid: int, body) -> None:
                  (body.ontologyId, body.name.strip(), cid))
     if dup:
         raise HTTPException(400, f"类 {body.name} 已存在（同名类不可重复定义）")
-    db.run("UPDATE tb_onto_class SET name=?, parent_name=?, comment=? WHERE id=?",
-           (body.name.strip(), body.parentName, body.comment, cid))
-    db.save_version(body.ontologyId, "update_class", f"修改类 {body.name.strip()}")
+    db.run("UPDATE tb_onto_class SET name=?, parent_name=?, comment=?, alias=?, category=?, pk_hint=? WHERE id=?",
+           (body.name.strip(), body.parentName, body.comment,
+            getattr(body, "alias", "") or "", getattr(body, "category", "") or "",
+            getattr(body, "pkHint", "") or "", cid))
+    db.save_version(body.ontologyId, "update_class", f"修改类 {body.name.strip()} · 父类 {body.parentName or '无'}")
 
 
 def class_delete(cid: int) -> None:
@@ -218,7 +224,7 @@ def rel_add(body) -> None:
            " VALUES(?,?,?,?,?,?,?,?)",
            (body.ontologyId, body.name.strip(), body.subjClass, body.objClass, body.cardinality,
             1 if body.nullable else 0, body.inheritsFrom, body.comment))
-    db.save_version(body.ontologyId, "create_rel", f"新增关系 {body.name.strip()}")
+    db.save_version(body.ontologyId, "create_rel", f"新增关系 {body.name.strip()} · {body.subjClass} → {body.objClass}")
 
 
 def rel_update(rid: int, body) -> None:
@@ -235,7 +241,7 @@ def rel_update(rid: int, body) -> None:
            " WHERE id=?",
            (body.name.strip(), body.subjClass, body.objClass, body.cardinality,
             1 if body.nullable else 0, body.inheritsFrom, body.comment, rid))
-    db.save_version(body.ontologyId, "update_rel", f"修改关系 {body.name.strip()}")
+    db.save_version(body.ontologyId, "update_rel", f"修改关系 {body.name.strip()} · {body.subjClass} → {body.objClass}")
 
 
 def rel_delete(rid: int) -> None:
@@ -248,13 +254,14 @@ def rel_delete(rid: int) -> None:
 def map_add(body) -> None:
     db.run("INSERT INTO tb_onto_mapping(ontology_id, onto_type, physical_type, kind) VALUES(?,?,?,?)",
            (body.ontologyId, body.ontoType, body.physicalType, body.kind))
-    db.save_version(body.ontologyId, "create_mapping", f"绑定映射 {body.ontoType} -> {body.physicalType}")
+    db.save_version(body.ontologyId, "create_mapping", f"绑定映射 {body.ontoType} ⇄ {body.physicalType}（{body.kind}）")
 
 
 def map_delete(mid: int) -> None:
     row = db.one("SELECT * FROM tb_onto_mapping WHERE id=?", (mid,))
     if row:
-        db.save_version(row["ontology_id"], "delete_mapping", "删除映射")
+        db.save_version(row["ontology_id"], "delete_mapping",
+                        "删除映射 %s ⇄ %s" % (row["onto_type"], row["physical_type"]))
     db.run("DELETE FROM tb_onto_mapping WHERE id=?", (mid,))
 
 
@@ -283,16 +290,111 @@ def import_onto(body) -> dict:
             sqls.append(("INSERT INTO tb_onto_rel(ontology_id, name, subj_class, obj_class, cardinality, nullable, inherits_from, comment)"
                          " VALUES(?,?,?,?,?,?,?,?)", (oid, r["name"], r["subj"], r["obj"], r["cardinality"], 1 if r["nullable"] else 0, r["inherits"], r["comment"])))
             n_rel += 1
+    # 字段属性
+    n_prop = 0
+    for p in parsed.get("props") or []:
+        if db.one("SELECT id FROM tb_onto_prop WHERE ontology_id=? AND class_name=? AND name=?",
+                  (oid, p["class"], p["name"])):
+            continue
+        cls = db.one("SELECT id FROM tb_onto_class WHERE ontology_id=? AND name=?", (oid, p["class"]))
+        sqls.append(("INSERT INTO tb_onto_prop(ontology_id,class_id,class_name,name,data_type,nullable,"
+                     "default_val,enum_values,value_range,is_state_field,comment) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     (oid, cls["id"] if cls else 0, p["class"], p["name"], p["type"],
+                      1 if p["nullable"] else 0, p["default"], p["enum"], p["range"],
+                      1 if p["stateField"] else 0, p["comment"])))
+        n_prop += 1
+    # 状态流转
+    n_state = 0
+    for s in parsed.get("states") or []:
+        if db.one("SELECT id FROM tb_onto_state_transition WHERE ontology_id=? AND class_name=? AND to_state=?",
+                  (oid, s["class"], s["to"])):
+            continue
+        cls = db.one("SELECT id FROM tb_onto_class WHERE ontology_id=? AND name=?", (oid, s["class"]))
+        sqls.append(("INSERT INTO tb_onto_state_transition(ontology_id,class_id,class_name,prop_id,from_state,"
+                     "to_state,is_initial,is_terminal,event_def_id,rule_id,guard_expr,created_at)"
+                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (oid, cls["id"] if cls else 0, s["class"], 0, s["from"], s["to"],
+                      1 if s["initial"] else 0, 1 if s["terminal"] else 0, 0, 0, s["guard"], _now())))
+        n_state += 1
+    # 防呆约束
+    n_constraint = 0
+    for c in parsed.get("constraints") or []:
+        if db.one("SELECT id FROM tb_onto_constraint WHERE ontology_id=? AND name=?", (oid, c["name"])):
+            continue
+        sqls.append(("INSERT INTO tb_onto_constraint(ontology_id,name,ctype,expr,severity,ok) VALUES(?,?,?,?,?,?)",
+                     (oid, c["name"], c["ctype"], c["expr"], c["severity"], 1)))
+        n_constraint += 1
+    # 推导规则
+    n_rule = 0
+    for r2 in parsed.get("rules") or []:
+        if db.one("SELECT id FROM tb_onto_rule WHERE ontology_id=? AND rule_code=?", (oid, r2["code"])):
+            continue
+        priority = r2.get("priority") or "P1"
+        sqls.append(("INSERT INTO tb_onto_rule(ontology_id,rule_code,name,swrl,priority,severity,enabled,hits) "
+                     "VALUES(?,?,?,?,?,?,?,?)",
+                     (oid, r2["code"], r2["name"], r2["swrl"], priority, priority,
+                      1 if r2["enabled"] else 0, 0)))
+        n_rule += 1
+    # 事件定义
+    n_event = 0
+    for e in parsed.get("event_defs") or []:
+        if db.one("SELECT id FROM tb_onto_event_def WHERE ontology_id=? AND name=?", (oid, e["name"])):
+            continue
+        sqls.append(("INSERT INTO tb_onto_event_def(ontology_id,event_code,name,class_name,trigger_type,"
+                     "time_semantics,payload,description,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                     (oid, "EV-" + str(n_event + 1), e["name"], e["class"], e["triggerType"],
+                      e["timeSemantics"], e["payload"], e["description"], _now(), _now())))
+        n_event += 1
+    # 事件时间窗
+    n_time = 0
+    for t in parsed.get("timeline") or []:
+        if db.one("SELECT id FROM tb_onto_temporal WHERE ontology_id=? AND name=?", (oid, t["name"])):
+            continue
+        sqls.append(("INSERT INTO tb_onto_temporal(ontology_id,name,ttype,rel,owner,pos,width) VALUES(?,?,?,?,?,?,?)",
+                     (oid, t["name"], t["ttype"], t["rel"], t["owner"], t["pos"], t["width"])))
+        n_time += 1
+    # 测试个体
+    n_ind = 0
+    for x in parsed.get("individuals") or []:
+        if db.one("SELECT id FROM tb_onto_individual WHERE ontology_id=? AND iri=?", (oid, x["iri"])):
+            continue
+        sqls.append(("INSERT INTO tb_onto_individual(ontology_id,iri,type_name,props,check_result,note) VALUES(?,?,?,?,?,?)",
+                     (oid, x["iri"], x["type"], x["props"], "待校验", x["note"])))
+        n_ind += 1
+    # 物理映射
+    n_map = 0
+    for m in parsed.get("mappings") or []:
+        if db.one("SELECT id FROM tb_onto_mapping WHERE ontology_id=? AND onto_type=? AND kind=?",
+                  (oid, m["ontoType"], m["kind"])):
+            continue
+        sqls.append(("INSERT INTO tb_onto_mapping(ontology_id, onto_type, physical_type, kind) VALUES(?,?,?,?)",
+                     (oid, m["ontoType"], m["physicalType"], m["kind"])))
+        n_map += 1
     db.exec_many(sqls)
-    db.save_version(oid, "import", f"导入{body.format}：新增 {n_class} 类 / {n_rel} 规则")
-    return {"classes": n_class, "rels": n_rel, "issues": check_ontology(oid)}
+    db.save_version(oid, "import",
+                    f"导入{body.format}：{n_class} 类 / {n_rel} 关系 / {n_prop} 字段 / {n_state} 状态 / "
+                    f"{n_constraint} 约束 / {n_rule} 规则 / {n_event} 事件 / {n_time} 时间窗 / {n_ind} 个体 / {n_map} 映射")
+    return {"classes": n_class, "rels": n_rel, "props": n_prop, "states": n_state,
+            "constraints": n_constraint, "rules": n_rule, "event_defs": n_event,
+            "timeline": n_time, "individuals": n_ind, "mappings": n_map,
+            "issues": check_ontology(oid)}
 
 
 def export_onto(oid: int, format: str = "ttl") -> dict:
     if format not in ("ttl", "yaml"):
         raise HTTPException(400, "format 仅支持 ttl / yaml")
-    data = {"classes": db.rows("SELECT * FROM tb_onto_class WHERE ontology_id=?", (oid,)),
-            "rels": db.rows("SELECT * FROM tb_onto_rel WHERE ontology_id=?", (oid,))}
+    data = {
+        "classes": db.rows("SELECT * FROM tb_onto_class WHERE ontology_id=? ORDER BY id", (oid,)),
+        "rels": db.rows("SELECT * FROM tb_onto_rel WHERE ontology_id=? ORDER BY id", (oid,)),
+        "props": db.rows("SELECT * FROM tb_onto_prop WHERE ontology_id=? ORDER BY class_name, id", (oid,)),
+        "states": db.rows("SELECT * FROM tb_onto_state_transition WHERE ontology_id=? ORDER BY id", (oid,)),
+        "constraints": db.rows("SELECT * FROM tb_onto_constraint WHERE ontology_id=? ORDER BY id", (oid,)),
+        "rules": db.rows("SELECT * FROM tb_onto_rule WHERE ontology_id=? ORDER BY id", (oid,)),
+        "event_defs": db.rows("SELECT * FROM tb_onto_event_def WHERE ontology_id=? ORDER BY id", (oid,)),
+        "timeline": db.rows("SELECT * FROM tb_onto_temporal WHERE ontology_id=? ORDER BY pos, id", (oid,)),
+        "individuals": db.rows("SELECT * FROM tb_onto_individual WHERE ontology_id=? ORDER BY id", (oid,)),
+        "mappings": db.rows("SELECT * FROM tb_onto_mapping WHERE ontology_id=? ORDER BY id", (oid,)),
+    }
     text = to_yaml(data) if format == "yaml" else to_ttl(data)
     return {"text": text, "format": format}
 
@@ -318,6 +420,10 @@ def check(oid: int) -> list:
     except Exception as e:
         issues.append({"level": "warning", "code": "FOUNDRY_CHECK_ERROR", "category": "Foundry",
                        "message": "Foundry 元模型检查执行失败：" + str(e)[:120]})
+    # 统一级别命名：OWL/Foundry 检查使用 warning，平台其它检查使用 warn，前端按 warn 统计
+    for it in issues:
+        if it.get("level") == "warning":
+            it["level"] = "warn"
     return issues
 
 
@@ -379,6 +485,75 @@ def _graph_ref_data(cfg: dict) -> dict:
             cur.execute("SELECT id, source_id, target_id, rel_type, props FROM tb_graph_edge WHERE graph_id=%s", (gid,))
             edges = [dict(r, type=r.get("rel_type", "")) for r in cur.fetchall()]
             return {"nodes": nodes, "edges": edges}
+
+
+def _ds_graph_id(ds: int) -> int:
+    """取数据源对应的图谱 id（graph-ref / builtin-demo 指向真实图谱）"""
+    src = db.one("SELECT * FROM tb_data_source WHERE id=?", (ds,))
+    if not src:
+        raise HTTPException(404, "数据源不存在")
+    if src["type"] == "builtin-demo":
+        return _demo_graph_id()
+    cfg = json.loads(src["config"] or "{}")
+    gid = cfg.get("graphId") or cfg.get("graph_id")
+    if not gid:
+        raise HTTPException(400, "该数据源未绑定图谱，无法修改数据节点")
+    return int(gid)
+
+
+def update_graph_node(ds: int, nid: int, props: dict = None, name: str = "") -> dict:
+    """修改图数据节点（本体图谱里的数据节点）。
+
+    图模块只允许编辑它自己创建的图谱，本体模块创建的图谱（source_module=ontology）
+    必须从这里改；改动会同时写图侧版本快照（tb_graph_version）与本体审计日志。
+    """
+    gid = _ds_graph_id(ds)
+    from psycopg2.extras import RealDictCursor
+    with pg_connect(GRAPH_DSN) as con:
+        with con.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, entity_id, name, props FROM tb_graph_node WHERE id=%s AND graph_id=%s", (nid, gid))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(404, "节点不存在或不属于该图谱")
+            old = row.get("props") or {}
+            if isinstance(old, str):
+                try:
+                    old = json.loads(old)
+                except Exception:
+                    old = {}
+            if not isinstance(old, dict):
+                old = {}
+            new_props = dict(old)
+            for k, v in (props or {}).items():
+                new_props[k] = v
+            new_name = (name or row.get("name") or "").strip()
+            cur.execute("UPDATE tb_graph_node SET name=%s, props=%s WHERE id=%s AND graph_id=%s",
+                        (new_name, json.dumps(new_props, ensure_ascii=False), nid, gid))
+            changed = [k for k in (props or {}) if str(old.get(k)) != str(new_props.get(k))]
+            detail = "、".join("%s %s→%s" % (k, old.get(k), new_props.get(k)) for k in changed) or "无字段变化"
+            # 图侧版本快照：与图模块 save_version 同构，便于图谱模块回滚
+            cur.execute("SELECT MAX(version_no) m FROM tb_graph_version WHERE graph_id=%s", (gid,))
+            no = ((cur.fetchone() or {}).get("m") or 0) + 1
+            snap = {}
+            for key, sql in (("entities", "SELECT * FROM tb_graph_entity WHERE graph_id=%s"),
+                             ("nodes", "SELECT * FROM tb_graph_node WHERE graph_id=%s"),
+                             ("edges", "SELECT * FROM tb_graph_edge WHERE graph_id=%s")):
+                cur.execute(sql, (gid,))
+                snap[key] = [dict(r) for r in cur.fetchall()]
+            cur.execute("INSERT INTO tb_graph_version(graph_id, version_no, op, note, snapshot) "
+                        "VALUES(%s,%s,%s,%s,%s)",
+                        (gid, no, "update_node", "%s · %s" % (new_name, detail),
+                         json.dumps(snap, ensure_ascii=False, default=str)))
+            cur.execute("SELECT version FROM tb_graph WHERE id=%s", (gid,))
+            g = cur.fetchone() or {}
+            try:
+                nv = int(str(g.get("version") or "v1").lstrip("v")) + 1
+            except Exception:
+                nv = 2
+            cur.execute("UPDATE tb_graph SET version=%s WHERE id=%s", ("v%d" % nv, gid))
+        con.commit()
+    db.audit("node", nid, new_name, "update_node", "图 #%s · %s · v%s" % (gid, detail, no))
+    return {"id": nid, "name": new_name, "props": new_props, "graphId": gid, "version": "v%d" % nv}
 
 
 def _demo_graph_id() -> int:
@@ -522,10 +697,20 @@ def view_graph(oid: int, ds: int = 1, limit: int = 0, q: str = "", type: str = "
     else:
         # 未指定有效数据源时回退到内置示例图谱（数据同样来自数据库）
         data = {**_demo_graph_data(), "source": DEMO_GRAPH_NAME}
+    raw_nodes, raw_edges = list(data.get("nodes") or []), list(data.get("edges") or [])
     if node_types:
-        data["nodes"] = [n for n in data["nodes"] if n["type"] in node_types]
+        data["nodes"] = [n for n in raw_nodes if n.get("type") in node_types]
     if edge_types:
-        data["edges"] = [e for e in data["edges"] if e["type"] in edge_types]
+        data["edges"] = [e for e in raw_edges if e.get("type") in edge_types]
+    # 过滤后为空时给出可诊断的说明，避免前端只显示笼统的「没有图数据」
+    if raw_nodes and not data["nodes"]:
+        avail = sorted({str(n.get("type") or "") for n in raw_nodes})
+        data["mappedTypes"] = sorted(node_types)
+        data["availableTypes"] = avail
+        data["message"] = "数据源「%s」缺少本体映射的节点类型（%s），该数据源实际类型：%s" % (
+            data.get("source") or ("#" + str(ds)),
+            "、".join(sorted(node_types)) or "未配置",
+            "、".join(avail[:8]) or "无")
     return _window_graph_data(data, limit, q, type)
 
 
@@ -769,14 +954,26 @@ def _event(oid, name, kind, desc, rule="", severity="info"):
 
 
 def _ensure_v2_seed(oid):
-    """首次访问某本体时植入 11 模块示例数据；之后全部读数据库真实数据"""
+    """首次访问某本体时植入 11 模块示例数据；之后全部读数据库真实数据。
+
+    仅对「首次访问时已有业务对象」的本体植入示例（演示用本体），
+    每个本体最多植入一次（审计标记 v2_seed 落库），避免新建的空白本体
+    被 Customer / Assessment 等示例约束与规则污染，也避免用户清空后被反复回填。
+    """
+    if db.one("SELECT id FROM tb_audit_log WHERE target_id=? AND op='v2_seed' LIMIT 1", (oid,)):
+        return
+    has_classes = bool(db.one("SELECT id FROM tb_onto_class WHERE ontology_id=? LIMIT 1", (oid,)))
+    db.audit("ontology", oid, "", "v2_seed",
+             "示例要素植入" if has_classes else "空本体跳过示例植入")
+    if not has_classes:
+        return
     if not db.one("SELECT id FROM tb_onto_constraint WHERE ontology_id=? LIMIT 1", (oid,)):
         for row in DEFAULT_CONSTRAINTS:
             db.run("INSERT INTO tb_onto_constraint(ontology_id,name,ctype,expr,severity,ok) VALUES(?,?,?,?,?,?)", (oid,) + row)
     if not db.one("SELECT id FROM tb_onto_rule WHERE ontology_id=? LIMIT 1", (oid,)):
         for row in DEFAULT_RULES:
             code, name, swrl, severity, enabled, hits = row
-            priority = {"P0": 0, "P1": 1, "P2": 2}.get(severity, 0)
+            priority = severity if severity in ("P0", "P1", "P2") else "P1"
             db.run("INSERT INTO tb_onto_rule(ontology_id,rule_code,name,swrl,priority,severity,enabled,hits) "
                    "VALUES(?,?,?,?,?,?,?,?)", (oid, code, name, swrl, priority, severity, enabled, hits))
     if not db.one("SELECT id FROM tb_onto_event WHERE ontology_id=? LIMIT 1", (oid,)):
@@ -850,6 +1047,8 @@ def onto_reason(body):
            "%s 一致性=%s，推断 %d 条子类，命中 %d 条规则" %
            (reasoner, "consistent" if consistent else "inconsistent", len(uniq), len(rule_hits)),
            severity="ok" if consistent else "warn")
+    db.audit("reason", oid, reasoner, "run_reason",
+             "一致性=%s · 推断 %d 条 · 命中 %d 条规则" % ("通过" if consistent else "未通过", len(uniq), len(rule_hits)))
     return {"consistent": consistent, "reasoner": reasoner, "inferred": uniq, "rule_hits": rule_hits,
             "warnings": warnings, "checks": issues, "class_count": len(class_names)}
 
@@ -898,6 +1097,8 @@ def constraint_validate(oid):
     _event(oid, "ShaclValidated", "约束校验",
            "SHACL 校验：%d violation / %d warning" % (len(violations), len(warnings)),
            severity="ok" if not violations else "warn")
+    db.audit("constraint", oid, "SHACL 校验", "validate_constraints",
+             "%d 违规 / %d 警告 · 共 %d 条约束" % (len(violations), len(warnings), len(cs)))
     return {"violations": violations, "warnings": warnings,
             "passed": max(0, len(cs) - len(violations) - len(warnings)),
             "total": len(cs), "consistent": not violations}
@@ -922,12 +1123,14 @@ def rule_add(oid, body):
         while f"r{n}" in used:
             n += 1
         code = f"r{n}"
-    db.run("INSERT INTO tb_onto_rule(ontology_id,rule_code,name,swrl,priority,enabled,hits,"
-           "trigger_event_id,action_json,valid_interval_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
-           (oid, code, body.name or "", body.swrl or "", body.priority or "P1",
+    sev = (getattr(body, "severity", "") or body.priority or "P1").strip()[:8] or "P1"
+    db.run("INSERT INTO tb_onto_rule(ontology_id,rule_code,name,swrl,priority,severity,enabled,hits,"
+           "trigger_event_id,action_json,valid_interval_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+           (oid, code, body.name or "", body.swrl or "", sev, sev,
             1 if body.enabled else 0, int(body.hits or 0), body.trigger_event_id or 0,
             body.action_json or "{}", body.valid_interval_id or 0))
     _event(oid, "RuleCreated", "规则变更", "新建规则 " + code.upper(), code, "info")
+    db.audit("rule", oid, code, "create_rule", (body.name or "") + " · " + (body.swrl or "")[:160])
     return rule_list(oid)
 
 
@@ -936,11 +1139,12 @@ def rule_update(oid, rid, body):
     if not row:
         raise HTTPException(404, "规则不存在")
     enabled = 1 if body.enabled else 0
-    db.run("UPDATE tb_onto_rule SET name=?, swrl=?, priority=?, enabled=?, hits=?, "
+    sev = (getattr(body, "severity", "") or body.priority or row.get("priority") or "P1").strip()[:8] or "P1"
+    db.run("UPDATE tb_onto_rule SET name=?, swrl=?, priority=?, severity=?, enabled=?, hits=?, "
            "trigger_event_id=?, action_json=?, valid_interval_id=?, updated_at=? WHERE id=?",
            (body.name if body.name is not None else row["name"],
             body.swrl if body.swrl is not None else row["swrl"],
-            body.priority or row["priority"], enabled,
+            sev, sev, enabled,
             int(body.hits if body.hits is not None else (row["hits"] or 0)),
             body.trigger_event_id if body.trigger_event_id is not None else (row.get("trigger_event_id") or 0),
             body.action_json if body.action_json else (row.get("action_json") or "{}"),
@@ -950,6 +1154,8 @@ def rule_update(oid, rid, body):
         _event(oid, "RuleToggled", "规则变更",
                ("启用" if enabled else "停用") + "规则 " + (row["rule_code"] or str(rid)).upper(),
                row["rule_code"] or "", "ok" if enabled else "warn")
+    db.audit("rule", oid, row.get("rule_code") or str(rid), "update_rule",
+             (body.name or row.get("name") or "") + (" · " + ("启用" if enabled else "停用")))
     return db.one("SELECT * FROM tb_onto_rule WHERE id=?", (rid,))
 
 
@@ -959,6 +1165,7 @@ def rule_delete(oid, rid):
         raise HTTPException(404, "规则不存在")
     _event(oid, "RuleDeleted", "规则变更", "删除规则 " + (row["rule_code"] or str(rid)).upper(),
            row["rule_code"] or "", "warn")
+    db.audit("rule", oid, row.get("rule_code") or str(rid), "delete_rule", row.get("name") or "")
     db.run("DELETE FROM tb_onto_rule WHERE id=?", (rid,))
     return {"deleted": rid}
 
@@ -1027,28 +1234,57 @@ def individual_list(oid, limit=500):
     return db.rows("SELECT * FROM tb_onto_individual WHERE ontology_id=? ORDER BY id LIMIT ?", (oid, limit))
 
 
+def _individual_prop_keys(raw):
+    """解析个体属性：兼容 JSON 对象与 `k=v · k2=v2` 两种写法，只取键名"""
+    raw = (raw or "").strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return [str(k) for k in data.keys()]
+    except Exception:
+        pass
+    return re.findall(r"([A-Za-z_][\w:]*)\s*[=:]", raw)
+
+
 def individual_check(oid):
     items = individual_list(oid)
     class_names = {c["name"] for c in db.rows("SELECT name FROM tb_onto_class WHERE ontology_id=?", (oid,))}
     rel_names = {r["name"] for r in db.rows("SELECT name FROM tb_onto_rel WHERE ontology_id=?", (oid,))}
-    data_props = {"name", "score", "hasTime", "durationMin", "hasIngredient", "hasCycleState", "hasGoal"}
-    results = []
+    # 数据属性以本体字段定义（tb_onto_prop）为准，不再写死示例字段
+    data_props = {r["name"] for r in db.rows("SELECT name FROM tb_onto_prop WHERE ontology_id=?", (oid,))}
+    results, violations = [], []
     for n in items:
-        result, reason = n["check_result"] or "一致", ""
+        result, reason = "一致", ""
         if n["type_name"] and n["type_name"] not in class_names:
             result, reason = "不一致", "TBox 中未定义类型 " + n["type_name"]
         else:
-            for p in re.findall(r"([A-Za-z_][\w:]*)\s*=", n["props"] or ""):
+            for p in _individual_prop_keys(n["props"]):
                 if p not in rel_names and p not in data_props:
-                    result, reason = "待校验", "属性 " + p + " 缺少定义 / 值域"
+                    result, reason = "待校验", "属性 " + p + " 未在字段定义中登记 / 缺少值域"
                     break
         db.run("UPDATE tb_onto_individual SET check_result=? WHERE id=?", (result, n["id"]))
-        results.append({**n, "check_result": result, "reason": reason})
+        row = {**n, "check_result": result, "reason": reason}
+        results.append(row)
+        if result != "一致":
+            violations.append({"individual": n["iri"] or ("#" + str(n["id"])),
+                               "type": n["type_name"] or "未分类",
+                               "severity": "Violation" if result == "不一致" else "Warning",
+                               "reason": reason})
     consistent = sum(1 for x in results if x["check_result"] == "一致")
+    pending = len(results) - consistent
+    sample = "；".join("%s（%s）" % (v["individual"], v["reason"]) for v in violations[:2])
+    summary = "检查 %d 个个体：%d 个一致 / %d 个待处理" % (len(results), consistent, pending)
+    if sample:
+        summary += "；" + sample
     _event(oid, "InstanceChecked", "实例检测",
-           "实例检测：%d 个一致 / %d 个待校验" % (consistent, len(results) - consistent), severity="ok")
-    return {"total": len(results), "consistent": consistent, "pending": len(results) - consistent,
-            "results": results}
+           "实例检测：%d 个一致 / %d 个待校验" % (consistent, pending),
+           severity="ok" if not violations else "warn")
+    db.audit("individual", oid, "实例检测", "check_individuals",
+             "%d 个个体 · %d 一致 / %d 待处理（已回写校验结果）" % (len(results), consistent, pending))
+    return {"total": len(results), "consistent": consistent, "pending": pending,
+            "violations": violations, "summary": summary, "results": results}
 
 
 # ---------- 时间 / 版本模块 ----------
@@ -1091,6 +1327,7 @@ def version_commit(oid, body):
            (oid, no + 1, "commit_version", note, json.dumps(db.snapshot(oid), ensure_ascii=False),
             _now(), label, "staging", "验证中", note))
     _event(oid, "VersionCommitted", "版本事件", "提交版本 " + label + " → 测试环境", severity="ok")
+    db.audit("version", oid, label, "commit_version", note + " · → 测试环境")
     return {"version": label, "env": "staging", "state": "验证中", "versions": version_list(oid)}
 
 
@@ -1099,6 +1336,7 @@ def version_release(oid, vid):
     label = v.get("label") or ("v%s" % v["version_no"])
     db.run("UPDATE tb_onto_version SET state='已发布', env='生产环境' WHERE id=?", (v["id"],))
     _event(oid, "VersionReleased", "版本事件", "发布 " + label + " → 生产环境", severity="ok")
+    db.audit("version", oid, label, "release_version", "测试环境 → 生产环境")
     return {"version": label, "env": "生产环境", "state": "已发布"}
 
 
@@ -1107,28 +1345,33 @@ def version_rollback(oid, vid):
     label = v.get("label") or ("v%s" % v["version_no"])
     snap = json.loads(v["snapshot"] or "{}")
     restored = 0
-    if snap.get("classes") is not None:
+    # 只要快照里带了任意一类要素就执行回滚（旧快照仅含 classes，也仍然兼容）
+    if snap.get("classes") is not None or any(snap.get(k) for k in (
+            "props", "rels", "states", "constraints", "rules",
+            "eventDefs", "timeline", "mappings", "individuals")):
         db.save_version(oid, "pre_rollback", "回滚到 " + label + " 前自动保存")
-        db.exec_many([
-            ("DELETE FROM tb_onto_mapping WHERE ontology_id=?", (oid,)),
-            ("DELETE FROM tb_onto_rel WHERE ontology_id=?", (oid,)),
-            ("DELETE FROM tb_onto_class WHERE ontology_id=?", (oid,)),
-        ])
-        for c in snap.get("classes", []):
-            db.run("INSERT INTO tb_onto_class(id,ontology_id,name,parent_name,comment) VALUES(?,?,?,?,?)",
-                   (c["id"], oid, c["name"], c.get("parent_name", ""), c.get("comment", "")))
-        for r in snap.get("rels", []):
-            db.run("INSERT INTO tb_onto_rel(id,ontology_id,name,subj_class,obj_class,cardinality,nullable,inherits_from,comment) "
-                   "VALUES(?,?,?,?,?,?,?,?,?)",
-                   (r["id"], oid, r["name"], r["subj_class"], r["obj_class"], r.get("cardinality", "many"),
-                    r.get("nullable", 1), r.get("inherits_from", ""), r.get("comment", "")))
-        for m in snap.get("mappings", []):
-            db.run("INSERT INTO tb_onto_mapping(id,ontology_id,onto_type,physical_type,kind) VALUES(?,?,?,?,?)",
-                   (m["id"], oid, m["onto_type"], m["physical_type"], m.get("kind", "node")))
-        restored = 1
+        restored = db.restore_snapshot(oid, snap)
     db.run("UPDATE tb_onto_version SET state='已回滚' WHERE id=?", (v["id"],))
     _event(oid, "VersionRolledBack", "版本事件", "回滚到 " + label, severity="warn")
+    db.audit("version", oid, label, "rollback_version", "恢复 %d 项要素" % restored)
     return {"version": label, "restored": restored, "state": "已回滚"}
+
+
+# 差异对比：快照 key → (中文名, 稳定标识)；id/时间戳不参与相等比较
+_DIFF_SECTIONS = (
+    ("classes", "类", lambda x: x.get("name") or ""),
+    ("props", "属性", lambda x: "%s.%s" % (x.get("class_name") or "", x.get("name") or "")),
+    ("rels", "关系", lambda x: x.get("name") or ""),
+    ("states", "状态流转", lambda x: "%s:%s→%s" % (
+        x.get("class_name") or "", x.get("from_state") or "", x.get("to_state") or "")),
+    ("constraints", "约束", lambda x: x.get("name") or ""),
+    ("rules", "规则", lambda x: x.get("rule_code") or x.get("name") or ""),
+    ("eventDefs", "事件", lambda x: x.get("name") or ""),
+    ("timeline", "时间窗", lambda x: x.get("name") or ""),
+    ("mappings", "映射", lambda x: "%s→%s" % (x.get("onto_type") or "", x.get("physical_type") or "")),
+    ("individuals", "个体", lambda x: x.get("iri") or ""),
+)
+_VOLATILE_COLS = ("id", "ontology_id", "created_at", "updated_at")
 
 
 def version_diff(oid, vid):
@@ -1136,15 +1379,22 @@ def version_diff(oid, vid):
     label = v.get("label") or ("v%s" % v["version_no"])
     old, cur = json.loads(v["snapshot"] or "{}"), db.snapshot(oid)
     diff = []
-    for section, name in (("classes", "类"), ("rels", "关系"), ("mappings", "映射")):
-        a = {x.get("name") or x.get("onto_type", ""): x for x in (old.get(section) or [])}
-        b = {x.get("name") or x.get("onto_type", ""): x for x in (cur.get(section) or [])}
+    for section, name, keyfn in _DIFF_SECTIONS:
+        a_list = old.get(section) or []
+        b_list = cur.get(section) or []
+        # 旧快照未包含该类要素时跳过，避免整类被误报为新增
+        if not a_list and not b_list:
+            continue
+        a = {keyfn(x): x for x in a_list}
+        b = {keyfn(x): x for x in b_list}
         for k in sorted(set(b) - set(a)):
             diff.append("+ %s %s" % (name, k))
         for k in sorted(set(a) - set(b)):
             diff.append("- %s %s" % (name, k))
         for k in sorted(set(a) & set(b)):
-            if a[k] != b[k]:
+            x = {kk: vv for kk, vv in a[k].items() if kk not in _VOLATILE_COLS}
+            y = {kk: vv for kk, vv in b[k].items() if kk not in _VOLATILE_COLS}
+            if x != y:
                 diff.append("~ %s %s" % (name, k))
     if not diff and (v.get("commit_note") or ""):
         diff = [s.strip() for s in re.split(r"[；;]", v["commit_note"]) if s.strip()]
@@ -1340,6 +1590,8 @@ def prop_update(oid, pid, body):
             body.dataType or row["data_type"], 1 if body.nullable else 0, body.defaultVal or "",
             body.enumValues or "", body.valueRange or "", 1 if body.isStateField else 0,
             body.comment or "", _now(), pid))
+    db.audit("ontology", oid, body.name or row["name"], "update_prop",
+             "%s · %s" % (body.className or row["class_name"], body.dataType or row["data_type"]))
     return db.one("SELECT * FROM tb_onto_prop WHERE id=?", (pid,))
 
 
@@ -1370,6 +1622,8 @@ def state_add(oid, body):
         (oid, cls["id"] if cls else 0, body.className or "", body.propId or 0, body.fromState or "",
          body.toState.strip(), 1 if body.isInitial else 0, 1 if body.isTerminal else 0,
          body.eventDefId or 0, body.ruleId or 0, body.guardExpr or "", _now()))
+    db.audit("state", oid, (body.className or "") + ":" + (body.toState or ""), "create_state",
+             "%s → %s · %s" % (body.fromState or "初始", body.toState.strip(), body.guardExpr or ""))
     return db.one("SELECT * FROM tb_onto_state_transition WHERE id=?", (sid,))
 
 
@@ -1378,6 +1632,8 @@ def state_delete(oid, sid):
     if not row:
         raise HTTPException(404, "状态迁移不存在")
     db.run("DELETE FROM tb_onto_state_transition WHERE id=?", (sid,))
+    db.audit("state", oid, (row.get("class_name") or "") + ":" + (row.get("to_state") or ""), "delete_state",
+             "%s → %s" % (row.get("from_state") or "初始", row.get("to_state") or ""))
     return {"deleted": sid}
 
 
@@ -1403,6 +1659,7 @@ def event_def_delete(oid, eid):
     if not row:
         raise HTTPException(404, "事件定义不存在")
     db.run("DELETE FROM tb_onto_event_def WHERE id=?", (eid,))
+    db.audit("event_def", oid, row.get("name") or "", "delete_event_def", row.get("event_code") or "")
     return {"deleted": eid}
 
 
@@ -1976,13 +2233,19 @@ def _ai_blueprint_llm(raw, industry, api_key, model):
     """大模型蓝图抽取：只接受 JSON，供 ai_blueprint 覆盖规则抽取结果。"""
     system = (
         "你是领域本体架构师。根据用户的领域描述（%s）抽取建模要素，输出 JSON："
-        '{"terms":["核心术语"],"roles":["业务角色"],"relations":["A —关系→ B"],'
+        '{"terms":["核心术语"],"roles":["业务角色"],'
+        '"relations":[{"subj":"主体对象","rel":"关系名","obj":"客体对象"}],'
+        '"classes":[{"name":"对象名","comment":"30 字内业务定义"}],'
+        '"fields":[{"className":"对象名","name":"字段名","dataType":"xsd:string","comment":"20 字内说明"}],'
+        '"rules":[{"name":"规则名","swrl":"Class(?x) ^ prop(?x,?v) -> Conclusion(?x)"}],'
         '"goals":["建模目标"],"boundary":"80 字以内的领域边界说明","confidence":0.0}'
-        "。要求：只输出 JSON，不要解释；数组最多 12 项、去重、中文；confidence 取 0~1。"
+        "。要求：只输出 JSON，不要解释；数组最多 12 项、去重、中文；"
+        "classes 必须覆盖 terms 的核心对象；fields 的 className 必须是 classes 中的对象；"
+        "rules 的 swrl 必须含 -> 且前后都有原子；confidence 取 0~1。"
     ) % (("行业：" + industry) if industry else "行业未指定")
     data = llm_client.chat_json(
         [{"role": "system", "content": system}, {"role": "user", "content": raw}],
-        api_key=api_key, model=model, temperature=0.2, max_tokens=1000,
+        api_key=api_key, model=model, temperature=0.2, max_tokens=1600,
     )
     if not isinstance(data, dict):
         raise llm_client.LlmError("模型输出不是 JSON 对象")
@@ -1997,6 +2260,53 @@ def _ai_blueprint_llm(raw, industry, api_key, model):
                 out.append(s[:80])
         return out[:limit]
 
+    def _dicts(value, limit):
+        if not isinstance(value, list):
+            return []
+        return [x for x in value if isinstance(x, dict)][:limit]
+
+    relations = []
+    for item in (data.get("relations") or [])[:10]:
+        if isinstance(item, str):
+            if item.strip():
+                relations.append(item.strip()[:80])
+            continue
+        if not isinstance(item, dict):
+            continue
+        subj = str(item.get("subj") or item.get("subject") or "").strip()[:40]
+        rel = str(item.get("rel") or item.get("name") or "").strip()[:40]
+        obj = str(item.get("obj") or item.get("object") or "").strip()[:40]
+        if subj and obj:
+            relations.append("%s —%s→ %s" % (subj, rel or "关联", obj))
+
+    classes, seen = [], set()
+    for item in _dicts(data.get("classes"), 14):
+        name = str(item.get("name") or "").strip()[:40]
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        classes.append({"name": name, "comment": str(item.get("comment") or "").strip()[:120]})
+
+    fields = []
+    for item in _dicts(data.get("fields"), 40):
+        cls = str(item.get("className") or "").strip()[:40]
+        name = str(item.get("name") or "").strip()[:40]
+        if not cls or not name:
+            continue
+        dtype = str(item.get("dataType") or "xsd:string").strip()
+        if not dtype.startswith("xsd:"):
+            dtype = "xsd:string"
+        fields.append({"className": cls, "name": name, "dataType": dtype,
+                       "comment": str(item.get("comment") or "").strip()[:80]})
+
+    rules = []
+    for item in _dicts(data.get("rules"), 6):
+        name = str(item.get("name") or "").strip()[:60]
+        swrl = str(item.get("swrl") or "").strip()[:400]
+        if not name or ("->" not in swrl and "→" not in swrl):
+            continue
+        rules.append({"name": name, "swrl": swrl.replace("→", "->")})
+
     try:
         conf = float(data.get("confidence") or 0)
     except (TypeError, ValueError):
@@ -2004,8 +2314,11 @@ def _ai_blueprint_llm(raw, industry, api_key, model):
     return {
         "terms": _strs(data.get("terms"), 14),
         "roles": _strs(data.get("roles"), 8),
-        "relations": _strs(data.get("relations"), 8),
+        "relations": relations[:8],
         "goals": _strs(data.get("goals"), 6),
+        "classes": classes,
+        "fields": fields,
+        "rules": rules,
         "boundary": str(data.get("boundary") or "")[:300],
         "confidence": max(0.0, min(1.0, conf)),
     }
@@ -2093,9 +2406,15 @@ def _bp_scopes(body):
     return set(scopes or _BP_SECTION_ORDER)
 
 
-def _build_blueprint_sections(oid, body, terms, roles, relations, goals):
+def _build_blueprint_sections(oid, body, terms, roles, relations, goals, extra=None):
     scopes = _bp_scopes(body)
-    classes = [str(t).strip() for t in (terms or []) if str(t).strip()][:12]
+    extra = extra or {}
+    llm_classes = [c for c in (extra.get("classes") or []) if c.get("name")]
+    class_defs = {c["name"]: (c.get("comment") or "") for c in llm_classes}
+    if llm_classes:
+        classes = [c["name"] for c in llm_classes][:12]
+    else:
+        classes = [str(t).strip() for t in (terms or []) if str(t).strip()][:12]
     if not classes:
         classes = _industry_terms(body.industry)[:12]
 
@@ -2105,18 +2424,29 @@ def _build_blueprint_sections(oid, body, terms, roles, relations, goals):
         sec["classes"].append({
             "id": _bp_id("cls", i), "name": name,
             "parentName": body.upper_ontology or "",
-            "comment": "AI 蓝图候选类，待人工复核",
+            "comment": class_defs.get(name) or "AI 蓝图候选类，待人工复核",
         })
 
-    for i, name in enumerate(classes, 1):
-        sec["properties"].append({
-            "id": _bp_id("prop", i), "className": name, "name": "名称",
-            "dataType": "xsd:string", "nullable": True, "comment": "AI 推荐基础属性",
-        })
-        sec["properties"].append({
-            "id": _bp_id("prop", 100 + i), "className": name, "name": "编码",
-            "dataType": "xsd:string", "nullable": True, "comment": "AI 推荐业务编码",
-        })
+    known = set(classes)
+    llm_fields = [f for f in (extra.get("fields") or [])
+                  if f.get("className") in known and f.get("name")][:60]
+    if llm_fields:
+        for i, f in enumerate(llm_fields, 1):
+            sec["properties"].append({
+                "id": _bp_id("prop", i), "className": f["className"], "name": f["name"],
+                "dataType": f.get("dataType") or "xsd:string", "nullable": True,
+                "comment": f.get("comment") or "AI 推荐字段",
+            })
+    else:
+        for i, name in enumerate(classes, 1):
+            sec["properties"].append({
+                "id": _bp_id("prop", i), "className": name, "name": "名称",
+                "dataType": "xsd:string", "nullable": True, "comment": "AI 推荐基础属性",
+            })
+            sec["properties"].append({
+                "id": _bp_id("prop", 100 + i), "className": name, "name": "编码",
+                "dataType": "xsd:string", "nullable": True, "comment": "AI 推荐业务编码",
+            })
 
     if classes:
         root = classes[0]
@@ -2156,7 +2486,14 @@ def _build_blueprint_sections(oid, body, terms, roles, relations, goals):
             "description": "AI 推荐事件定义，待复核",
         })
 
-    if classes:
+    llm_rules = [r for r in (extra.get("rules") or []) if r.get("name") and r.get("swrl")][:6]
+    if llm_rules:
+        for i, r in enumerate(llm_rules, 1):
+            sec["rules"].append({
+                "id": _bp_id("rule", i), "name": r["name"], "swrl": r["swrl"],
+                "priority": "P1", "enabled": True, "action_json": "{}", "valid_interval_id": 0,
+            })
+    elif classes:
         root = classes[0]
         sec["rules"].append({
             "id": "rule_1", "name": "%s状态可审计规则" % root,
@@ -2263,7 +2600,7 @@ def ai_blueprint(oid, body, api_key="", llm_model=""):
     ]
 
     # 大模型增强：覆盖规则抽取结果，失败静默回落
-    boundary, llm_conf, llm_note = "", 0.0, ""
+    boundary, llm_conf, llm_note, extra = "", 0.0, "", {}
     if raw and llm_client.enabled(api_key, llm_model):
         try:
             extra = _ai_blueprint_llm(raw, body.industry or "", api_key, llm_model)
@@ -2275,9 +2612,10 @@ def ai_blueprint(oid, body, api_key="", llm_model=""):
             llm_conf = float(extra.get("confidence") or 0)
             llm_note = "由大模型（%s）抽取并生成蓝图，装配前请人工复核。" % (llm_model or "默认模型")
         except (llm_client.LlmError, ValueError, TypeError):
+            extra = {}
             llm_note = "大模型不可用，已回落本地规则引擎，结果仅供评审。"
 
-    sections = _build_blueprint_sections(oid, body, terms, roles, relations, goals)
+    sections = _build_blueprint_sections(oid, body, terms, roles, relations, goals, extra)
     precheck = _blueprint_precheck(oid, sections)
     overview = _bp_overview(oid, body, terms, roles, goals, body.mode or "from_scratch")
     if boundary:
@@ -2299,8 +2637,12 @@ def ai_blueprint(oid, body, api_key="", llm_model=""):
     art["blueprint"] = blueprint
     art["terms"] = terms
     art["roles"] = roles
-    db.run("UPDATE tb_onto_stage SET artifacts_json=?,status=?,updated_at=? WHERE ontology_id=? AND stage_key='domain_analysis'",
-           (json.dumps(art, ensure_ascii=False), "AI 蓝图待复核", _now(), oid))
+    # 新建空白本体此前没有阶段行，直接 UPDATE 会丢草案；这里改为 upsert 保证草案可恢复
+    db.run("INSERT INTO tb_onto_stage(ontology_id,stage_key,name,description,deliverables,status,sort_order,artifacts_json,gate_json,updated_at) "
+           "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(ontology_id,stage_key) DO UPDATE SET "
+           "artifacts_json=excluded.artifacts_json, status=excluded.status, updated_at=excluded.updated_at",
+           (oid, "domain_analysis", "领域分析", "术语 / 角色 / 边界与蓝图草案", "", "AI 蓝图待复核", 10,
+            json.dumps(art, ensure_ascii=False), "{}", _now()))
 
     note = "Blueprint：%d 术语 / %d 角色 / %d 类 / %d 规则" % (
         len(terms), len(roles), len(sections.get("classes") or []), len(sections.get("rules") or []))
@@ -2308,6 +2650,131 @@ def ai_blueprint(oid, body, api_key="", llm_model=""):
            (oid, "domain_analysis", len(raw), confidence, note[:200]))
     _event(oid, "AiBlueprintGenerated", "阶段 1 AI 架构分析", note)
     return blueprint
+
+
+_CLASS_CATEGORIES = ("核心实体", "主数据", "业务单据", "枚举字典")
+
+
+def _heuristic_class_meta(name, parent="", comment=""):
+    """无模型时的对象建模元数据推荐（按命名语义猜测分类与主键）。"""
+    n = str(name or "")
+    if any(k in n for k in ("申请", "订单", "单据", "合同", "工单", "审批", "流水", "记录")):
+        cat = "业务单据"
+    elif any(k in n for k in ("账户", "资金", "余额", "资产", "额度", "额度", "账单")):
+        cat = "主数据"
+    elif any(k in n for k in ("状态", "类型", "等级", "字典", "枚举", "分类", "码值")):
+        cat = "枚举字典"
+    else:
+        cat = "核心实体"
+    slug = re.sub(r"[^A-Za-z0-9]+", "", n)
+    pk = ((slug[:1].lower() + slug[1:]) + "Id") if slug else "id"
+    desc = comment or ("%s：%s，%s，用于承载该类业务数据。" % (
+        n, cat, ("继承自%s" % parent) if parent else "本体核心对象"))
+    return {"alias": n, "category": cat, "pkHint": pk, "comment": desc[:120]}
+
+
+def ai_class_suggest(oid, body, api_key="", llm_model=""):
+    """单对象 AI 深化：推荐中文别名 / 对象分类 / 主键提示 / 业务定义。"""
+    payload = body or {}
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "请提供对象名称 name")
+    row = db.one("SELECT * FROM tb_onto_class WHERE ontology_id=? AND name=?", (oid, name)) or {}
+    parent = row.get("parent_name") or payload.get("parentName") or ""
+    base = _heuristic_class_meta(name, parent, row.get("comment") or "")
+    if not llm_client.enabled(api_key, llm_model):
+        return {**base, "generated_by": "rule", "note": "未选择大模型，已按命名语义推荐"}
+
+    peers = [r.get("name") for r in db.rows(
+        "SELECT name FROM tb_onto_class WHERE ontology_id=? ORDER BY id LIMIT 40", (oid,)) if r.get("name") != name]
+    system = ("你是本体建模专家。只输出 JSON，不要解释。字段：alias(中文显示别名)、"
+              "category(只能是 核心实体/主数据/业务单据/枚举字典 之一)、"
+              "pkHint(唯一标识字段名，小驼峰英文)、comment(40 字内业务定义)。")
+    user = ("对象名称：%s\n上级父类：%s\n现有定义：%s\n同本体其他对象：%s\n"
+            "请给出该对象的建模元数据。" % (
+                name, parent or "无", row.get("comment") or "无", "、".join(peers[:20]) or "无"))
+    try:
+        data = llm_client.chat_json(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            api_key, llm_model, temperature=0.2, max_tokens=400)
+        cat = str(data.get("category") or "").strip()
+        return {
+            "alias": str(data.get("alias") or base["alias"]).strip()[:40],
+            "category": cat if cat in _CLASS_CATEGORIES else base["category"],
+            "pkHint": str(data.get("pkHint") or base["pkHint"]).strip()[:60],
+            "comment": str(data.get("comment") or base["comment"]).strip()[:200],
+            "generated_by": "llm",
+            "note": "大模型推荐，请复核后保存",
+        }
+    except Exception as e:
+        return {**base, "generated_by": "rule", "note": "模型调用失败，已回落规则推荐：%s" % str(e)[:100]}
+
+
+def ai_class_fields(oid, body, api_key="", llm_model=""):
+    """单对象 AI 补全：推荐字段与关联关系（返回建议，不直接落库）。"""
+    payload = body or {}
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "请提供对象名称 name")
+    peers = [r.get("name") for r in db.rows(
+        "SELECT name FROM tb_onto_class WHERE ontology_id=? ORDER BY id LIMIT 40", (oid,))
+        if r.get("name") and r.get("name") != name]
+    exist = {r.get("name") for r in db.rows(
+        "SELECT name FROM tb_onto_prop WHERE ontology_id=? AND class_name=?", (oid, name))}
+    other = peers[0] if peers else ""
+    fallback_props = [
+        {"name": "名称", "dataType": "xsd:string", "required": True, "comment": "%s 的展示名称" % name},
+        {"name": "编码", "dataType": "xsd:string", "required": False, "comment": "业务唯一编码"},
+        {"name": "状态", "dataType": "xsd:string", "required": False, "comment": "生命周期状态"},
+        {"name": "创建时间", "dataType": "xsd:dateTime", "required": False, "comment": "记录创建时间"},
+    ]
+    fallback_rels = ([{"name": "关联", "objClass": other, "cardinality": "many",
+                       "comment": "与%s的业务关联" % other}] if other else [])
+    if not llm_client.enabled(api_key, llm_model):
+        return {"props": [p for p in fallback_props if p["name"] not in exist],
+                "rels": fallback_rels, "generated_by": "rule",
+                "note": "未选择大模型，已按通用建模经验推荐"}
+
+    system = ("你是本体建模专家。只输出 JSON：{\"props\":[{\"name\":\"字段名\","
+              "\"dataType\":\"xsd:string|xsd:integer|xsd:decimal|xsd:boolean|xsd:dateTime\","
+              "\"required\":true/false,\"comment\":\"业务含义\"}],"
+              "\"rels\":[{\"name\":\"关系名\",\"objClass\":\"已有对象名\","
+              "\"cardinality\":\"one|many\",\"comment\":\"关系含义\"}]}。不要输出解释。")
+    user = ("对象：%s\n已有字段：%s\n可关联对象：%s\n请补充 3-6 个关键字段与 0-3 条关系。"
+            % (name, "、".join(sorted(exist)) or "无", "、".join(peers[:15]) or "无"))
+    try:
+        data = llm_client.chat_json(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            api_key, llm_model, temperature=0.25, max_tokens=900)
+        allowed = {"xsd:string", "xsd:integer", "xsd:decimal", "xsd:boolean", "xsd:dateTime"}
+        props = []
+        for x in (data.get("props") or [])[:8]:
+            if not isinstance(x, dict):
+                continue
+            pn = str(x.get("name") or "").strip()
+            if not pn or pn in exist:
+                continue
+            props.append({"name": pn[:40],
+                          "dataType": x.get("dataType") if x.get("dataType") in allowed else "xsd:string",
+                          "required": bool(x.get("required")),
+                          "comment": str(x.get("comment") or "")[:120]})
+        rels = []
+        for x in (data.get("rels") or [])[:5]:
+            if not isinstance(x, dict):
+                continue
+            rn, obj = str(x.get("name") or "").strip(), str(x.get("objClass") or "").strip()
+            if not rn or obj not in peers:
+                continue
+            rels.append({"name": rn[:40], "objClass": obj,
+                         "cardinality": "one" if x.get("cardinality") == "one" else "many",
+                         "comment": str(x.get("comment") or "")[:120]})
+        return {"props": props or [p for p in fallback_props if p["name"] not in exist],
+                "rels": rels or fallback_rels, "generated_by": "llm",
+                "note": "大模型推荐，请复核后保存"}
+    except Exception as e:
+        return {"props": [p for p in fallback_props if p["name"] not in exist],
+                "rels": fallback_rels, "generated_by": "rule",
+                "note": "模型调用失败，已回落规则推荐：%s" % str(e)[:100]}
 
 
 def ai_reverse_analyze(oid, api_key="", llm_model=""):
@@ -2654,11 +3121,13 @@ def execute(oid, body):
 
     if _DANGEROUS_SQL.search(cmd) or re.search(r"(删库|清空(?:所有|全部)|全量删除)", cmd):
         _event(oid, "CommandBlocked", "命令执行", "危险语句已拦截：" + cmd[:80], severity="warn")
+        db.audit("command", oid, "危险语句", "execute_blocked", "来源 %s：%s" % (source, cmd[:300]))
         return {"ok": False, "blocked": True, "command": cmd, "source": source,
                 "message": "危险语句已拦截：不允许 DROP / TRUNCATE / DELETE FROM / INSERT INTO / UPDATE SET 等直接写库操作"}
 
     parsed = _parse_command(cmd)
     if not parsed:
+        db.audit("command", oid, "未识别", "execute_rejected", "来源 %s：%s" % (source, cmd[:300]))
         return {"ok": False, "command": cmd, "source": source,
                 "message": "未识别命令。支持：ADD CLASS / REMOVE CLASS / ADD PROPERTY / ADD RELATION / "
                            "ADD RULE / ADD CONSTRAINT / ADD EVENT / VALIDATE / REASON / SHOW"}
@@ -2666,6 +3135,7 @@ def execute(oid, body):
     typ = parsed["type"]
     preview = "执行 " + typ + "：" + cmd[:100]
     if parsed["mutating"] and not body.confirmed:
+        db.audit("command", oid, typ, "execute_need_confirm", "来源 %s：%s" % (source, cmd[:300]))
         return {"ok": False, "need_confirm": True, "command_type": typ, "preview": preview,
                 "command": cmd, "source": source,
                 "message": "该命令会修改本体，请确认后再次提交执行"}
@@ -2736,4 +3206,5 @@ def execute(oid, body):
         msg = "只读检索：" + (" / ".join(f"{k} {v}" for k, v in counts.items()) if counts else "未命中")
 
     _event(oid, "CommandExecuted", "命令执行", msg + "（来源 " + source + "）", severity="ok")
+    db.audit("command", oid, typ, "execute_" + typ, "%s · 来源 %s" % (cmd[:300], source))
     return {"ok": True, "command_type": typ, "command": cmd, "source": source, "message": msg, "data": data}

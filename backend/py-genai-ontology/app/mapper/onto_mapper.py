@@ -549,14 +549,68 @@ def exec_many(sql_list):
 
 
 # ===== 版本快照（对齐图谱模块 tb_graph_version） =====
+# 快照/回滚/差异覆盖 10 类要素，避免只存类与关系导致属性/约束/规则/状态机丢失。
+# 不含 tb_onto_stage（artifacts_json 体积大且属流程态，回滚不应重置流水线进度）。
+SNAPSHOT_TABLES = (
+    ("classes", "tb_onto_class"),
+    ("props", "tb_onto_prop"),
+    ("rels", "tb_onto_rel"),
+    ("states", "tb_onto_state_transition"),
+    ("constraints", "tb_onto_constraint"),
+    ("rules", "tb_onto_rule"),
+    ("eventDefs", "tb_onto_event_def"),
+    ("timeline", "tb_onto_temporal"),
+    ("mappings", "tb_onto_mapping"),
+    ("individuals", "tb_onto_individual"),
+)
+
+
 def snapshot(oid):
-    """本体全量快照：本体定义 + 类 + 关系规则 + 映射"""
-    return {
-        "ontology": one("SELECT * FROM tb_ontology WHERE id=?", (oid,)),
-        "classes": rows("SELECT * FROM tb_onto_class WHERE ontology_id=? ORDER BY id", (oid,)),
-        "rels": rows("SELECT * FROM tb_onto_rel WHERE ontology_id=? ORDER BY id", (oid,)),
-        "mappings": rows("SELECT * FROM tb_onto_mapping WHERE ontology_id=? ORDER BY id", (oid,)),
-    }
+    """本体全量快照：本体定义 + 10 类要素（类/属性/关系/状态机/约束/规则/事件/时间窗/映射/个体）"""
+    snap = {"ontology": one("SELECT * FROM tb_ontology WHERE id=?", (oid,))}
+    for key, table in SNAPSHOT_TABLES:
+        snap[key] = rows(f"SELECT * FROM {table} WHERE ontology_id=? ORDER BY id", (oid,))
+    return snap
+
+
+def reset_sequences(tables=None):
+    """回滚后把显式 id 写回的行与 PG 自增序列对齐，避免后续 INSERT 主键冲突"""
+    for _, table in (SNAPSHOT_TABLES if tables is None else tables):
+        try:
+            m = one(f"SELECT COALESCE(MAX(id),0) AS m FROM {table}") or {}
+            n = int(m.get("m") or 0)
+            if n:
+                one(f"SELECT setval(pg_get_serial_sequence('{table}','id'), {n}, true)")
+            else:
+                one(f"SELECT setval(pg_get_serial_sequence('{table}','id'), 1, false)")
+        except Exception:
+            pass
+
+
+def _insert_snapshot_rows(table, oid, items):
+    """按快照行内的列名动态回写，兼容不同版本快照的列差异"""
+    n = 0
+    for it in items or []:
+        cols = [k for k in it.keys() if k != "ontology_id"]
+        if not cols:
+            continue
+        sql = "INSERT INTO %s(ontology_id,%s) VALUES(?%s)" % (
+            table, ",".join(cols), ",?" * len(cols))
+        run(sql, [oid] + [it[k] for k in cols])
+        n += 1
+    return n
+
+
+def restore_snapshot(oid, snap):
+    """按快照恢复全部要素：先清空再按顺序回写，最后校准自增序列。返回恢复行数。"""
+    for _, table in SNAPSHOT_TABLES:
+        run(f"DELETE FROM {table} WHERE ontology_id=?", (oid,))
+    restored = 0
+    for key, table in SNAPSHOT_TABLES:
+        if snap.get(key) is not None:
+            restored += _insert_snapshot_rows(table, oid, snap.get(key))
+    reset_sequences()
+    return restored
 
 
 def bump_version(oid):
@@ -587,8 +641,9 @@ def save_version(oid, op, note=""):
     """写操作后自动快照（version_no 自增），并同步递增本体版本号、记录审计日志"""
     last = one("SELECT MAX(version_no) m FROM tb_onto_version WHERE ontology_id=?", (oid,))
     no = (last["m"] or 0) + 1
-    run("INSERT INTO tb_onto_version(ontology_id, version_no, op, note, snapshot) VALUES(?,?,?,?,?)",
-        (oid, no, op, note, json.dumps(snapshot(oid), ensure_ascii=False)))
+    run("INSERT INTO tb_onto_version(ontology_id, version_no, op, note, snapshot, created_at) VALUES(?,?,?,?,?,?)",
+        (oid, no, op, note, json.dumps(snapshot(oid), ensure_ascii=False),
+         time.strftime("%Y-%m-%d %H:%M:%S")))
     bump_version(oid)
     tmap = {"ontology": "ontology", "class": "class", "rel": "rel", "mapping": "mapping"}
     target = next((v for k, v in tmap.items() if k in op), "ontology")

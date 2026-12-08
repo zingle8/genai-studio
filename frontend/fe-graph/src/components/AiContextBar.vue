@@ -1,14 +1,14 @@
 <template>
   <div ref="rootEl" class="ai-ctx">
     <button class="ai-ctx-chip" :class="{ warn: !curKey }" :title="'当前 Key：' + keyLabel + (curKey ? '（' + keyScopeText(curKey) + '）' : '')" @click="toggle">
-      <span class="ai-ctx-ico">🔑</span>
+      <span class="ai-ctx-ico"><OnxIcon name="key" :size="13" style="margin:0" /></span>
       <span class="ai-ctx-txt">{{ keyLabel }}</span>
     </button>
     <button class="ai-ctx-chip" title="选择本页 AI 能力使用的大模型" @click="toggle">
-      <span class="ai-ctx-ico">✦</span>
+      <span class="ai-ctx-ico"><OnxIcon name="spark" :size="13" style="margin:0" /></span>
       <span class="ai-ctx-txt">{{ llm || '未选模型' }}</span>
     </button>
-    <button class="ai-ctx-gear" title="引擎配置：Embedding / Reranker" @click="toggle">⚙</button>
+    <button class="ai-ctx-gear" title="引擎配置：Embedding / Reranker" @click="toggle"><OnxIcon name="gear" :size="14" style="margin:0" /></button>
 
     <div v-if="panel" class="ai-ctx-panel" @click.stop>
       <div class="ai-ctx-head">
@@ -51,7 +51,7 @@
         <div class="ai-ctx-row">
           <span class="ai-ctx-k">Embedding</span>
           <template v-if="embedding">
-            <span class="ai-ctx-locked" :title="'当前知识库建库时绑定，不可在此切换'">{{ embedding }} 🔒</span>
+            <span class="ai-ctx-locked" :title="'当前知识库建库时绑定，不可在此切换'">{{ embedding }} <OnxIcon name="lock" :size="12" style="margin:0" /></span>
           </template>
           <select v-else v-model="emb" class="ai-ctx-select" @change="onEmb">
             <option value="">默认（不指定）</option>
@@ -75,6 +75,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import OnxIcon from './onto/OnxIcon.vue'
 import {
   ctxState, ensureContext, modelsForCurrentKey, currentKey, setKey,
   currentLlm, setLlm, currentEmbedding, setEmbedding, currentReranker, setReranker,

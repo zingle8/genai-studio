@@ -7,8 +7,9 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app.dto.onto_dto import (AiAnalyzeIn, AiAssembleIn, AiBlueprintIn, AiCommandIn, ClassIn,
                               ConstraintIn, DefsIn, EventDefIn, EventIn, ExecuteIn, ImportIn,
-                              IndividualIn, MapIn, OntoIn, PropIn, ReasonIn, RelIn, RuleIn,
-                              SpaceIn, StagesIn, StateTransitionIn, TimelineIn, VersionCommitIn)
+                              IndividualIn, MapIn, OntoIn, OntoQueryIn, PropIn, ReasonIn, RelIn,
+                              RuleIn, SpaceIn, StagesIn, StateTransitionIn, TimelineIn,
+                              VersionCommitIn)
 
 
 
@@ -223,6 +224,12 @@ def create_routers(service) -> APIRouter:
         """本体投影图数据窗口查询。"""
         return {"code": 0, "data": service.view_graph(oid, ds, limit, q, type)}
 
+    @router.put("/api/onto/graph-nodes/{nid}")
+    async def graph_node_update(nid: int, body: dict):
+        """修改数据节点属性（本体图谱创建的图）：合并 props，写图版本与审计。"""
+        return {"code": 0, "data": service.update_graph_node(
+            body.get("ds"), nid, body.get("props") or {}, body.get("name") or "")}
+
     # ========== 数据关系视图：统计 / 邻域（v2 别名自动挂载） ==========
     @router.get("/api/onto/{oid}/data-stats")
     async def data_stats(oid: int, ds: int = 1, view: int = 0):
@@ -236,6 +243,16 @@ def create_routers(service) -> APIRouter:
     @router.post("/api/onto/reason")
     async def reason(body: ReasonIn):
         return {"code": 0, "data": service.onto_reason(body)}
+
+    # ========== 全模态检索与分析中心（8 类要素 / 5 种方式 / 双数据源 / 报告） ==========
+    @router.post("/api/onto/query")
+    async def onto_query(body: OntoQueryIn, request: Request):
+        from app.service import onto_search_service
+        return {"code": 0, "data": await onto_search_service.search(
+            body,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
 
     # ========== AI 命令生成 / 预览执行 ==========
     @router.post("/api/onto/ai-command")
@@ -268,6 +285,22 @@ def create_routers(service) -> APIRouter:
     def ai_reverse_analyze(oid: int, request: Request):
         return {"code": 0, "data": service.ai_reverse_analyze(
             oid,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
+
+    @router.post("/api/onto/{oid}/ai-class-suggest")
+    def ai_class_suggest(oid: int, body: dict, request: Request):
+        return {"code": 0, "data": service.ai_class_suggest(
+            oid, body,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
+
+    @router.post("/api/onto/{oid}/ai-class-fields")
+    def ai_class_fields(oid: int, body: dict, request: Request):
+        return {"code": 0, "data": service.ai_class_fields(
+            oid, body,
             api_key=request.headers.get("x-genai-api-key", ""),
             llm_model=request.headers.get("x-genai-llm-model", ""),
         )}

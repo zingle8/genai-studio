@@ -17,8 +17,9 @@ const base = location.pathname.startsWith('/fe-graph/') ? '/fe-graph/' : '/'
 const router = createRouter({
   history: createWebHistory(base),
   routes: [
-    { path: '/', redirect: '/onto' },
+    { path: '/', redirect: '/onto-next' },
     { path: '/onto', component: () => import('./views/Onto.vue') },
+    { path: '/onto-next', component: () => import('./views/OntoNext.vue') },
     { path: '/onto-v2', component: () => import('./views/OntoV2.vue') },
     { path: '/graph', component: () => import('./views/Graph.vue') },
     { path: '/graph-v2', component: () => import('./views/GraphV2.vue') },

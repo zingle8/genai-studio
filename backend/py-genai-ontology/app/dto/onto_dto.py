@@ -24,6 +24,9 @@ class ClassIn(BaseModel):
     name: str
     parentName: str = ""
     comment: str = ""
+    alias: str = ""
+    category: str = ""             # 核心实体 / 主数据 / 业务单据 / 枚举字典
+    pkHint: str = ""               # 唯一标识主键提示
 
 
 class RelIn(BaseModel):
@@ -70,6 +73,7 @@ class RuleIn(BaseModel):
     name: str = ""                 # 自然语言描述
     swrl: str = ""                 # SWRL 表达式（前因 → 后果）
     priority: str = "P1"           # P0 / P1 / P2
+    severity: str = ""             # 与 priority 同值（兼容前端提交 severity 的旧约定）
     enabled: bool = True
     hits: int = 0
     trigger_event_id: int = 0
@@ -201,6 +205,25 @@ class AiBlueprintIn(BaseModel):
     ref_graph_id: int = 0
     scopes: List[str] = []         # 空表示全部：classes/props/states/relations/constraints/events/rules/individuals/mappings
     confirm_assumptions: bool = False
+
+
+class OntoQueryIn(BaseModel):
+    """本体全模态检索与分析：8 类要素 + 5 种方式 + 双数据源 + 可选报告。"""
+    oid: int = 0
+    q: str = ""
+    mode: str = "rag"              # rag / semantic / ai_analyze / fulltext / keyword
+    top_k: int = 10
+    ds: int = 0                    # 实例召回数据源，0 表示按本体映射自动选择
+    source_mode: str = "onto"      # onto / file
+    element_types: List[str] = []  # 空表示全部 8 类
+    files: List[dict] = []         # [{name, text}]
+    join_online: bool = False      # 文件源是否联合在线本体
+    rerank: bool = True
+    min_score: float = 0.0
+    link_chains: bool = True
+    report: bool = False
+    embed_model: str = ""
+    rerank_model: str = ""
 
 
 class AiAssembleIn(BaseModel):

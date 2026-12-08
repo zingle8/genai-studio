@@ -84,3 +84,8 @@ CREATE INDEX IF NOT EXISTS idx_onto_def_oid ON tb_onto_def(ontology_id, def_key)
 CREATE INDEX IF NOT EXISTS idx_onto_prop_oid ON tb_onto_prop(ontology_id, class_id);
 CREATE INDEX IF NOT EXISTS idx_onto_state_oid ON tb_onto_state_transition(ontology_id, class_id);
 CREATE INDEX IF NOT EXISTS idx_onto_event_def_oid ON tb_onto_event_def(ontology_id, event_code);
+
+-- 业务对象建模元数据（中文别名 / 对象分类 / 唯一标识提示）
+ALTER TABLE tb_onto_class ADD COLUMN IF NOT EXISTS alias TEXT DEFAULT '';
+ALTER TABLE tb_onto_class ADD COLUMN IF NOT EXISTS category TEXT DEFAULT '';
+ALTER TABLE tb_onto_class ADD COLUMN IF NOT EXISTS pk_hint TEXT DEFAULT '';

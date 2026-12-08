@@ -1,0 +1,354 @@
+<template>
+  <div class="onx-graph" :class="{ 'onx-graph-data': isData }" :style="{ height: height + 'px' }">
+    <div class="onx-graph-zoom">
+      <button title="放大" @click="zoomBy(1.2)">＋</button>
+      <button title="缩小" @click="zoomBy(1 / 1.2)">－</button>
+      <button title="复位" @click="reset">↺</button>
+    </div>
+    <svg :viewBox="`0 0 ${W} ${H}`" @mousedown="startPan" @mousemove="onPan" @mouseup="endPan" @mouseleave="endPan">
+      <defs>
+        <filter :id="nodeShadowId" x="-30%" y="-30%" width="160%" height="160%">
+          <feDropShadow dx="0" dy="1" stdDeviation="1.1" flood-color="#1d2129" flood-opacity="0.16" />
+        </filter>
+        <marker :id="markerHiId" markerWidth="8" markerHeight="8" refX="7.6" refY="4" orient="auto">
+          <path d="M0 0L8 4L0 8z" fill="#0052d9" />
+        </marker>
+        <marker :id="markerGrayId" markerWidth="7" markerHeight="7" refX="6.6" refY="3.5" orient="auto">
+          <path d="M0 0L7 3.5L0 7z" fill="#b8c0cc" />
+        </marker>
+      </defs>
+      <g :transform="`translate(${pan.x} ${pan.y}) scale(${scale})`">
+        <!-- 边 -->
+        <g>
+          <line v-for="e in drawnEdges" :key="e.key"
+                :x1="pos(e.from).x" :y1="pos(e.from).y" :x2="pos(e.to).x" :y2="pos(e.to).y"
+                :stroke="e.color" :stroke-width="e.width" :opacity="e.opacity"
+                :marker-end="`url(#${e.hl ? markerHiId : markerGrayId})`" />
+          <text v-for="e in drawnEdgeLabels" :key="e.key + '-t'"
+                :x="(pos(e.from).x + pos(e.to).x) / 2" :y="(pos(e.from).y + pos(e.to).y) / 2 - 3"
+                font-size="8.5" fill="#86909c" text-anchor="middle">{{ e.label }}</text>
+        </g>
+        <!-- 节点：数据图谱用「大圆点 + 圆内标签」，其余视图保持小圆点 -->
+        <g v-for="n in drawnNodes" :key="n.key" class="onx-graph-node"
+           :class="{ dim: isData && activeNeighbors && !activeNeighbors.has(n.key) }"
+           style="cursor:pointer" @click.stop="$emit('pick', n.node)">
+          <circle :cx="pos(n.key).x" :cy="pos(n.key).y" :r="n.r" :filter="`url(#${nodeShadowId})`"
+                  :fill="n.color" :stroke="n.key === activeKey ? '#0052d9' : '#fff'"
+                  :stroke-width="n.key === activeKey ? 3 : 2" />
+          <text :x="pos(n.key).x" :y="pos(n.key).y + (isData ? 3 : -11)" :font-size="n.font"
+                :fill="isData ? '#fff' : (n.key === activeKey ? '#0052d9' : '#4e5969')" text-anchor="middle"
+                :font-weight="isData || n.key === activeKey ? 600 : 400">{{ n.label }}</text>
+        </g>
+      </g>
+    </svg>
+    <div class="onx-graph-hint">{{ drawnNodes.length }}{{ drawnNodes.length < nodes.length ? ' / ' + nodes.length : '' }} 节点 · {{ drawnEdges.length }} 连线 · {{ isData ? '点击节点即以它为中心放射展开，下方列表可分页查看全部' : '拖拽平移，点击节点查看详情' }}</div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, watch } from 'vue'
+
+const props = defineProps({
+  nodes: { type: Array, default: () => [] },
+  edges: { type: Array, default: () => [] },
+  activeId: { type: [String, Number], default: '' },
+  /** 高亮某条边：`起点>终点:关系` */
+  activeEdge: { type: String, default: '' },
+  height: { type: Number, default: 340 },
+  /** default = 小圆点本体图；data = 数据图谱大圆点（内嵌标签 + 有向边） */
+  variant: { type: String, default: 'default' },
+  palette: { type: Array, default: () => ['#0052d9', '#2ba471', '#e37318', '#7b61ff', '#e34d59', '#0f9b8e', '#c9a227'] }
+})
+defineEmits(['pick'])
+
+const isData = computed(() => props.variant === 'data')
+const markerSuffix = Math.random().toString(36).slice(2, 8)
+const markerHiId = 'onx-arrow-hi-' + markerSuffix
+const markerGrayId = 'onx-arrow-gray-' + markerSuffix
+const nodeShadowId = 'onx-node-sh-' + markerSuffix
+
+const W = 820
+const H = 460
+const scale = ref(1)
+const pan = ref({ x: 0, y: 0 })
+const layout = ref({})
+
+const norm = (v) => String(v === undefined || v === null ? '' : v)
+const nodeKey = (n) => norm(n.id !== undefined ? n.id : (n.node_id !== undefined ? n.node_id : n.name))
+const edgeFrom = (e) => norm(e.source !== undefined ? e.source
+  : (e.source_id !== undefined ? e.source_id
+    : (e.from !== undefined ? e.from : e.start)))
+const edgeTo = (e) => norm(e.target !== undefined ? e.target
+  : (e.target_id !== undefined ? e.target_id
+    : (e.to !== undefined ? e.to : e.end)))
+
+const activeKey = computed(() => norm(props.activeId))
+
+/** 渲染上限：数据图谱只画一屏，其余走下方列表；本体图保持轻量 */
+const renderCap = computed(() => (isData.value ? 45 : 140))
+
+/** 数据图谱：从选中节点出发的 BFS 跳数，用于分层布局与圆点尺寸 */
+const hopMap = computed(() => {
+  const m = new Map()
+  const start = activeKey.value
+  if (!isData.value || !start) return m
+  const adj = new Map()
+  props.edges.forEach(e => {
+    const f = edgeFrom(e), t = edgeTo(e)
+    if (!adj.has(f)) adj.set(f, [])
+    if (!adj.has(t)) adj.set(t, [])
+    adj.get(f).push(t)
+    adj.get(t).push(f)
+  })
+  m.set(start, 0)
+  const queue = [start]
+  while (queue.length) {
+    const cur = queue.shift()
+    const depth = m.get(cur)
+    if (depth >= 3) continue
+    ;(adj.get(cur) || []).forEach(nb => {
+      if (!m.has(nb)) { m.set(nb, depth + 1); queue.push(nb) }
+    })
+  }
+  return m
+})
+
+/** 选中节点与其一跳邻居：数据图谱只保留这一圈，其余淡出 */
+const activeNeighbors = computed(() => {
+  if (!isData.value || !activeKey.value) return null
+  const set = new Set([activeKey.value])
+  hopMap.value.forEach((depth, key) => { if (depth <= 1) set.add(key) })
+  return set
+})
+
+/** 取前 N 个节点渲染；数据图谱有选中节点时以「中心 + 一跳邻居 + 其余」排序，保证放射结构完整 */
+const drawnList = computed(() => {
+  const cap = renderCap.value
+  const ak = isData.value ? activeKey.value : ''
+  if (ak) {
+    const byKey = new Map(props.nodes.map(n => [nodeKey(n), n]))
+    const center = byKey.get(ak)
+    if (center) {
+      const nbKeys = []
+      props.edges.forEach(e => {
+        const f = edgeFrom(e), t = edgeTo(e)
+        if (f === ak && byKey.has(t) && !nbKeys.includes(t)) nbKeys.push(t)
+        if (t === ak && byKey.has(f) && !nbKeys.includes(f)) nbKeys.push(f)
+      })
+      const list = [center].concat(nbKeys.map(k => byKey.get(k)))
+      props.nodes.forEach(n => { if (list.length < cap && !list.includes(n)) list.push(n) })
+      return list.slice(0, cap)
+    }
+  }
+  return props.nodes.slice(0, cap)
+})
+
+const drawnNodes = computed(() => drawnList.value.map(n => {
+  const type = n.type || n.kind || '节点'
+  const idx = Math.abs(hash(String(type))) % props.palette.length
+  const raw = String(n.name || n.label || nodeKey(n))
+  const key = nodeKey(n)
+  const color = props.palette[idx]
+  if (!isData.value) {
+    return { key, label: raw.slice(0, 14), color, r: key === activeKey.value ? 8 : 6, font: 9.5, node: n }
+  }
+  const depth = hopMap.value.get(key)
+  const selected = key === activeKey.value
+  const near = depth === 1
+  const hasFocus = !!activeKey.value
+  const r = selected ? 26 : (!hasFocus ? 16 : (near ? 20 : 13))
+  const font = selected ? 10 : (!hasFocus || near ? 9 : 8)
+  const maxGlyphs = selected ? 4 : (r >= 20 ? 4 : 3)
+  return {
+    key,
+    label: raw.length > maxGlyphs ? raw.slice(0, maxGlyphs - 1) + '…' : raw,
+    color,
+    r,
+    font,
+    node: n
+  }
+}))
+
+const keySet = computed(() => new Set(drawnNodes.value.map(n => n.key)))
+
+const drawnEdges = computed(() => {
+  const out = []
+  for (const e of props.edges) {
+    const from = edgeFrom(e), to = edgeTo(e)
+    if (!keySet.value.has(from) || !keySet.value.has(to)) continue
+    const key = from + '>' + to + ':' + (e.type || e.rel || e.rel_type || '')
+    const hl = norm(props.activeId) === from || norm(props.activeId) === to ||
+      (props.activeEdge && props.activeEdge === key)
+    out.push({
+      key, from, to, hl,
+      color: hl ? '#0052d9' : '#c9cdd4',
+      width: isData.value ? (hl ? 2.4 : 1.2) : (hl ? 1.8 : 1),
+      opacity: isData.value ? (hl ? .95 : (activeKey.value ? .22 : .5)) : (hl ? .95 : .45),
+      arrow: isData.value,
+      label: e.type || e.rel || e.rel_type || ''
+    })
+    if (out.length >= 400) break
+  }
+  return out
+})
+
+const drawnEdgeLabels = computed(() => {
+  if (isData.value) return []
+  return drawnEdges.value.length <= 14 ? drawnEdges.value.filter(e => e.label) : []
+})
+
+function hash(s) {
+  let h = 0
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0
+  return h
+}
+
+function computeLayout() {
+  const ns = drawnNodes.value
+  if (!ns.length) { layout.value = {}; return }
+  layout.value = isData.value ? radialLayout(ns) : forceLayout(ns)
+}
+
+/** 数据图谱：以选中节点为圆心的放射状分层布局（中心 → 一跳邻居环 → 其余节点外环） */
+function radialLayout(ns) {
+  const cx = W / 2, cy = H / 2
+  const pos = {}
+  const keys = ns.map(n => n.key)
+  const center = keys.includes(activeKey.value) ? activeKey.value : ''
+  if (center) pos[center] = { x: cx, y: cy }
+  const hop = hopMap.value
+  const near = [], far = []
+  keys.forEach(k => {
+    if (k === center) return
+    if (center && hop.get(k) === 1) near.push(k)
+    else far.push(k)
+  })
+  far.sort((a, b) => (hop.get(a) ?? 99) - (hop.get(b) ?? 99))
+  const rings = center
+    ? [{ a: 206, b: 112, gap: 52 }, { a: 316, b: 172, gap: 47 }, { a: 378, b: 204, gap: 42 }]
+    : [{ a: 128, b: 70, gap: 52 }, { a: 254, b: 138, gap: 47 }, { a: 352, b: 192, gap: 42 }]
+  const groups = rings.map(() => [])
+  /* 一跳邻居独占第一环（节点过多时溢到第二环），其余按跳数往外铺 */
+  const innerCap = 12
+  let pending = far
+  if (center && near.length) {
+    groups[0] = near.slice(0, innerCap)
+    pending = near.slice(innerCap).concat(far)
+  }
+  let gi = center && near.length ? 1 : 0
+  for (; gi < rings.length && pending.length; gi++) {
+    const ring = rings[gi]
+    const cap = Math.max(3, Math.floor((2 * Math.PI * Math.sqrt((ring.a ** 2 + ring.b ** 2) / 2)) / ring.gap))
+    groups[gi] = pending.slice(0, cap)
+    pending = pending.slice(cap)
+  }
+  if (pending.length) groups[rings.length - 1] = groups[rings.length - 1].concat(pending)
+  groups.forEach((ringKeys, i) => placeRing(pos, ringKeys, rings[i], cx, cy, -Math.PI / 2 + i * 0.16))
+  return pos
+}
+
+/** 把一组节点按弧长均匀摆在椭圆环上（按角度均分会让长轴两端挤在一起） */
+function placeRing(pos, keys, ring, cx, cy, offset) {
+  const n = keys.length
+  if (!n) return
+  const S = 720
+  const pts = []
+  const acc = [0]
+  for (let i = 0; i <= S; i++) {
+    const t = (i / S) * Math.PI * 2
+    const p = { x: Math.cos(t) * ring.a, y: Math.sin(t) * ring.b }
+    if (i) acc.push(acc[i - 1] + Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y))
+    pts.push(p)
+  }
+  const L = acc[S]
+  const shift = ((offset || 0) / (Math.PI * 2)) * L
+  keys.forEach((k, i) => {
+    let target = ((i / n) * L + shift) % L
+    if (target < 0) target += L
+    let lo = 0, hi = S
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (acc[mid] < target) lo = mid + 1
+      else hi = mid
+    }
+    const j = Math.max(1, lo)
+    const segLen = (acc[j] - acc[j - 1]) || 1
+    const f = (target - acc[j - 1]) / segLen
+    pos[k] = {
+      x: cx + pts[j - 1].x + (pts[j].x - pts[j - 1].x) * f,
+      y: cy + pts[j - 1].y + (pts[j].y - pts[j - 1].y) * f
+    }
+  })
+}
+
+/** 轻量力导向布局（本体图）：斥力 + 边引力 + 向心 */
+function forceLayout(ns) {
+  const cx = W / 2, cy = H / 2
+  const pos = {}
+  ns.forEach((n, i) => {
+    const a = (i / ns.length) * Math.PI * 2
+    const r = Math.min(W, H) * 0.32
+    pos[n.key] = { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r }
+  })
+  const links = drawnEdges.value
+  const k = 26
+  for (let it = 0; it < 60; it++) {
+    const disp = {}
+    ns.forEach(n => { disp[n.key] = { x: 0, y: 0 } })
+    for (let i = 0; i < ns.length; i++) {
+      for (let j = i + 1; j < ns.length; j++) {
+        const a = pos[ns[i].key], b = pos[ns[j].key]
+        let dx = a.x - b.x, dy = a.y - b.y
+        let d2 = dx * dx + dy * dy
+        if (d2 < 1) { d2 = 1; dx = Math.random() - 0.5; dy = Math.random() - 0.5 }
+        const f = (k * k) / d2
+        disp[ns[i].key].x += dx * f; disp[ns[i].key].y += dy * f
+        disp[ns[j].key].x -= dx * f; disp[ns[j].key].y -= dy * f
+      }
+    }
+    links.forEach(e => {
+      const a = pos[e.from], b = pos[e.to]
+      if (!a || !b) return
+      const dx = a.x - b.x, dy = a.y - b.y
+      const d = Math.sqrt(dx * dx + dy * dy) || 1
+      const f = d / k
+      disp[e.from].x -= dx * f; disp[e.from].y -= dy * f
+      disp[e.to].x += dx * f; disp[e.to].y += dy * f
+    })
+    ns.forEach(n => {
+      const p = pos[n.key], d = disp[n.key]
+      const len = Math.sqrt(d.x * d.x + d.y * d.y) || 1
+      const lim = Math.min(len, 22)
+      p.x += (d.x / len) * lim
+      p.y += (d.y / len) * lim
+      // 向心 + 边界
+      p.x += (cx - p.x) * 0.012
+      p.y += (cy - p.y) * 0.012
+      p.x = Math.max(28, Math.min(W - 28, p.x))
+      p.y = Math.max(24, Math.min(H - 24, p.y))
+    })
+  }
+  return pos
+}
+
+watch(() => [props.nodes, props.edges, props.activeId], computeLayout, { immediate: true, deep: false })
+
+function pos(key) { return layout.value[key] || { x: W / 2, y: H / 2 } }
+
+function zoomBy(f) { scale.value = Math.max(0.5, Math.min(2.4, scale.value * f)) }
+function reset() { scale.value = 1; pan.value = { x: 0, y: 0 } }
+
+let drag = null
+function startPan(e) { drag = { x: e.clientX - pan.value.x, y: e.clientY - pan.value.y } }
+function onPan(e) {
+  if (!drag) return
+  pan.value = { x: e.clientX - drag.x, y: e.clientY - drag.y }
+}
+function endPan() { drag = null }
+</script>
+
+<style scoped>
+.onx-graph-node { transition: opacity .15s ease; }
+.onx-graph-node.dim { opacity: .3; }
+.onx-graph-data { background: #fff; }
+</style>

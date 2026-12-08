@@ -1934,7 +1934,7 @@ function parseProps(text) {
 
 /** 空图谱引导：跳到知识库准备文档（新标签页，保留当前图谱上下文） */
 function gotoKbDocs() {
-  window.open('/fe-knowledgebase/kb-v2', '_blank')
+  window.open('/fe-knowledgebase/kb-next', '_blank')
 }
 function openNodeForm(node) {
   if (!graphId.value) { toast('请先选择图谱'); return }  nodeMode.value = node ? 'edit' : 'new'

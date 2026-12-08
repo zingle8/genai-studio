@@ -281,7 +281,7 @@ const quicks = [
   { title: '提示词广场', desc: '复用优质模板', to: '/fe-prompt/square', tone: 'amber', icon: ICONS.prompt },
   { title: '知识库 KB', desc: '知识资产工作台', to: '/fe-knowledgebase/kb-next', tone: 'cyan', icon: ICONS.kb },
   { title: '知识图谱', desc: '实体关系探索', to: '/fe-graph/graph-v2', tone: 'green', icon: ICONS.graph },
-  { title: '本体图谱', desc: 'Schema 与规则', to: '/fe-graph/onto-v2', tone: 'violet', icon: ICONS.onto },
+  { title: '本体图谱', desc: 'Schema 与规则', to: '/fe-graph/onto-next', tone: 'violet', icon: ICONS.onto },
   { title: 'RAG 管理', desc: '检索策略配置', to: '/fe-knowledgebase/rag', tone: 'teal', icon: ICONS.rag },
   { title: 'API Key', desc: '密钥创建与轮转', to: '/fe-admin/apikey', tone: 'slate', icon: ICONS.key }
 ]

@@ -2,6 +2,8 @@
 """知识库业务实现（service/impl）：空间/库/文档/检索的编排与多存储后端路由（es/pg）"""
 import json
 import re
+import threading
+import time
 
 from fastapi import HTTPException
 
@@ -148,16 +150,25 @@ class KbServiceImpl(KbService):
         ph = ",".join("?" * len(ids))
         docs = {}
         for r in storage.rows(
-                f"SELECT kb_id, COUNT(*) n, COALESCE(SUM(chunks),0) chunks FROM tb_kb_doc "
-                f"WHERE kb_id IN ({ph}) GROUP BY kb_id", tuple(ids)):
-            docs[r["kb_id"]] = (r["n"], int(r["chunks"] or 0))
+                f"SELECT kb_id, COUNT(*) n, COALESCE(SUM(chunks),0) chunks, COALESCE(SUM(size),0) bytes "
+                f"FROM tb_kb_doc WHERE kb_id IN ({ph}) GROUP BY kb_id", tuple(ids)):
+            docs[r["kb_id"]] = (r["n"], int(r["chunks"] or 0), int(r["bytes"] or 0))
+        ans_counts = {}
+        try:
+            for r in storage.rows(
+                    f"SELECT kb_id, COUNT(*) n FROM tb_kb_answer WHERE kb_id IN ({ph}) GROUP BY kb_id", tuple(ids)):
+                ans_counts[r["kb_id"]] = int(r["n"] or 0)
+        except Exception:
+            pass
         spaces = {r["id"]: r["name"] for r in storage.rows("SELECT id, name FROM tb_kb_space")}
         for k in kbs:
-            doc_n, chunk_n = docs.get(k["id"], (0, 0))
+            doc_n, chunk_n, byte_n = docs.get(k["id"], (0, 0, 0))
             k["docCount"] = doc_n
             # 分块数取文档表的 chunks 汇总：MySQL 分块表只存部分元数据，
             # 对 PG/ES 库会明显少算；逐库连存储后端又太慢
             k["chunkCount"] = chunk_n
+            k["totalBytes"] = byte_n
+            k["answerCount"] = ans_counts.get(k["id"], 0)
             k["spaceName"] = spaces.get(k.get("space_id") or 0, "")
             k["dbOk"] = True   # 列表不做逐库连通性探测（会拖慢整页），详情接口返回真实结果
             # 口令不出后端：下发前统一掩码
@@ -242,8 +253,23 @@ class KbServiceImpl(KbService):
             storage.run("DELETE FROM tb_kb WHERE id=?", (kid,))
 
     # ===== 文档 =====
+    def _auto_vectorize_async(self, kid: int, chunk_id: int = 0) -> None:
+        """后台异步补齐 pgvector 向量：避免文档上传或编辑后因未生成向量导致语义/RAG检索漏召回"""
+        kb = storage.one("SELECT id, db_type FROM tb_kb WHERE id=?", (kid,))
+        if not kb or kb.get("db_type") != "pg":
+            return
+
+        def _job():
+            try:
+                self.kb_vectorize(kid, batch=120, chunk_id=chunk_id)
+            except Exception:
+                pass
+
+        threading.Thread(target=_job, daemon=True).start()
+
     def doc_add(self, kid: int, name: str, text: str, file_bytes: bytes | None, filename: str = "",
-                chunk_mode: str = "", chunk_len: int = 0, overlap: int = -1) -> dict:
+                chunk_mode: str = "", chunk_len: int = 0, overlap: int = -1,
+                folder: str = "", sens: str = "") -> dict:
         kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
         if not kb:
             raise HTTPException(404, "知识库不存在")
@@ -260,6 +286,10 @@ class KbServiceImpl(KbService):
         metadata = {"parse_type": parse_type}
         if parse_note:
             metadata["parse_note"] = parse_note
+        if (folder or "").strip():
+            metadata["folder"] = folder.strip()
+        if (sens or "").strip():
+            metadata["sens"] = sens.strip()
         did = storage.run(
             "INSERT INTO tb_kb_doc(kb_id, name, source, size, chunks, status, metadata) VALUES(?,?,?,?,?, 'ready', ?)",
             (kid, name, "upload", len(text), len(chunks), json.dumps(metadata, ensure_ascii=False)))
@@ -268,6 +298,7 @@ class KbServiceImpl(KbService):
         except Exception as e:
             storage.run("DELETE FROM tb_kb_doc WHERE id=?", (did,))
             raise HTTPException(400, f"分块写入 {kb.get('db_type')} 失败：{e}")
+        self._auto_vectorize_async(kid)
         return {"id": did, "name": name, "chunks": len(chunks), "size": len(text),
                 "backend": kb.get("db_type"), "parse_type": parse_type,
                 "parse_note": parse_note, "parse_backend": backend,
@@ -437,13 +468,111 @@ class KbServiceImpl(KbService):
         scored.sort(key=lambda x: -x["score"])
         return {"hits": scored[:top_k], "backend": "multi-kw"}
 
-    def _search_hybrid_multi(self, kbs, q: str, top_k: int) -> dict:
-        """关键词 + 语义融合：按 chunk 去重，分别归一化后 45/55 加权。语义不可用时降级为关键词。"""
-        kw = self._search_kw_multi(kbs, q, max(top_k * 3, 10))["hits"]
+    def _rerank_hits(self, q: str, hits: list, top_k: int, rerank_model: str = "") -> tuple[list, bool, str]:
+        """调用重排序服务（38104 /v1/rerank，bge-reranker-v2-m3）对粗召回候选集做 Cross-Encoder 精排"""
+        if not hits or len(hits) <= 1:
+            return hits[:top_k], False, ""
+        import requests as _rq
+        model = (rerank_model or "").strip()
+        if model in ("", "（无）", "none", "off"):
+            model = settings.reranker_model
+        docs = [f"[{h.get('doc') or ''}] {h.get('content') or ''}"[:1200] for h in hits]
         try:
-            sem = self._search_sem_multi(kbs, q, max(top_k * 3, 10))["hits"]
-        except HTTPException:
-            return {"hits": kw[:top_k], "backend": "hybrid-kw-degraded"}
+            r = _rq.post(
+                settings.reranker_base.rstrip("/") + "/v1/rerank",
+                json={"query": q, "documents": docs, "model": model,
+                      "top_n": min(len(docs), max(top_k, 1)), "normalize": True},
+                timeout=8,
+            )
+            if r.status_code != 200:
+                return hits[:top_k], False, f"reranker HTTP {r.status_code}，已保留粗排顺序"
+            items = (r.json() or {}).get("results") or []
+            if not items:
+                return hits[:top_k], False, ""
+            out = []
+            for item in items:
+                idx = int(item.get("index", -1))
+                if 0 <= idx < len(hits):
+                    h = dict(hits[idx])
+                    rr_score = float(item.get("relevance_score", 0.0))
+                    base_score = float(h.get("score") or 0.0)
+                    h["rerankScore"] = round(rr_score, 4)
+                    # 融合 Cross-Encoder 精排得分与检索基础分，保证排序区分度
+                    h["score"] = round(0.75 * rr_score + 0.25 * min(1.0, base_score), 4)
+                    out.append(h)
+            out.sort(key=lambda x: -float(x.get("score") or 0))
+            return out[:top_k], True, ""
+        except Exception:
+            return hits[:top_k], False, "重排序服务未就绪，已使用向量/全文粗排结果"
+
+    def _search_golden_kw(self, kb, q: str, top_k: int) -> list:
+        """黄金答案库结构化问题关键词加权匹配（问题精确/子词命中优先于长正文）"""
+        kid = kb["id"]
+        terms = storage._split_terms(q)
+        variants = storage._ts_variants(q.strip().lower())
+        ans_rows = storage.rows("SELECT id, doc_id, question, reason, answer FROM tb_kb_answer WHERE kb_id=?", (kid,))
+        if not ans_rows:
+            return []
+        active = self._active_doc_ids(kid)
+        scored = []
+        for r in ans_rows:
+            did = r.get("doc_id")
+            if did and did not in active:
+                continue
+            qt = (r.get("question") or "").strip()
+            rt = (r.get("reason") or "").strip()
+            at = (r.get("answer") or "").strip()
+            ql = qt.lower()
+            al = at.lower()
+            s = 0.0
+            if any(v and (v in ql or ql in v) for v in variants):
+                s += 12.0
+            for t in terms:
+                tl = t.lower()
+                w = 3.0 if len(tl) >= 3 else 1.2
+                if tl in ql:
+                    s += w * 2.5
+                elif tl in al:
+                    s += w * 1.0
+                elif tl in rt.lower():
+                    s += w * 0.6
+            if s > 0:
+                body = f"问题：{qt}\n回复：{at}" + (f"\n依据：{rt}" if rt else "")
+                scored.append({
+                    "chunkId": f"ans_{r['id']}", "docId": did or 0, "doc": qt[:120],
+                    "idx": 0, "score": round(s, 4), "content": body[:800],
+                    "meta": "黄金问答·问题匹配",
+                })
+        scored.sort(key=lambda x: -x["score"])
+        return scored[:top_k]
+
+    def _search_hybrid_multi(self, kbs, q: str, top_k: int, rerank: bool = True,
+                             rerank_model: str = "", score_threshold: float = 0.0) -> dict:
+        """RRF + 归一化融合混合检索（支持 pgvector + 黄金问答向量 + 全文检索 + Reranker 精排）"""
+        cand_k = max(top_k * 4, 20)
+        kw_res = self._search_kw_multi(kbs, q, cand_k)
+        kw = list(kw_res.get("hits") or [])
+        # 补充黄金答案库结构化问题匹配与分块标题/QA 关键词命中
+        for kb in kbs:
+            try:
+                if kb.get("kb_type") in ("golden_answer", "qa", "faq"):
+                    for gh in self._search_golden_kw(kb, q, cand_k // 2):
+                        gh.update(self._kb_meta(kb))
+                        kw.append(gh)
+            except Exception:
+                pass
+        degraded = False
+        degrade_notes = []
+        try:
+            sem_res = self._search_sem_multi(kbs, q, cand_k)
+            sem = list(sem_res.get("hits") or [])
+            sem_backend = sem_res.get("backend") or "semantic"
+        except Exception as e:
+            sem = []
+            sem_backend = "kw-only"
+            degraded = True
+            msg = getattr(e, "detail", str(e))
+            degrade_notes.append(f"向量服务未就绪（{str(msg)[:60]}），已自动降级全文检索")
 
         def normalized(hits):
             if not hits:
@@ -451,19 +580,60 @@ class KbServiceImpl(KbService):
             scores = [float(h.get("score") or 0) for h in hits]
             lo, hi = min(scores), max(scores)
             span = hi - lo
-            return [(h, 1.0 if span <= 0 else (s - lo) / span) for h, s in zip(hits, scores)]
+            return [(i, h, 1.0 if span <= 1e-6 else (s - lo) / span)
+                    for i, (h, s) in enumerate(zip(hits, scores))]
 
         fused = {}
         for origin, hits in (("kw", kw), ("sem", sem)):
-            for hit, score in normalized(hits):
-                key = (hit.get("kbId"), hit.get("chunkId") or hit.get("docId"),
-                       hit.get("idx"), str(hit.get("content") or "")[:80])
-                rec = fused.setdefault(key, dict(hit, _kw=0.0, _sem=0.0))
-                rec["_" + origin] = max(rec["_" + origin], score)
+            for rank_i, hit, norm_s in normalized(hits):
+                key = (hit.get("kbId"), hit.get("docId"), hit.get("idx"),
+                       str(hit.get("content") or "")[:64])
+                rec = fused.setdefault(key, dict(hit, _kw=0.0, _sem=0.0, _rrf=0.0))
+                rec["_" + origin] = max(rec["_" + origin], norm_s)
+                rec["_rrf"] += 1.0 / (60.0 + rank_i + 1.0)
+                if origin == "sem":
+                    rec["vecScore"] = round(float(hit.get("score") or 0), 4)
+                    if hit.get("meta"):
+                        rec["meta"] = hit["meta"]
+                else:
+                    rec["kwScore"] = round(float(hit.get("score") or 0), 4)
+
         for rec in fused.values():
-            rec["score"] = round(0.45 * rec.pop("_kw") + 0.55 * rec.pop("_sem"), 4)
-        hits = sorted(fused.values(), key=lambda x: -x["score"])[:top_k]
-        return {"hits": hits, "backend": "hybrid-kw+semantic"}
+            kw_s = rec.pop("_kw")
+            sem_s = rec.pop("_sem")
+            rrf_s = rec.pop("_rrf") * 30.0  # 约归一化至 0~1 量纲
+            if sem:
+                # 向量主导 + 关键词精确加分 + RRF 共识加成
+                base = 0.58 * sem_s + 0.30 * kw_s + 0.12 * min(1.0, rrf_s)
+                if rec.get("vecScore") and kw_s > 0.2:
+                    # 同时被向量与关键词召回时保留真实高置信区间
+                    base = max(base, min(0.99, float(rec["vecScore"]) + 0.08 * kw_s))
+                elif rec.get("vecScore") and kw_s == 0:
+                    base = float(rec["vecScore"])
+            else:
+                base = min(0.95, 0.75 * kw_s + 0.25 * min(1.0, rrf_s))
+            rec["score"] = round(base, 4)
+
+        candidates = sorted(fused.values(), key=lambda x: -float(x.get("score") or 0))
+        backend = ("hybrid:" + sem_backend) if sem else "hybrid-kw-degraded"
+
+        if rerank and len(candidates) > 1:
+            candidates, rr_ok, rr_note = self._rerank_hits(q, candidates[:max(top_k * 3, 15)], top_k, rerank_model)
+            if rr_ok:
+                backend += "+rerank"
+            elif rr_note:
+                degrade_notes.append(rr_note)
+
+        if score_threshold and score_threshold > 0:
+            candidates = [h for h in candidates if float(h.get("score") or 0) >= score_threshold]
+
+        final_hits = candidates[:top_k]
+        return {
+            "hits": final_hits,
+            "backend": backend,
+            "degraded": degraded,
+            "degradeNote": "；".join(degrade_notes),
+        }
 
     def _kb_meta(self, kb) -> dict:
         sp = storage.one("SELECT name FROM tb_kb_space WHERE id=?", (kb.get("space_id", 0),))
@@ -471,55 +641,174 @@ class KbServiceImpl(KbService):
                 "spaceName": sp["name"] if sp else ""}
 
     def _search_sem_multi(self, kbs, q, top_k):
-        """跨库语义检索：合并全部库分块一次向量化，余弦排序"""
-        pairs = []  # (kb, chunk)
+        """跨库语义检索：优先查询 pgvector 索引表（kb_{id}_vectors）与黄金问答三列向量；
+        仅对尚未建向量的增量分块或非 PG 存储做实时上下文向量补算（彻底解决 512 字截断与全表慢编码）。"""
+        from app.service import kb_vector
+        if not kbs:
+            return {"hits": [], "backend": "semantic:" + settings.embedding_model}
+        try:
+            qv_raw = kb_vector.embed_one(q, input_type="query")
+        except Exception as e:
+            raise HTTPException(503, f"语义检索不可用（embedding 服务）：{e}")
+        if not qv_raw:
+            raise HTTPException(503, "向量服务未返回查询向量")
+        qv = self._normalize(qv_raw)
+
+        scored = []
+        used_pgvec = False
+        used_golden = False
+        fallback_pairs = []  # 尚未写入 pgvector 或 ES 库的分块：(kb, chunk_dict)
+
         for kb in kbs:
+            kid = kb["id"]
+            kb_meta = self._kb_meta(kb)
+            active = self._active_doc_ids(kid)
+            off_pairs = self._off_chunk_pairs(kid)
+
+            # 1) 黄金答案库向量检索（优先匹配标准问题向量 question_vector + 回复向量 answer_vector）
             try:
-                active = self._active_doc_ids(kb["id"])
-                off_pairs = self._off_chunk_pairs(kb["id"])
-                for c in storage.all_chunks(kb, kb["id"]):
+                ans_rows = storage.answers_for_vector_search(kid, "question")
+                for ar in ans_rows:
+                    did = ar.get("doc_id")
+                    if did and did not in active:
+                        continue
+                    q_vec = json.loads(ar.get("question_vector") or "[]")
+                    a_vec = json.loads(ar.get("answer_vector") or "[]")
+                    cos_q = sum(a * b for a, b in zip(qv, self._normalize(q_vec))) if q_vec else 0.0
+                    cos_a = sum(a * b for a, b in zip(qv, self._normalize(a_vec))) if a_vec else 0.0
+                    best = max(cos_q, cos_a * 0.92)
+                    if best > 0:
+                        used_golden = True
+                        qt = (ar.get("question") or "").strip()
+                        rt = (ar.get("reason") or "").strip()
+                        at = (ar.get("answer") or "").strip()
+                        body = f"问题：{qt}\n回复：{at}" + (f"\n依据：{rt}" if rt else "")
+                        hit = {
+                            "chunkId": f"ans_{ar['id']}", "docId": did or 0, "doc": qt[:120],
+                            "idx": 0, "score": round(best, 4), "content": body[:1000],
+                            "meta": "黄金问答·向量匹配",
+                        }
+                        hit.update(kb_meta)
+                        scored.append(hit)
+            except Exception:
+                pass
+
+            # 2) PG 知识库：优先直接走 pgvector HNSW 索引（毫秒级，支持 4000 字长分块池化向量）
+            if kb.get("db_type") == "pg":
+                vectorized_ids = set()
+                try:
+                    pghits = kb_vector.vector_search(
+                        kb, kid, q, top_k=max(top_k * 3, 15), field="auto", query_vec=qv_raw
+                    )
+                    if pghits:
+                        used_pgvec = True
+                    with kb_vector._pg_conn_ctx(kb) as c:
+                        cur = c.cursor()
+                        cur.execute(f"SELECT chunk_id FROM kb_{kid}_vectors WHERE chunk_id IS NOT NULL")
+                        vectorized_ids = {r[0] for r in cur.fetchall()}
+                    # 补齐早期向量行缺失的文档名与序号
+                    missing_doc_ids = {h["docId"] for h in pghits if h.get("docId") and not h.get("doc")}
+                    doc_names = {}
+                    if missing_doc_ids:
+                        ph = ",".join("?" * len(missing_doc_ids))
+                        for dr in storage.rows(f"SELECT id, name FROM tb_kb_doc WHERE id IN ({ph})", tuple(missing_doc_ids)):
+                            doc_names[dr["id"]] = dr["name"]
+                    for h in self._filter_hits(kid, pghits):
+                        did = h.get("docId")
+                        hit = {
+                            "chunkId": h.get("chunkId"), "docId": did,
+                            "doc": h.get("doc") or doc_names.get(did, ""),
+                            "idx": h.get("idx", 0), "score": h["score"],
+                            "content": (h.get("content") or "")[:1000],
+                            "meta": "pgvector",
+                        }
+                        hit.update(kb_meta)
+                        scored.append(hit)
+                except Exception:
+                    vectorized_ids = set()
+
+                # 检查是否存在尚未建向量的遗留/增量分块
+                unvec = [
+                    c for c in storage.rows(
+                        "SELECT id, doc_id, idx, name, content FROM tb_kb_chunk WHERE kb_id=? ORDER BY id DESC LIMIT 300",
+                        (kid,),
+                    )
+                    if c["id"] not in vectorized_ids
+                    and c["doc_id"] in active
+                    and (c["doc_id"], c.get("idx")) not in off_pairs
+                ]
+                if unvec:
+                    # 触发后台异步全量补齐，本次仅对前 80 条未向量化块实时兜底，避免超时
+                    self._auto_vectorize_async(kid)
+                    doc_names = {
+                        r["id"]: r["name"]
+                        for r in storage.rows("SELECT id, name FROM tb_kb_doc WHERE kb_id=?", (kid,))
+                    }
+                    for c in unvec[:80]:
+                        fallback_pairs.append((kb, {
+                            "chunkId": c["id"], "docId": c["doc_id"],
+                            "doc": doc_names.get(c["doc_id"], ""),
+                            "name": c.get("name") or "", "idx": c["idx"],
+                            "content": c.get("content") or "",
+                        }))
+                continue
+
+            # 3) ES / 其他存储：拉取活跃分块做上下文向量计算（放宽至 1500 字符）
+            try:
+                for c in storage.all_chunks(kb, kid, limit=300):
                     did = c.get("docId", c.get("doc_id"))
                     if did not in active or (did, c.get("idx")) in off_pairs:
                         continue
-                    pairs.append((kb, c))
+                    fallback_pairs.append((kb, c))
             except Exception:
                 continue
-        if not pairs:
-            return {"hits": [], "backend": "semantic:" + settings.embedding_model}
-        texts = [q] + [(c.get("content") or "")[:512] for _, c in pairs]
-        import requests as _rq
-        try:
-            r = _rq.post(settings.embedding_base + "/v1/embeddings",
-                         json={"input": texts, "model": settings.embedding_model}, timeout=180)
-            if r.status_code != 200:
-                raise RuntimeError(f"向量服务 {r.status_code}：{r.text[:120]}")
-            vecs = [d["embedding"] for d in r.json()["data"]]
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(503, f"语义检索不可用（embedding 服务）：{e}")
-        qv = self._normalize(vecs[0])
-        scored = []
-        for (kb, c), v in zip(pairs, vecs[1:]):
-            cos = sum(a * b for a, b in zip(qv, self._normalize(v)))
-            did = c.get("docId", c.get("doc_id"))
-            doc = c.get("doc") or ""
-            if not doc and did:
-                d = storage.one("SELECT name FROM tb_kb_doc WHERE id=?", (did,))
-                doc = d["name"] if d else ""
-            hit = {"chunkId": c["chunkId"], "docId": did, "doc": doc,
-                   "idx": c["idx"], "score": round(cos, 4), "content": c["content"][:400]}
-            hit.update(self._kb_meta(kb))
-            scored.append(hit)
-        scored.sort(key=lambda x: -x["score"])
-        top = scored[:top_k]
+
+        if fallback_pairs:
+            # 限制单次实时编码上限，注入文档标题上下文，长度放宽到 1500 字
+            capped = fallback_pairs[:160]
+            embed_texts = []
+            for _, c in capped:
+                dn = (c.get("doc") or "").strip()
+                cn = (c.get("name") or "").strip()
+                body = (c.get("content") or "")[:1500]
+                hdr = " | ".join(x for x in (dn, cn) if x and not x.startswith("分块 #"))
+                embed_texts.append(f"[{hdr}]\n{body}" if hdr else body)
+            try:
+                vecs = kb_vector.embed(embed_texts, timeout=60)
+                for (kb, c), v in zip(capped, vecs):
+                    cos = sum(a * b for a, b in zip(qv, self._normalize(v)))
+                    did = c.get("docId", c.get("doc_id"))
+                    doc = c.get("doc") or ""
+                    if not doc and did:
+                        d = storage.one("SELECT name FROM tb_kb_doc WHERE id=?", (did,))
+                        doc = d["name"] if d else ""
+                    hit = {
+                        "chunkId": c["chunkId"], "docId": did, "doc": doc,
+                        "idx": c["idx"], "score": round(cos, 4),
+                        "content": (c.get("content") or "")[:1000],
+                    }
+                    hit.update(self._kb_meta(kb))
+                    scored.append(hit)
+            except Exception:
+                if not scored:
+                    raise HTTPException(503, "语义检索实时向量补算超时，请稍后重试或执行向量补齐")
+
+        # 按 (kbId, docId, idx) 去重保留最高分
+        dedup = {}
+        for h in scored:
+            k = (h.get("kbId"), h.get("docId"), h.get("idx"), str(h.get("content") or "")[:64])
+            if k not in dedup or h["score"] > dedup[k]["score"]:
+                dedup[k] = h
+        top = sorted(dedup.values(), key=lambda x: -x["score"])[:top_k]
+
         by_kb = {}
         for h in top:
             by_kb.setdefault(h.get("kbId") or 0, []).append(h)
         for kbid, hs in by_kb.items():
             if kbid:
                 storage.record_hits(kbid, q, hs)
-        return {"hits": top, "backend": "semantic:" + settings.embedding_model}
+        tag = "pgvector:" + settings.embedding_model if used_pgvec else ("golden+vec:" + settings.embedding_model if used_golden else "semantic:" + settings.embedding_model)
+        return {"hits": top, "backend": tag}
 
     def semantic_search(self, kid: int, q: str, top_k: int = 5) -> dict:
         """语义检索：bge-m3 向量化 query + 全部分块，余弦相似度排序"""
@@ -637,13 +926,18 @@ class KbServiceImpl(KbService):
             chunks = [c for c in chunks if c["id"] == chunk_id]
             try:
                 with kb_vector._pg_conn_ctx(kb) as c:
-                    c.cursor().execute(f"DELETE FROM kb_{kid}_vectors WHERE chunk_id=?", (chunk_id,))
+                    c.cursor().execute(f"DELETE FROM kb_{kid}_vectors WHERE chunk_id=%s", (chunk_id,))
                     c.commit()
             except Exception:
                 pass
         if not chunks:
             return {"kbId": kid, "kbName": kb["name"], "vectors": 0, "skipped": 0,
                     "total": 0, "dim": kb_vector.EMBED_DIM, "model": settings.embedding_model}
+
+        doc_names = {
+            r["id"]: r["name"]
+            for r in storage.rows("SELECT id, name FROM tb_kb_doc WHERE kb_id=?", (kid,))
+        }
 
         try:
             done = set()
@@ -664,8 +958,10 @@ class KbServiceImpl(KbService):
                     qa = json.loads(c.get("qa") or "{}")
                 except Exception:
                     qa = {}
+                did = c.get("doc_id")
                 vrows.append({
-                    "doc_id": c.get("doc_id"), "chunk_id": c["id"],
+                    "doc_id": did, "chunk_id": c["id"], "idx": c.get("idx") or 0,
+                    "doc_name": doc_names.get(did, ""),
                     "chunk_type": c.get("chunk_type") or "general",
                     "name": c.get("name") or "",
                     "content": c.get("content") or "",
@@ -733,7 +1029,7 @@ class KbServiceImpl(KbService):
             raise HTTPException(404, "空间不存在")
         if not b.name.strip():
             raise HTTPException(400, "空间名不能为空")
-        return storage.space_update(sid, b.name.strip(), b.description or "")
+        return storage.space_update(sid, b.name.strip(), b.description or "", getattr(b, "folders", None))
 
     def kb_detail(self, kid: int) -> dict:
         k = storage.kb_detail(kid)
@@ -782,6 +1078,7 @@ class KbServiceImpl(KbService):
             raise HTTPException(503, "重新切分失败：%s" % e)
         storage.run("UPDATE tb_kb_doc SET chunks=?, chunk_size=?, size=?, status='ready' WHERE id=?",
                     (len(chunks), size, len(text), did))
+        self._auto_vectorize_async(kid)
         return {"id": did, "name": doc["name"], "chunks": len(chunks),
                 "chunk_len": size, "overlap": ov, "status": "ready"}
 
@@ -791,10 +1088,14 @@ class KbServiceImpl(KbService):
 
     def chunk_update(self, kid: int, did: int, cid: int, b) -> dict:
         self._require_chunk(kid, did, cid)
+        kb = self._require_kb(kid)
         qa = None
         if b.q is not None or b.a is not None:
             qa = {"q": b.q or "", "a": b.a or ""}
-        return storage.chunk_update(cid, name=b.name, qa=qa, tags=b.tags)
+        updated = storage.chunk_update(cid, name=b.name, qa=qa, tags=b.tags, content=b.content, kb=kb)
+        if (b.content is not None or qa is not None) and kb.get("db_type") == "pg":
+            self._auto_vectorize_async(kid, chunk_id=cid)
+        return updated
 
     def chunk_status(self, kid: int, did: int, cid: int, status: str) -> dict:
         self._require_chunk(kid, did, cid)
@@ -865,7 +1166,9 @@ class KbServiceImpl(KbService):
         question, answer = (b.question or "").strip(), (b.answer or "").strip()
         if not question or not answer:
             raise HTTPException(400, "问题和回复（答案）不能为空")
-        return self._insert_answer_doc(kb, kid, question, (b.reason or "").strip(), answer)
+        created = self._insert_answer_doc(kb, kid, question, (b.reason or "").strip(), answer)
+        self._auto_vectorize_async(kid)
+        return created
 
     def answer_batch(self, kid, raw, filename) -> dict:
         kb = self._require_kb(kid)
@@ -883,6 +1186,8 @@ class KbServiceImpl(KbService):
             except Exception as e:
                 failed += 1
                 errors.append("第 %d 条：%s" % (i, str(e)[:120]))
+        if success:
+            self._auto_vectorize_async(kid)
         return {"total": len(rows_), "success": success, "failed": failed,
                 "errors": errors[:20], "parse_type": parse_type, "parse_note": note}
 
@@ -949,10 +1254,18 @@ class KbServiceImpl(KbService):
         storage.run("UPDATE tb_kb_doc SET name=?, size=?, chunks=?, metadata=? WHERE id=? AND kb_id=?",
                     (doc_name, len(text), len(chunks), json.dumps(meta, ensure_ascii=False), old["docId"], kid))
         storage.refresh_answer_chunks(kb, kid, old["docId"], doc_name, chunks, question, answer)
+        self._auto_vectorize_async(kid)
         return updated
 
     def _answer_hits(self, kb, q, top_k):
-        """为问答做召回加固：整句无命中时依次尝试「去疑问词」与「二元组」，避免中文长问句零命中。"""
+        """为问答做召回加固：优先采用「向量+全文+黄金问答混合检索 + Rerank 精排」，不可用时再降级二元组匹配。"""
+        try:
+            res = self._search_hybrid_multi([kb], q, top_k, rerank=True,
+                                            rerank_model=kb.get("reranker_model") or "")
+            if res.get("hits"):
+                return res["hits"], res.get("backend") or "hybrid"
+        except Exception:
+            pass
         hits, backend = self._search_kw_one(kb, q, top_k)
         if hits:
             return hits, backend
@@ -968,7 +1281,7 @@ class KbServiceImpl(KbService):
         return hits, backend
 
     def answer(self, kid: int, q: str, top_k: int = 5, api_key: str = "", llm_model: str = "") -> dict:
-        """检索 + 生成：先召回分块，再让大模型基于片段作答（带编号引用）。"""
+        """检索 + 生成：先经混合检索与 Rerank 召回分块，再让大模型基于片段作答（带编号引用）。"""
         kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (kid,))
         if not kb:
             raise HTTPException(404, "知识库不存在")
@@ -986,7 +1299,7 @@ class KbServiceImpl(KbService):
         blocks = []
         for i, h in enumerate(hits, 1):
             blocks.append("[%d]（文档：%s，分块 #%s）\n%s" % (
-                i, h.get("doc") or "未知", (h.get("idx") or 0) + 1, (h.get("content") or "")[:1200]))
+                i, h.get("doc") or "未知", (h.get("idx") or 0) + 1, (h.get("content") or "")[:1400]))
         messages = [
             {"role": "system", "content": "你是知识库问答助手。只能依据给定的检索片段回答；片段不足时明确说明缺少什么，不要编造。引用片段时用 [n] 标注来源。"},
             {"role": "user", "content": "检索片段：\n\n%s\n\n问题：%s" % ("\n\n".join(blocks), question)},
@@ -998,6 +1311,212 @@ class KbServiceImpl(KbService):
             raise HTTPException(503, "大模型调用失败：%s" % e)
         return {"answer": text, "hits": hits, "backend": backend, "model": llm_model,
                 "kbId": kid, "kbName": kb.get("name", ""), "cited": len(hits)}
+
+    # ===== v3 工作台增强：概览趋势 / 空间跨库资产 / 统一混合检索问答 =====
+    def overview(self, days: int = 30) -> dict:
+        spaces = self.space_list()
+        kbs = self.kb_list(0)
+        total_docs = sum(int(k.get("docCount") or 0) for k in kbs)
+        total_chunks = sum(int(k.get("chunkCount") or 0) for k in kbs)
+        total_bytes = sum(int(k.get("totalBytes") or 0) for k in kbs)
+        trend = storage.overview_trends(days)
+        return {
+            "spaces": spaces,
+            "kbs": kbs,
+            "totalDocs": total_docs,
+            "totalChunks": total_chunks,
+            "totalBytes": total_bytes,
+            "trend": trend,
+        }
+
+    def space_assets(self, sid: int, folder: str = "", status: str = "", q: str = "", kb_id: int = 0) -> dict:
+        if not storage.one("SELECT id FROM tb_kb_space WHERE id=?", (sid,)):
+            raise HTTPException(404, "空间不存在")
+        return storage.space_assets_list(sid, folder=folder, status=status, q=q, kb_id=kb_id)
+
+    def space_folders(self, sid: int, folders: list) -> list:
+        if not storage.one("SELECT id FROM tb_kb_space WHERE id=?", (sid,)):
+            raise HTTPException(404, "空间不存在")
+        return storage.space_folders_set(sid, folders)
+
+    def docs_deliver(self, target_kb_id: int, doc_ids: list, folder: str = "") -> dict:
+        """把选定的资产文档复制/投递至目标知识库（保留正文并按目标知识库规则切分与向量化）"""
+        target_kb = self._require_kb(target_kb_id)
+        delivered, skipped, errors = 0, 0, []
+        for raw_id in doc_ids or []:
+            try:
+                did = int(raw_id)
+            except Exception:
+                continue
+            src_doc = storage.one("SELECT * FROM tb_kb_doc WHERE id=?", (did,))
+            if not src_doc:
+                skipped += 1
+                continue
+            if src_doc["kb_id"] == target_kb_id:
+                if folder:
+                    meta = storage.jload(src_doc.get("metadata"), {})
+                    meta["folder"] = folder
+                    storage.doc_metadata_set(target_kb_id, did, meta)
+                skipped += 1
+                continue
+            src_kb = storage.one("SELECT * FROM tb_kb WHERE id=?", (src_doc["kb_id"],))
+            texts = storage.doc_chunk_texts(src_kb, src_doc["kb_id"], did)
+            full_text = "\n\n".join(t.strip() for t in texts if t and t.strip())
+            if not full_text:
+                skipped += 1
+                continue
+            src_meta = storage.jload(src_doc.get("metadata"), {})
+            try:
+                self.doc_add(
+                    target_kb_id,
+                    src_doc["name"],
+                    full_text,
+                    None,
+                    filename=src_doc["name"],
+                    folder=folder or str(src_meta.get("folder") or ""),
+                    sens=str(src_meta.get("sens") or ""),
+                )
+                delivered += 1
+            except Exception as e:
+                errors.append(f"{src_doc['name']}: {str(e)[:80]}")
+        return {"targetKbId": target_kb_id, "targetKbName": target_kb.get("name"),
+                "delivered": delivered, "skipped": skipped, "errors": errors}
+
+    def query_unified(self, b, api_key: str = "", llm_model: str = "", reranker_model: str = "") -> dict:
+        """统一检索与问答入口：支持单库/按空间/全库，支持 hybrid/rag/semantic/fulltext/keyword + Rerank + 阈值 + LLM 作答"""
+        t0 = time.time()
+        question = (b.q or "").strip()
+        if not question:
+            raise HTTPException(400, "q 不能为空")
+        top_k = max(1, min(int(b.top_k or 5), 200))
+        mode = (b.mode or "hybrid").strip().lower()
+        mode = {"ai": "rag", "sem": "semantic", "vector": "semantic", "kw": "keyword", "full": "fulltext"}.get(mode, mode)
+
+        where, args = "", []
+        if b.kb_id:
+            where, args = "WHERE id=?", [b.kb_id]
+        elif b.space_id:
+            where, args = "WHERE space_id=?", [b.space_id]
+        kbs = storage.rows(f"SELECT * FROM tb_kb {where} ORDER BY id DESC", tuple(args))
+        if not kbs:
+            return {"hits": [], "backend": mode, "latencyMs": 0, "degraded": False, "degradeNote": "",
+                    "answer": "", "model": llm_model, "cited": 0}
+
+        rr_model = reranker_model or (kbs[0].get("reranker_model") if len(kbs) == 1 else "") or ""
+        degraded = False
+        degrade_note = ""
+
+        if mode in ("hybrid", "rag"):
+            res = self._search_hybrid_multi(
+                kbs, question, top_k=top_k, rerank=bool(b.rerank),
+                rerank_model=rr_model, score_threshold=float(b.score_threshold or 0.0),
+            )
+            hits = res["hits"]
+            backend = res["backend"]
+            degraded = bool(res.get("degraded"))
+            degrade_note = res.get("degradeNote") or ""
+            if len(kbs) == 1 and _needs_current_law_expansion(question, kbs[0].get("name") or ""):
+                try:
+                    sem_exp = self.semantic_search(kbs[0]["id"], question, top_k)
+                    if "+current-law" in (sem_exp.get("backend") or ""):
+                        extra = [h for h in sem_exp.get("hits", []) if "现行法" in str(h.get("meta") or "")]
+                        if extra:
+                            hits = (extra[:2] + hits)[:top_k]
+                            backend += "+current-law"
+                except Exception:
+                    pass
+        elif mode == "semantic":
+            cand_k = max(top_k * 3, 15) if b.rerank else top_k
+            res = self._search_sem_multi(kbs, question, cand_k)
+            hits = res["hits"]
+            backend = res["backend"]
+            if b.rerank and len(hits) > 1:
+                hits, rr_ok, rr_note = self._rerank_hits(question, hits, top_k, rr_model)
+                if rr_ok:
+                    backend += "+rerank"
+                elif rr_note:
+                    degrade_note = rr_note
+            if b.score_threshold and b.score_threshold > 0:
+                hits = [h for h in hits if float(h.get("score") or 0) >= float(b.score_threshold)]
+            hits = hits[:top_k]
+        elif mode == "keyword":
+            scored = []
+            for kb in kbs:
+                try:
+                    if kb.get("kb_type") in ("golden_answer", "qa", "faq"):
+                        for gh in self._search_golden_kw(kb, question, top_k):
+                            gh.update(self._kb_meta(kb))
+                            scored.append(gh)
+                    r = self.keyword_search(kb["id"], question, top_k)
+                    for h in r.get("hits") or []:
+                        h.update(self._kb_meta(kb))
+                        scored.append(h)
+                except Exception:
+                    continue
+            scored.sort(key=lambda x: -float(x.get("score") or 0))
+            hits = scored[:top_k]
+            backend = "keyword"
+            if b.rerank and len(hits) > 1:
+                hits, rr_ok, _ = self._rerank_hits(question, hits, top_k, rr_model)
+                if rr_ok:
+                    backend += "+rerank"
+        else:
+            # fulltext
+            res = self._search_kw_multi(kbs, question, max(top_k * 2, 10) if b.rerank else top_k)
+            hits = res["hits"]
+            backend = res["backend"]
+            if b.rerank and len(hits) > 1:
+                hits, rr_ok, _ = self._rerank_hits(question, hits, top_k, rr_model)
+                if rr_ok:
+                    backend += "+rerank"
+            hits = hits[:top_k]
+
+        # 记录命中日志
+        by_kb = {}
+        for h in hits:
+            by_kb.setdefault(h.get("kbId") or (kbs[0]["id"] if len(kbs) == 1 else 0), []).append(h)
+        for kbid, hs in by_kb.items():
+            if kbid:
+                storage.record_hits(kbid, question, hs)
+
+        latency_ms = int((time.time() - t0) * 1000)
+        answer_text = ""
+        answer_err = ""
+        if b.with_answer:
+            if not hits:
+                answer_text = "当前选定范围内未检索到与该问题直接相关的条款或知识分块，建议放宽检索范围、调低阈值或补充相关文档。"
+            elif not llm_client.enabled(api_key, llm_model):
+                answer_err = "未选择 API Key 或大模型，已在上方顶栏选择后即可生成 AI 综述（以下为检索召回原文）。"
+            else:
+                blocks = []
+                for i, h in enumerate(hits[:8], 1):
+                    kb_prefix = f"{h.get('kbName')} / " if h.get("kbName") else ""
+                    blocks.append("[%d]（来源：%s%s，分块 #%s）\n%s" % (
+                        i, kb_prefix, h.get("doc") or "未知文档",
+                        int(h.get("idx") or 0) + 1, (h.get("content") or "")[:1400],
+                    ))
+                messages = [
+                    {"role": "system", "content": "你是严谨的企业级知识库问答助手。请严格依据给定的检索片段作答，条理清晰；引用事实时用 [n] 标注对应片段编号；片段未覆盖的部分明确说明，禁止编造。"},
+                    {"role": "user", "content": "检索片段：\n\n%s\n\n问题：%s" % ("\n\n".join(blocks), question)},
+                ]
+                try:
+                    answer_text = llm_client.chat(messages, api_key=api_key, model=llm_model,
+                                                  temperature=0.2, max_tokens=1200)
+                except Exception as e:
+                    answer_err = f"大模型生成失败：{e}"
+
+        return {
+            "hits": hits,
+            "total": len(hits),
+            "backend": backend,
+            "latencyMs": latency_ms,
+            "degraded": degraded,
+            "degradeNote": degrade_note,
+            "answer": answer_text,
+            "answerError": answer_err,
+            "model": llm_model,
+            "cited": min(len(hits), 8) if answer_text else 0,
+        }
 
     def answer_delete(self, kid, aid) -> None:
         old = storage.answer_get(kid, aid)

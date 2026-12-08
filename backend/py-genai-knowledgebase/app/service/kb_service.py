@@ -38,7 +38,8 @@ class KbService(abc.ABC):
     # 文档
     @abc.abstractmethod
     def doc_add(self, kid: int, name: str, text: str, file_bytes: bytes | None, filename: str = "",
-                chunk_mode: str = "", chunk_len: int = 0, overlap: int = -1) -> dict: ...
+                chunk_mode: str = "", chunk_len: int = 0, overlap: int = -1,
+                folder: str = "", sens: str = "") -> dict: ...
 
     @abc.abstractmethod
     def doc_preview(self, kid: int, name: str, text: str, file_bytes: bytes | None,
@@ -162,3 +163,19 @@ class KbService(abc.ABC):
 
     @abc.abstractmethod
     def answer_delete(self, kid: int, aid: int) -> None: ...
+
+    # ===== v3 工作台增强：概览趋势 / 空间跨库资产 / 统一混合检索问答 =====
+    @abc.abstractmethod
+    def overview(self, days: int = 30) -> dict: ...
+
+    @abc.abstractmethod
+    def space_assets(self, sid: int, folder: str = "", status: str = "", q: str = "", kb_id: int = 0) -> dict: ...
+
+    @abc.abstractmethod
+    def space_folders(self, sid: int, folders: list) -> list: ...
+
+    @abc.abstractmethod
+    def docs_deliver(self, target_kb_id: int, doc_ids: list, folder: str = "") -> dict: ...
+
+    @abc.abstractmethod
+    def query_unified(self, b, api_key: str = "", llm_model: str = "", reranker_model: str = "") -> dict: ...

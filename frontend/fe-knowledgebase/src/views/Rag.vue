@@ -61,12 +61,23 @@
           <option value="">— 选择实例 —</option>
           <option v-for="s in (sources[qSrcType] || [])" :key="s.id" :value="s.id">{{ s.name }}（{{ s.chunkCount }}）</option>
         </select>
-        <input class="form-input" v-model="qText" placeholder="查询问题，如：如何计费 / 研发部" @keyup.enter="doQuery" style="flex:1; min-width:200px;" />
+        <input class="form-input" v-model="qText" placeholder="查询问题，如：财务公司如何设立 / 研发部" @keyup.enter="doQuery" style="flex:1; min-width:200px;" />
+        <select class="form-input" v-model="qMode" style="width:146px;" title="检索模式">
+          <option value="hybrid">混合检索 (Hybrid)</option>
+          <option value="rag">RAG 智能检索</option>
+          <option value="semantic">语义向量检索</option>
+          <option value="fulltext">全文匹配</option>
+          <option value="keyword">关键词检索</option>
+        </select>
         <input class="form-input" type="number" v-model.number="qTopK" min="1" max="20" title="Top-K" style="width:70px;" />
         <button class="btn btn-primary" @click="doQuery" :disabled="!qSource || qLoading">{{ qLoading ? '查询中…' : '查询' }}</button>
       </div>
       <div v-if="qResult" style="margin-top:12px;">
-        <div class="text-xs muted">后端 {{ qResult.backend }} · 命中 {{ qResult.hits.length }} 条</div>
+        <div class="text-xs muted">
+          后端 {{ qResult.backend }} · 命中 {{ qResult.hits.length }} 条
+          <span v-if="qResult.latencyMs"> · {{ qResult.latencyMs }}ms</span>
+          <span v-if="qResult.degradeNote" style="color:#d97706;"> · {{ qResult.degradeNote }}</span>
+        </div>
         <div class="hit" v-for="(h, i) in qResult.hits" :key="i">
           <span class="tag">{{ h.title }}</span> <span class="text-xs muted">{{ h.meta }} · score {{ h.score }}</span>
           <div class="hit-text">{{ h.content }}</div>
@@ -191,7 +202,7 @@ const form = ref({})
 const testing = ref(false); const testPipe = ref(null); const testQ = ref(''); const testRes = ref(null)
 // RAG 查询
 const sources = ref({ kb: [], graph: [], onto: [] })
-const qSrcType = ref('kb'); const qSource = ref(''); const qText = ref(''); const qTopK = ref(5)
+const qSrcType = ref('kb'); const qSource = ref(''); const qText = ref(''); const qMode = ref('hybrid'); const qTopK = ref(5)
 const qLoading = ref(false); const qResult = ref(null)
 // RAG 评估
 const evKb = ref(''); const evTopK = ref(3); const evText = ref('如何计费||token\n平台是否支持多模型管理||模型')
@@ -218,7 +229,7 @@ async function doQuery() {
   qLoading.value = true; qResult.value = null
   try {
     const r = await api('/api/rag/query', { method: 'POST', body: JSON.stringify({
-      source_type: qSrcType.value, source_id: Number(qSource.value), q: qText.value.trim(), top_k: qTopK.value }) })
+      source_type: qSrcType.value, source_id: Number(qSource.value), q: qText.value.trim(), mode: qMode.value, top_k: qTopK.value }) })
     if (r.code === 0) qResult.value = r.data
     else alert(r.detail || '查询失败')
   } finally { qLoading.value = false }

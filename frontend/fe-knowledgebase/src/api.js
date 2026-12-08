@@ -82,7 +82,7 @@ export function kbDocDelete(kid, did) { return delReq(`/api/kb/v2/${kid}/docs/${
 export function kbDocStatus(kid, did, status) { return putJson(`/api/kb/v2/${kid}/docs/${did}/status`, { status }) }
 export function kbDocReparse(kid, did) { return postJson(`/api/kb/v2/${kid}/docs/${did}/reparse`) }
 export function kbDocMetadata(kid, did, metadata) { return putJson(`/api/kb/v2/${kid}/docs/${did}/metadata`, { metadata }) }
-export function kbDocUpload(kid, name, text, file, { chunkMode = '', chunkLen = 0, overlap = -1 } = {}) {
+export function kbDocUpload(kid, name, text, file, { chunkMode = '', chunkLen = 0, overlap = -1, folder = '', sens = '' } = {}) {
   const token = localStorage.getItem('genai_token') || ''
   const fd = new FormData()
   fd.append('name', name)
@@ -91,6 +91,8 @@ export function kbDocUpload(kid, name, text, file, { chunkMode = '', chunkLen = 
   if (chunkMode) fd.append('chunk_mode', chunkMode)
   if (chunkLen) fd.append('chunk_len', String(chunkLen))
   if (overlap != null) fd.append('overlap', String(overlap))
+  if (folder) fd.append('folder', folder)
+  if (sens) fd.append('sens', sens)
   return fetch(withBase(`/api/kb/v2/${kid}/docs`), {
     method: 'POST',
     headers: { ...genaiHeaders(), ...(token ? { Authorization: token } : {}) },
@@ -197,11 +199,14 @@ export async function ragQuery(body) {
   return (r && r.data !== undefined) ? r.data : r
 }
 
-/* 黄金答案库：单条 / Excel 批量 / 列表 / 编辑 / 删除 */
+/* 黄金答案库：单条 / Excel 批量 / 列表 / 编辑 / 删除 / 向量补齐 */
 export function answerList(kid, page = 1, size = 10) { return reqKb(`/api/kb/v2/${kid}/answers?page=${page}&size=${size}`) }
 export function answerCreate(kid, data) { return postJson(`/api/kb/v2/${kid}/answers`, data) }
 export function answerUpdate(kid, aid, data) { return putJson(`/api/kb/v2/${kid}/answers/${aid}`, data) }
 export function answerDelete(kid, aid) { return delReq(`/api/kb/v2/${kid}/answers/${aid}`) }
+export function answerVectorize(kid, limit = 0) {
+  return reqKb(`/api/kb/v2/${kid}/answers/vectorize?limit=${limit}`, { method: 'POST' })
+}
 export function answerBatch(kid, file) {
   const token = localStorage.getItem('genai_token') || ''
   const fd = new FormData()
@@ -216,3 +221,31 @@ export function answerBatch(kid, file) {
     return r && r.data !== undefined ? r.data : r
   })
 }
+
+/* ============================================================
+   KbNext 工作台增量接口：概览趋势 / 空间跨库资产 / 统一混合检索 / 评估集
+   ============================================================ */
+export function kbOverview(days = 30) { return reqKb(`/api/kb/v2/overview?days=${days}`) }
+export function kbSpaceAssets(sid, filters = {}) {
+  const qs = new URLSearchParams()
+  for (const k of ['folder', 'status', 'q', 'kb_id']) {
+    if (filters[k] !== undefined && filters[k] !== '' && filters[k] !== null) qs.set(k, String(filters[k]))
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return reqKb(`/api/kb/v2/spaces/${sid}/assets${suffix}`)
+}
+export function kbSpaceFolders(sid, folders) { return putJson(`/api/kb/v2/spaces/${sid}/folders`, { folders }) }
+export function kbDocsDeliver(targetKbId, docIds, folder = '') {
+  return postJson('/api/kb/v2/docs/deliver', { target_kb_id: targetKbId, doc_ids: docIds, folder })
+}
+export function kbQueryUnified(body) { return postJson('/api/kb/v2/query', body) }
+
+/* RAG 评估集管理与执行（38109） */
+export function ragStats() { return reqKb('/api/rag/stats') }
+export function ragEvalSets() { return reqKb('/api/rag/eval_sets') }
+export function ragEvalSetCreate(data) { return postJson('/api/rag/eval_sets', data) }
+export function ragEvalSetUpdate(id, data) { return putJson(`/api/rag/eval_sets/${id}`, data) }
+export function ragEvalSetDelete(id) { return delReq(`/api/rag/eval_sets/${id}`) }
+export function ragEvaluate(data) { return postJson('/api/rag/evaluate', data) }
+export function ragEvalHistory(limit = 30) { return reqKb(`/api/rag/evals?limit=${limit}`) }
+export function ragEvalDetail(runId) { return reqKb(`/api/rag/evals/${encodeURIComponent(runId)}`) }

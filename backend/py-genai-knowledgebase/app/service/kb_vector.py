@@ -195,7 +195,7 @@ def _pg_conn_ctx(kb):
 
 
 def ensure_vec_table(kb, kid):
-    """确保 kb_{kid}_vectors 表存在（含 pgvector 三列向量）。"""
+    """确保 kb_{kid}_vectors 表存在（含 pgvector 三列向量与文档/序号上下文）。"""
     with _pg_conn_ctx(kb) as c:
         cur = c.cursor()
         cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
@@ -203,6 +203,8 @@ def ensure_vec_table(kb, kid):
             id SERIAL PRIMARY KEY,
             doc_id INTEGER,
             chunk_id INTEGER,
+            idx INTEGER DEFAULT 0,
+            doc_name TEXT DEFAULT '',
             chunk_type VARCHAR(32) DEFAULT 'general',
             name TEXT,
             content TEXT,
@@ -216,7 +218,8 @@ def ensure_vec_table(kb, kid):
             dim INTEGER DEFAULT {EMBED_DIM},
             updated_at TIMESTAMP DEFAULT NOW())""")
         # 幂等补列（表已存在时可能缺列）
-        for col, typ in (("q_vec", f"vector({EMBED_DIM})"), ("a_vec", f"vector({EMBED_DIM})"),
+        for col, typ in (("idx", "INTEGER DEFAULT 0"), ("doc_name", "TEXT DEFAULT ''"),
+                         ("q_vec", f"vector({EMBED_DIM})"), ("a_vec", f"vector({EMBED_DIM})"),
                          ("reply_vec", f"vector({EMBED_DIM})"), ("q_text", "TEXT"),
                          ("a_text", "TEXT"), ("reply_text", "TEXT"),
                          ("emb_model", "VARCHAR(128)"), ("dim", "INTEGER")):
@@ -229,18 +232,33 @@ def ensure_vec_table(kb, kid):
         c.commit()
 
 
+def _ctx_embed_text(r):
+    """为分块向量化注入『文档名 | 章节标题』上下文头，解决孤立条款（如“第三条…”）语义丢失问题。"""
+    body = (r.get("reply") or r.get("content") or "").strip()
+    if not body:
+        return ""
+    parts = []
+    dn = str(r.get("doc_name") or "").strip()
+    cn = str(r.get("name") or "").strip()
+    if dn and dn not in body[:100]:
+        parts.append(dn)
+    if cn and not cn.startswith("分块 #") and cn not in body[:80]:
+        parts.append(cn)
+    return ("[" + " | ".join(parts) + "]\n" + body) if parts else body
+
+
 def insert_vectors(kb, kid, rows):
     """写入分块向量。rows 每项：
-        {doc_id, chunk_id, chunk_type, name, content,
+        {doc_id, chunk_id, idx, doc_name, chunk_type, name, content,
          q, a, reply}  —— q/a/reply 为文本，缺省则对应向量写 NULL
     """
     if not rows:
         return 0
     ensure_vec_table(kb, kid)
-    # 组装待向量化的文本
+    # 组装待向量化的文本（reply_vec 注入文档与标题上下文，展示仍保留干净 content）
     q_list = [r.get("q") or "" for r in rows]
     a_list = [r.get("a") or "" for r in rows]
-    r_list = [r.get("reply") or "" for r in rows]
+    r_list = [_ctx_embed_text(r) for r in rows]
 
     def _embed_many(texts):
         """空文本不调向量服务（省算力），返回 (索引, 向量) 列表。"""
@@ -260,7 +278,8 @@ def insert_vectors(kb, kid, rows):
     data = []
     for i, r in enumerate(rows):
         data.append((
-            r.get("doc_id"), r.get("chunk_id"), r.get("chunk_type") or "general",
+            r.get("doc_id"), r.get("chunk_id"), int(r.get("idx") or 0),
+            r.get("doc_name") or "", r.get("chunk_type") or "general",
             r.get("name") or "", r.get("content") or "",
             r.get("q") or "", r.get("a") or "", r.get("reply") or "",
             _vec_literal(q_map[i]) if i in q_map else None,
@@ -272,31 +291,48 @@ def insert_vectors(kb, kid, rows):
     with _pg_conn_ctx(kb) as c:
         cur = c.cursor()
         cur.executemany(f"""INSERT INTO {VEC_TABLE % kid}
-            (doc_id, chunk_id, chunk_type, name, content,
+            (doc_id, chunk_id, idx, doc_name, chunk_type, name, content,
              q_text, a_text, reply_text, q_vec, a_vec, reply_vec, emb_model, dim)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::vector,%s::vector,%s::vector,%s,%s)""", data)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::vector,%s::vector,%s::vector,%s,%s)""", data)
         c.commit()
     return len(data)
 
 
-def vector_search(kb, kid, q, top_k=5, field="reply"):
-    """按向量相似度检索（pgvector 余弦距离）。"""
-    col = {"q": "q_vec", "a": "a_vec", "reply": "reply_vec"}.get(field, "reply_vec")
-    vec = embed_one(q, input_type="query")
+def vector_search(kb, kid, q, top_k=5, field="reply", query_vec=None):
+    """按向量相似度检索（pgvector 余弦距离）。支持复用外部已算好的 query_vec。"""
+    ensure_vec_table(kb, kid)
+    vec = query_vec if query_vec is not None else embed_one(q, input_type="query")
     if vec is None:
         return []
+    lit = _vec_literal(vec)
     with _pg_conn_ctx(kb) as c:
         cur = c.cursor()
-        cur.execute(f"""SELECT doc_id, chunk_id, name, content, q_text, a_text, reply_text,
-                                {col} <=> %s::vector AS dist
-                         FROM {VEC_TABLE % kid}
-                         WHERE {col} IS NOT NULL
-                         ORDER BY {col} <=> %s::vector
-                         LIMIT %s""", (_vec_literal(vec), _vec_literal(vec), top_k))
+        if field == "auto":
+            # 联合检索：优先问题向量 q_vec（微调加权 0.96 距离），与正文向量 reply_vec 取最优距离
+            cur.execute(f"""SELECT doc_id, chunk_id, COALESCE(idx, 0), COALESCE(doc_name, ''),
+                                    name, content, q_text, a_text, reply_text,
+                                    LEAST(
+                                        COALESCE(reply_vec <=> %s::vector, 2.0),
+                                        CASE WHEN q_vec IS NOT NULL THEN (q_vec <=> %s::vector) * 0.96 ELSE 2.0 END
+                                    ) AS dist
+                             FROM {VEC_TABLE % kid}
+                             WHERE reply_vec IS NOT NULL OR q_vec IS NOT NULL
+                             ORDER BY dist ASC
+                             LIMIT %s""", (lit, lit, top_k))
+        else:
+            col = {"q": "q_vec", "a": "a_vec", "reply": "reply_vec"}.get(field, "reply_vec")
+            cur.execute(f"""SELECT doc_id, chunk_id, COALESCE(idx, 0), COALESCE(doc_name, ''),
+                                    name, content, q_text, a_text, reply_text,
+                                    {col} <=> %s::vector AS dist
+                             FROM {VEC_TABLE % kid}
+                             WHERE {col} IS NOT NULL
+                             ORDER BY {col} <=> %s::vector
+                             LIMIT %s""", (lit, lit, top_k))
         rows = cur.fetchall()
-    return [{"docId": r[0], "chunkId": r[1], "name": r[2], "content": r[3],
-             "q": r[4], "a": r[5], "reply": r[6],
-             "score": round(1 - float(r[7]), 4), "field": field} for r in rows]
+    return [{"docId": r[0], "chunkId": r[1], "idx": int(r[2] or 0), "doc": r[3] or "",
+             "name": r[4] or "", "content": r[5] or "",
+             "q": r[6] or "", "a": r[7] or "", "reply": r[8] or "",
+             "score": round(max(0.0, min(1.0, 1.0 - float(r[9]))), 4), "field": field} for r in rows]
 
 
 def vec_stats(kb, kid):

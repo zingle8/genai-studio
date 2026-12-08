@@ -17,9 +17,7 @@ const base = location.pathname.startsWith('/fe-knowledgebase/') ? '/fe-knowledge
 const router = createRouter({
   history: createWebHistory(base),
   routes: [
-    { path: '/kb', component: () => import('./views/Kb.vue') },
     { path: '/kb-next', component: () => import('./views/KbNext.vue') },
-    { path: '/kb-v2', component: () => import('./views/KbV2.vue') },
     { path: '/rag', component: () => import('./views/Rag.vue') },
     { path: '/ocr', component: () => import('./views/Ocr.vue') },
     { path: '/ocr-v2', component: () => import('./views/OcrV2.vue') },

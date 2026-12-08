@@ -75,6 +75,7 @@ def migrate_ensure_space():
 def migrate_ensure_v2():
     """v2 增量迁移：存量库缺列补列、缺表建表（平滑升级，不丢数据）"""
     for sql in (
+        "ALTER TABLE tb_kb_space ADD COLUMN folders_json MEDIUMTEXT",
         "ALTER TABLE tb_kb ADD COLUMN overlap INT DEFAULT 50",
         "ALTER TABLE tb_kb ADD COLUMN index_method VARCHAR(32) DEFAULT 'high'",
         "ALTER TABLE tb_kb ADD COLUMN meta_filter TINYINT(1) DEFAULT 1",
@@ -612,10 +613,119 @@ def es_insert_chunks(kb, kid, doc_id, doc_name, chunks):
     es_req(kb, "POST", "/_bulk?refresh=true", body="\n".join(json.dumps(x, ensure_ascii=False) for x in body) + "\n")
 
 
+# ===== 简繁体双向归一化（成对二元组映射，零错位风险，覆盖法规/金融/婚姻/政务高频异体字）=====
+_ST_PAIRS = (
+    "万萬 与與 专專 业業 东東 丝絲 两兩 严嚴 丧喪 个個 临臨 为為 丽麗 举舉 么麼 义義 乐樂 习習 乡鄉 书書 买買 乱亂 争爭 "
+    "于於 亏虧 云雲 亚亞 产產 亲親 亿億 仅僅 从從 仑侖 仓倉 仪儀 们們 价價 众眾 优優 伙夥 会會 伟偉 传傳 伤傷 伦倫 伪偽 "
+    "体體 余餘 佣傭 侠俠 侣侶 侥僥 侦偵 侧側 侨僑 侪儕 侬儂 俦儔 俨儼 俩倆 俪儷 俭儉 债債 倾傾 偿償 储儲 儿兒 兑兌 党黨 "
+    "兰蘭 关關 兴興 兹茲 养養 兽獸 内內 冈岡 册冊 写寫 军軍 农農 冲衝 决決 况況 冻凍 净淨 凄淒 凉涼 凌淩 减減 凑湊 几幾 "
+    "凤鳳 凭憑 凯凱 击擊 划劃 刘劉 则則 刚剛 创創 删刪 别別 剂劑 剑劍 剥剝 剧劇 劝勸 办辦 务務 动動 励勵 劲勁 劳勞 势勢 "
+    "勋勳 匀勻 匮匱 区區 医醫 华華 协協 单單 卖賣 卢盧 卫衛 却卻 厂廠 厅廳 历曆 厉厲 压壓 厌厭 厕廁 厢廂 厦廈 厨廚 县縣 "
+    "参參 双雙 发發 变變 叙敘 叠疊 只隻 台臺 叶葉 号號 叹歎 后後 吓嚇 吗嗎 吨噸 听聽 启啟 吴吳 员員 呛嗆 呜嗚 咏詠 响響 "
+    "哑啞 哗嘩 唤喚 啮嚙 啸嘯 喷噴 嘱囑 团團 园園 困困 围圍 国國 图圖 圆圓 圣聖 场場 坏壞 块塊 坚堅 坛壇 坝壩 坞塢 坟墳 "
+    "坠墜 垄壟 垒壘 垦墾 垫墊 堑塹 堕墮 墙牆 壮壯 声聲 壳殼 壶壺 处處 备備 复複 够夠 头頭 夸誇 夹夾 夺奪 奋奮 奖獎 奥奧 "
+    "妆妝 妇婦 妈媽 妩嫵 姗姍 姜薑 娅婭 娆嬈 娇嬌 娱娛 娴嫻 婴嬰 婵嬋 婶嬸 嬷嬤 孙孫 学學 孪孿 宁寧 宝寶 实實 宠寵 审審 "
+    "宪憲 宫宮 宽寬 宾賓 寝寢 对對 寻尋 导導 寿壽 将將 尔爾 尘塵 尸屍 尽盡 层層 屉屜 届屆 属屬 屡屢 屿嶼 岁歲 岂豈 岗崗 "
+    "岚嵐 岛島 岭嶺 岳嶽 峡峽 峦巒 崭嶄 巅巔 巩鞏 币幣 帅帥 师師 帐帳 帘簾 帜幟 带帶 帧幀 帮幫 干幹 并並 广廣 庄莊 庆慶 "
+    "庐廬 库庫 应應 庙廟 庞龐 废廢 廪廩 开開 异異 弃棄 弊弊 弹彈 总總 恋戀 恳懇 恶惡 恼惱 悦悅 悬懸 悯憫 惊驚 惧懼 惨慘 "
+    "惩懲 惫憊 惬愜 惭慚 惮憚 惯慣 戏戲 战戰 户戶 扎紮 扑撲 执執 扩擴 扫掃 扬揚 扰擾 抚撫 抛拋 抠摳 抡掄 "
+    "抢搶 护護 报報 担擔 拟擬 拢攏 拣揀 拥擁 拦攔 拧擰 拨撥 择擇 挂掛 挚摯 挛攣 挝撾 挞撻 挟挾 挠撓 挡擋 挣掙 挤擠 挥揮 "
+    "捞撈 损損 捡撿 换換 捣搗 据據 掳擄 掷擲 掸撣 掺摻 揽攬 搁擱 搂摟 搅攪 携攜 摄攝 摆擺 摇搖 摈擯 摊攤 撑撐 撵攆 撷擷 "
+    "攒攢 敌敵 敛斂 数數 斋齋 斗鬥 斩斬 断斷 无無 旧舊 时時 旷曠 昙曇 昼晝 显顯 晋晉 晒曬 晓曉 晔曄 晕暈 晖暉 暂暫 暧曖 "
+    "术術 朴樸 机機 杀殺 杂雜 权權 条條 来來 杨楊 杰傑 极極 构構 枢樞 枣棗 枪槍 枫楓 柜櫃 柠檸 栅柵 标標 栈棧 栋棟 栏欄 "
+    "树樹 栖棲 样樣 核核 档檔 桥橋 桦樺 桨槳 桩樁 梦夢 检檢 椭橢 楼樓 榄欖 槛檻 槟檳 横橫 樱櫻 橱櫥 橹櫓 檐簷 欢歡 欧歐 "
+    "歼殲 殁歿 殇殤 残殘 殒殞 殓殮 殡殯 殴毆 毁毀 毕畢 毙斃 毡氈 气氣 氢氫 汇匯 汉漢 污汙 汤湯 汹洶 沟溝 没沒 沥瀝 沦淪 "
+    "沧滄 沪滬 泞濘 泪淚 泻瀉 泼潑 泽澤 泾涇 洁潔 洒灑 洼窪 浃浹 浅淺 浆漿 浇澆 浊濁 测測 济濟 浏瀏 浑渾 浒滸 浓濃 涂塗 "
+    "涌湧 涛濤 涝澇 涞淶 涟漣 涡渦 涣渙 涤滌 润潤 涧澗 涨漲 涩澀 淀澱 "
+    "渊淵 渍漬 渎瀆 渐漸 渔漁 渗滲 温溫 游遊 湾灣 湿濕 溃潰 溅濺 滚滾 滞滯 满滿 滢瀅 滤濾 滥濫 滦灤 滨濱 滩灘 潇瀟 "
+    "潋瀲 潍濰 潜潛 潴瀦 澜瀾 濑瀨 濒瀕 灏灝 灭滅 灯燈 灵靈 灶竈 灿燦 炉爐 炖燉 点點 炼煉 炽熾 烁爍 烂爛 烃烴 烛燭 烟煙 "
+    "烦煩 烧燒 烩燴 烫燙 烬燼 热熱 焕煥 焖燜 爱愛 爷爺 牵牽 牺犧 犊犢 状狀 犹猶 狈狽 狞獰 独獨 狭狹 狮獅 狰猙 狱獄 猎獵 "
+    "猪豬 猫貓 献獻 獭獺 玛瑪 玮瑋 环環 现現 玺璽 珐琺 珑瓏 琐瑣 琼瓊 瑶瑤 瑷璦 璇璿 璎瓔 瓒瓚 电電 画畫 畅暢 畴疇 疗療 "
+    "疟瘧 疡瘍 疮瘡 疯瘋 痉痙 痒癢 痨癆 痪瘓 痫癇 痴癡 痹痺 瘫癱 瘾癮 癞癩 癣癬 癫癲 皑皚 皱皺 盏盞 盐鹽 监監 盖蓋 盗盜 "
+    "盘盤 着著 睁睜 睐睞 睑瞼 瞒瞞 瞩矚 矫矯 矶磯 矾礬 矿礦 码碼 砖磚 砚硯 砺礪 砾礫 础礎 硅矽 硕碩 确確 硷鹼 碍礙 碱鹼 "
+    "礼禮 祯禎 祷禱 祸禍 禀稟 禄祿 禅禪 离離 秃禿 秆稈 种種 积積 称稱 秽穢 税稅 稣穌 稳穩 穑穡 穷窮 窃竊 窍竅 窑窯 窜竄 "
+    "窝窩 窥窺 窦竇 竖豎 竞競 笃篤 笋筍 笔筆 笺箋 笼籠 筑築 筛篩 筝箏 筹籌 签簽 简簡 箓籙 箩籮 箫簫 篓簍 篮籃 篱籬 籁籟 "
+    "类類 粤粵 粪糞 粮糧 紧緊 纠糾 纡紆 红紅 纣紂 纤纖 约約 级級 纨紈 纪紀 纫紉 纬緯 纯純 纱紗 纲綱 纳納 纵縱 纶綸 纷紛 "
+    "纸紙 纹紋 纺紡 纽紐 纾紓 线線 绀紺 练練 组組 绅紳 细細 织織 终終 绉縐 绊絆 绍紹 绎繹 经經 绑綁 绒絨 结結 绕繞 绘繪 "
+    "给給 绚絢 绛絳 络絡 绝絕 绞絞 统統 绢絹 绣繡 绥綏 继繼 绩績 绪緒 绫綾 续續 绮綺 绯緋 绰綽 绳繩 维維 绵綿 绶綬 绷繃 "
+    "绸綢 绺綹 绻綣 综綜 绽綻 绾綰 绿綠 缀綴 缄緘 缅緬 缆纜 缉緝 缎緞 缓緩 缔締 缕縷 编編 缘緣 缚縛 缜縝 缝縫 缠纏 缢縊 "
+    "缤繽 缥縹 缦縵 缨纓 缩縮 缪繆 缫缲 缭繚 缮繕 缯繒 缰韁 缱繾 缴繳 网網 罗羅 罚罰 罢罷 羁羈 羡羨 翘翹 耸聳 耻恥 聂聶 "
+    "聋聾 职職 联聯 聪聰 肃肅 肠腸 肤膚 肮骯 胁脅 胀脹 胆膽 胜勝 胧朧 胪臚 胫脛 胶膠 脉脈 脏臟 脐臍 "
+    "脑腦 脓膿 脚腳 脱脫 脸臉 腊臘 腌醃 腻膩 腾騰 舆輿 舍捨 铺鋪 舰艦 舱艙 艰艱 艳豔 艺藝 节節 芜蕪 芦蘆 "
+    "苇葦 苋莧 苍蒼 苏蘇 苹蘋 茎莖 茧繭 荆荊 荐薦 荚莢 荞蕎 荟薈 荠薺 荡蕩 荣榮 荤葷 荧熒 荨蕁 荫蔭 药藥 莅蒞 莱萊 莲蓮 "
+    "莳蒔 莴萵 获獲 莹瑩 莺鶯 萝蘿 萤螢 营營 萦縈 萧蕭 萨薩 葱蔥 蒋蔣 蓝藍 蓟薊 蔷薔 蔺藺 蔼藹 蕴蘊 藓蘚 虏虜 虑慮 虚虛 "
+    "虫蟲 虽雖 虾蝦 蚀蝕 蚁蟻 蚂螞 蚕蠶 蚝蠔 蛊蠱 蛎蠣 蛮蠻 蛰蟄 蜕蛻 蜗蝸 蜡蠟 蝇蠅 蝉蟬 蝎蠍 衔銜 补補 衬襯 袄襖 "
+    "袜襪 袭襲 装裝 裆襠 裤褲 褛褸 见見 观觀 规規 觅覓 视視 览覽 觉覺 觊覬 觐覲 觑覷 触觸 誉譽 誊謄 计計 订訂 讣訃 认認 "
+    "讥譏 讨討 让讓 讪訕 讫訖 训訓 议議 讯訊 记記 讲講 讳諱 讶訝 讷訥 许許 讹訛 论論 讼訟 讽諷 设設 访訪 诀訣 证證 评評 "
+    "诅詛 识識 诈詐 诉訴 诊診 诋詆 词詞 诏詔 译譯 试試 诗詩 诘詰 诙詼 诚誠 诛誅 话話 诞誕 诟詬 诠詮 诡詭 询詢 诣詣 诤諍 "
+    "该該 详詳 诧詫 诫誡 诬誣 语語 误誤 诰誥 诱誘 诲誨 说說 诵誦 请請 诸諸 诺諾 读讀 诽誹 课課 诿諉 谀諛 谁誰 调調 谄諂 "
+    "谅諒 谆諄 谈談 谊誼 谋謀 谌諶 谍諜 谎謊 谏諫 谐諧 谑謔 谒謁 谓謂 谔諤 谕諭 谗讒 谘諮 谙諳 谚諺 谛諦 谜謎 谟謨 谢謝 "
+    "谣謠 谤謗 谥諡 谦謙 谧謐 谨謹 谩謾 谪謫 谬謬 谭譚 谱譜 谴譴 谷穀 贝貝 贞貞 负負 贡貢 财財 责責 贤賢 败敗 账賬 货貨 "
+    "质質 贩販 贪貪 贫貧 贬貶 购購 贮貯 贯貫 贰貳 贱賤 贴貼 贵貴 贷貸 贸貿 费費 贺賀 贻貽 贼賊 贽贄 贾賈 贿賄 赁賃 赂賂 "
+    "赃贓 资資 赅賅 赈賑 赉賚 赊賒 赋賦 赌賭 赎贖 赏賞 赐賜 赔賠 赖賴 赘贅 赚賺 赛賽 赝贗 赞贊 赠贈 赡贍 赢贏 赣贛 赵趙 "
+    "赶趕 趋趨 跃躍 践踐 跷蹺 踊踴 踌躊 踪蹤 躯軀 车車 轧軋 轨軌 轩軒 转轉 轭軛 轮輪 软軟 轰轟 轴軸 轶軼 轸軫 轻輕 轼軾 "
+    "载載 轿轎 较較 辄輒 辅輔 辆輛 辇輦 辈輩 辉輝 辊輥 辍輟 辐輻 辑輯 输輸 辕轅 辖轄 辗輾 辘轆 辙轍 辞辭 辩辯 辫辮 边邊 "
+    "辽遼 达達 迁遷 过過 迈邁 运運 还還 这這 进進 远遠 违違 连連 迟遲 迩邇 迹跡 适適 选選 逊遜 递遞 逻邏 遗遺 遥遙 邓鄧 "
+    "邮郵 邹鄒 邺鄴 邻鄰 郁鬱 郑鄭 酝醞 酱醬 酿釀 释釋 里裏 鉴鑒 针針 钉釘 钊釗 钒釩 钓釣 钗釵 钙鈣 钛鈦 钝鈍 钞鈔 钟鐘 "
+    "钠鈉 钡鋇 钢鋼 钤鈐 钥鑰 钦欽 钧鈞 钨鎢 钩鉤 钮鈕 钯鈀 钰鈺 钱錢 钲鉦 钳鉗 钴鈷 钵缽 钺鉞 钻鑽 钼鉬 钾鉀 铀鈾 铁鐵 "
+    "铂鉑 铃鈴 铄鑠 铅鉛 铆鉚 铈鈰 铉鉉 铊鉈 铋鉍 铌鈮 铍鈹 铎鐸 铐銬 铑銠 铒鉺 铕銪 铖鋮 铗鋏 铙鐃 铛鐺 铜銅 铝鋁 铟銦 "
+    "铠鎧 铡鍘 铢銖 铣銑 铤鋌 铧鏵 铨銓 铩鎩 铪鉿 铬鉻 铭銘 铮錚 铯銫 铰鉸 铱銥 铲鏟 铳銃 铵銨 银銀 铷銣 铸鑄 铺鋪 铼錸 "
+    "铽鋱 链鏈 铿鏗 销銷 锁鎖 锂鋰 锄鋤 锅鍋 锆鋯 锇鋨 锈鏽 锉銼 锋鋒 锌鋅 锐銳 锑銻 锒鋃 锕錒 锗鍺 错錯 锚錨 锛錛 锝鍀 "
+    "锟錕 锡錫 锢錮 锣鑼 锤錘 锥錐 锦錦 锭錠 键鍵 锯鋸 锰錳 锱錙 锲鍥 锴鍇 锵鏘 锶鍶 锷鍔 锹鍬 锻鍛 镀鍍 镁鎂 镂鏤 镇鎮 "
+    "镉鎘 镊鑷 镌鐫 镍鎳 镏鎦 镐鎬 镑鎊 镒鎰 镓鎵 镕鎔 镖鏢 镗鏜 镛鏞 镜鏡 镝鏑 镞鏃 镣鐐 镦鐓 镧鑭 镨鐠 镫鐙 镬鑊 镭鐳 "
+    "镯鐲 镰鐮 镱鐿 镳鑣 镶鑲 长長 门門 闩閂 闪閃 闫閆 闭閉 问問 闯闖 闰閏 闱闈 闲閑 闳閎 间間 闵閔 闷悶 闸閘 闹鬧 闺閨 "
+    "闻聞 闼闥 闽閩 闾閭 阀閥 阁閣 阂閡 阅閱 阆閬 阈閾 阉閹 阊閶 阋鬩 阍閽 阎閻 阏閼 阐闡 阑闌 阔闊 阕闋 阖闔 阗闐 阙闕 "
+    "队隊 阳陽 阴陰 阵陣 阶階 际際 陆陸 陇隴 陈陳 陉陘 陕陝 陨隕 险險 随隨 隐隱 隶隸 隽雋 难難 雏雛 雳靂 雾霧 霁霽 霉黴 "
+    "霭靄 靓靚 静靜 韧韌 韩韓 韪韙 韬韜 韵韻 页頁 顶頂 顷頃 项項 顺順 须須 顼頊 顽頑 顾顧 顿頓 颀頎 颁頒 颂頌 预預 颅顱 "
+    "领領 颇頗 颈頸 颉頡 颊頰 颌頜 颍潁 颐頤 频頻 颓頹 颔頷 颖穎 颗顆 题題 颙顒 颚顎 颛顓 颜顏 额額 颞顳 颠顛 颡顙 颢顥 "
+    "颤顫 颦顰 颧顴 风風 飏颺 飑颮 飒颯 飓颶 飕颼 飘飄 飙飆 飞飛 飨饗 餍饜 饥饑 饨飩 饪飪 饬飭 饭飯 饮飲 饯餞 饰飾 饱飽 "
+    "饲飼 饴飴 饵餌 饶饒 饷餉 饺餃 饼餅 饽餑 饿餓 馁餒 馄餛 馅餡 馆館 馈饋 馊餿 馋饞 馍饃 馏餾 馐饈 馑饉 馒饅 馔饌 馕饢 "
+    "马馬 驭馭 驮馱 驯馴 驰馳 驱驅 驳駁 驴驢 驶駛 驷駟 驸駙 驹駒 驺騶 驻駐 驼駝 驽駑 驾駕 驿驛 骀駘 骁驍 骂罵 骄驕 骅驊 "
+    "骆駱 骇駭 骈駢 骊驪 骋騁 验驗 骏駿 骐騏 骑騎 骓騅 骖驂 骗騙 骚騷 骛騖 骜驁 骝騮 骞騫 骟騸 骠驃 骡騾 骢驄 骤驟 骥驥 "
+    "骧驤 髋髖 髌髕 鬓鬢 鱼魚 鱿魷 鲁魯 鲂魴 鲅鮁 鲆鮃 鲇鮎 鲈鱸 鲋鮒 鲍鮑 鲎鱟 鲑鮭 鲔鮪 鲛鮫 鲜鮮 鲟鱘 鲠鯁 鲡鱺 鲢鰱 "
+    "鲣鰹 鲤鯉 鲥鰣 鲨鯊 鲫鯽 鲭鯖 鲮鯪 鲱鯡 鲲鯤 鲳鯧 鲵鯢 鲶鯰 鲷鯛 鲸鯨 鲻鯔 鲽鰈 鳃鰓 鳄鱷 鳅鰍 鳌鰲 鳍鰭 鳎鰨 鳏鰥 "
+    "鳐鰩 鳓鰳 鳔鰾 鳕鱈 鳖鱉 鳗鰻 鳜鱖 鳝鱔 鳞鱗 鳟鱒 鳢鱧 鸟鳥 鸠鳩 鸡雞 鸢鳶 鸣鳴 鸥鷗 鸦鴉 鸨鴇 鸩鴆 鸪鴣 鸫鶇 鸬鸕 "
+    "鸭鴨 鸮鴞 鸯鴦 鸰鴒 鸱鴟 鸲鴝 鸳鴛 鸵鴕 鸶鷥 鸷鷙 鸸鴯 鸽鴿 鸾鸞 鸿鴻 鹂鸝 鹃鵑 鹄鵠 鹅鵝 鹇鷳 鹈鵜 鹉鵡 鹊鵲 鹌鵪 "
+    "鹏鵬 鹑鶉 鹕鶘 鹗鶚 鹘鶻 鹚鶿 鹛鶥 鹜鶩 鹞鷂 鹣鶼 鹤鶴 鹦鸚 鹧鷓 鹩鷯 鹪鷦 鹫鷲 鹬鷸 鹭鷺 鹰鷹 鹳鸛 麦麥 麸麩 黄黃 "
+    "黉黌 黩黷 黪黲 黾鼂 鼋鼉 齐齊 齿齒 龃齟 龄齡 龅齙 龆齠 龇齜 龈齦 龉齬 龊齪 龋齲 龌齷 龙龍 龚龔 龛龕 龟龜"
+)
+_S2T_MAP, _T2S_MAP = {}, {}
+for _pair in _ST_PAIRS.split():
+    if len(_pair) == 2 and _pair[0] != _pair[1]:
+        _S2T_MAP[_pair[0]] = _pair[1]
+        _T2S_MAP[_pair[1]] = _pair[0]
+_S2T = str.maketrans(_S2T_MAP)
+_T2S = str.maketrans(_T2S_MAP)
+
+_STOP_BIGRAMS = {
+    "请问", "什么", "怎么", "如何", "哪些", "多少", "是否", "可以", "能否", "的是",
+    "在哪", "哪里", "多久", "一下", "为什么", "為什", "什麼", "怎麼", "請問", "哪些"
+}
+
+
+def _ts_variants(s):
+    """返回文本的 [原串, 简体变体, 繁体变体] 去重列表。"""
+    if not s:
+        return []
+    out = []
+    for v in (s, s.translate(_T2S), s.translate(_S2T)):
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
 def es_search(kb, kid, q, top_k):
     idx = "kb_%d" % kid
+    should = [
+        {"match_phrase": {"content": {"query": q, "boost": 3.5}}},
+        {"match": {"content": {"query": q, "boost": 1.2}}},
+        {"wildcard": {"doc": {"value": f"*{q[:20]}*", "boost": 1.5}}},
+    ]
+    for v in _ts_variants(q)[1:]:
+        should.append({"match_phrase": {"content": {"query": v, "boost": 3.0}}})
+        should.append({"match": {"content": {"query": v, "boost": 1.0}}})
     j = es_req(kb, "POST", f"/{idx}/_search",
-               {"query": {"match": {"content": q}}, "size": top_k})
+               {"query": {"bool": {"should": should, "minimum_should_match": 1}}, "size": top_k})
     hits = []
     for h in j["hits"]["hits"]:
         s = h["_source"]
@@ -665,35 +775,78 @@ def pg_insert_chunks(kb, kid, doc_id, doc_name, chunks):
         c.commit()
 
 
-def _split_terms(q):
-    """分词：空白/标点切分 + 中文长词滑窗双字（bigram）子词，解决无空格中文整句匹配问题"""
+def _split_terms(q, max_terms=24):
+    """分词：去疑问虚词 + 标点切分 + 中文 2~4 字滑窗子词 + 简繁双向变体，解决中文无空格与港澳台繁体法规匹配问题"""
     import re
-    base = [x for x in re.split(r"[\s，。,、;；？?！!]+", q) if x]
-    terms = list(base)
+    cleaned = re.sub(r"(请问|一下|是什么|是多少|多久|多长时间|怎么样|怎么|如何|为什么|哪些|多少|吗|呢|？|\?)", " ", q or "")
+    base = [x.strip() for x in re.split(r"[\s，。,、;；？?！!()（）「」【】]+", cleaned) if x.strip()]
+    if not base and (q or "").strip():
+        base = [(q or "").strip()]
+    raw_terms = []
     for w in base:
-        if len(w) >= 2 and re.fullmatch(r"[\u4e00-\u9fff]+", w):
-            terms += [w[i:i + 2] for i in range(len(w) - 1)]
-    return terms or [q]
+        if w not in _STOP_BIGRAMS:
+            raw_terms.append(w)
+        for seg in re.findall(r"[\u4e00-\u9fff]{2,}", w):
+            for n in (4, 3, 2):
+                if len(seg) < n:
+                    continue
+                for i in range(len(seg) - n + 1):
+                    sub = seg[i:i + n]
+                    if sub not in _STOP_BIGRAMS:
+                        raw_terms.append(sub)
+        for en in re.findall(r"[A-Za-z][A-Za-z0-9_-]*|\d+", w):
+            raw_terms.append(en)
+    # 去重并扩展简繁变体，长词优先保留在前面
+    seen, ordered = set(), []
+    for t in sorted(raw_terms, key=lambda s: -len(s)):
+        for v in _ts_variants(t):
+            vl = v.lower()
+            if vl and vl not in seen:
+                seen.add(vl)
+                ordered.append(v)
+                if len(ordered) >= max_terms:
+                    return ordered
+    return ordered or [(q or "").strip()]
 
 
 def pg_search(kb, kid, q, top_k):
     pg_ensure_table(kb, kid)
     terms = _split_terms(q)
-    where = " OR ".join(["content ILIKE %s"] * len(terms))
+    if not terms:
+        return []
+    # 在 SQL 层计算加权命中得分并排序后再 LIMIT，杜绝无 ORDER BY 先截断丢掉高相关条款的问题
+    weights = [4 if len(t) >= 4 else (2 if len(t) == 3 else 1) for t in terms]
+    score_cases = " + ".join(
+        [f"(CASE WHEN content ILIKE %s OR doc ILIKE %s THEN {w} ELSE 0 END)" for w in weights]
+    )
+    where = " OR ".join(["content ILIKE %s OR doc ILIKE %s"] * len(terms))
+    like_pairs = []
+    for t in terms:
+        pat = f"%{t}%"
+        like_pairs.extend([pat, pat])
     with pg_conn(kb) as c:
         cur = c.cursor()
-        cur.execute(f"SELECT id, doc_id, idx, doc, content FROM kb_{kid}_chunks WHERE {where} LIMIT %s",
-                    (*[f"%{t}%" for t in terms], max(top_k * 5, 20)))
+        cur.execute(
+            f"SELECT id, doc_id, idx, doc, content, ({score_cases}) AS hit_score "
+            f"FROM kb_{kid}_chunks WHERE {where} ORDER BY hit_score DESC, idx ASC LIMIT %s",
+            (*like_pairs, *like_pairs, top_k),
+        )
         rows_ = cur.fetchall()
-    rows_.sort(key=lambda r: -sum(1 for t in terms if t.lower() in (r[4] or "").lower()))
     return [{"chunkId": r[0], "docId": r[1], "doc": r[3], "idx": r[2],
-             "score": sum(1 for t in terms if t.lower() in (r[4] or "").lower()), "content": r[4]}
-            for r in rows_[:top_k]]
+             "score": float(r[5] or 1), "content": r[4]}
+            for r in rows_]
 
 
 def pg_delete_doc(kb, kid, doc_id):
     with pg_conn(kb) as c:
-        c.cursor().execute("DELETE FROM kb_%d_chunks WHERE doc_id=%%s" % kid, (doc_id,))
+        cur = c.cursor()
+        cur.execute("DELETE FROM kb_%d_chunks WHERE doc_id=%%s" % kid, (doc_id,))
+        try:
+            cur.execute("DELETE FROM kb_%d_vectors WHERE doc_id=%%s" % kid, (doc_id,))
+        except Exception:
+            c.rollback()
+            cur = c.cursor()
+            cur.execute("DELETE FROM kb_%d_chunks WHERE doc_id=%%s" % kid, (doc_id,))
         c.commit()
 
 
@@ -801,17 +954,45 @@ def chunk_by_id(cid):
                           "FROM tb_kb_chunk WHERE id=?", (cid,)))
 
 
-def chunk_update(cid, name=None, qa=None, tags=None):
+def chunk_update(cid, name=None, qa=None, tags=None, content=None, kb=None):
+    old = one("SELECT id, doc_id, kb_id, idx, content FROM tb_kb_chunk WHERE id=?", (cid,))
     sets, args = [], []
     if name is not None:
         sets.append("name=?"); args.append(name)
+    if content is not None:
+        sets.append("content=?"); args.append(content)
     if qa is not None:
         sets.append("qa=?"); args.append(json.dumps(qa, ensure_ascii=False))
     if tags is not None:
         sets.append("tags=?"); args.append(json.dumps(tags, ensure_ascii=False))
     if sets:
+        sets.append("updated_at=NOW()")
         args.append(cid)
         run("UPDATE tb_kb_chunk SET %s WHERE id=?" % ",".join(sets), tuple(args))
+    # 若修改了分块正文 content，同步更新外部存储（PG / ES）以及文档总字符数
+    if content is not None and old:
+        kid, did, idx = old["kb_id"], old["doc_id"], old["idx"]
+        kb = kb or one("SELECT * FROM tb_kb WHERE id=?", (kid,))
+        if kb:
+            t = kb.get("db_type", "pg")
+            try:
+                if t == "pg":
+                    pg_ensure_table(kb, kid)
+                    with pg_conn(kb) as c:
+                        c.cursor().execute(
+                            f"UPDATE kb_{kid}_chunks SET content=%s WHERE doc_id=%s AND idx=%s",
+                            (content, did, idx))
+                        c.commit()
+                elif t == "es":
+                    es_req(kb, "POST", f"/kb_{kid}/_update_by_query?refresh=true", {
+                        "script": {"source": "ctx._source.content = params.c", "lang": "painless", "params": {"c": content}},
+                        "query": {"bool": {"must": [{"term": {"doc_id": did}}, {"term": {"idx": idx}}]}}
+                    })
+            except Exception:
+                pass
+        total_len = one("SELECT COALESCE(SUM(CHAR_LENGTH(content)),0) s FROM tb_kb_chunk WHERE doc_id=?", (did,))
+        if total_len:
+            run("UPDATE tb_kb_doc SET size=? WHERE id=?", (int(total_len.get("s") or 0), did))
     return chunk_by_id(cid)
 
 
@@ -1011,9 +1192,160 @@ def refresh_answer_chunks(kb, kid, doc_id, doc_name, chunks, question, answer):
     return insert_answer_chunks(kb, kid, doc_id, doc_name, chunks, question, answer)
 
 
-def space_update(sid, name, description):
-    run("UPDATE tb_kb_space SET name=?, description=? WHERE id=?", (name, description, sid))
+def space_update(sid, name, description, folders=None):
+    if folders is not None:
+        run("UPDATE tb_kb_space SET name=?, description=?, folders_json=? WHERE id=?",
+            (name, description, json.dumps(folders, ensure_ascii=False), sid))
+    else:
+        run("UPDATE tb_kb_space SET name=?, description=? WHERE id=?", (name, description, sid))
     return one("SELECT * FROM tb_kb_space WHERE id=?", (sid,))
+
+
+def space_folders_set(sid, folders):
+    run("UPDATE tb_kb_space SET folders_json=? WHERE id=?",
+        (json.dumps(folders or [], ensure_ascii=False), sid))
+    return _loads((one("SELECT folders_json FROM tb_kb_space WHERE id=?", (sid,)) or {}).get("folders_json"), [])
+
+
+def space_assets_list(sid: int, folder: str = "", status: str = "", q: str = "", kb_id: int = 0) -> dict:
+    """空间级跨库资产聚合列表（支撑 KbNext 资产管理页的真实路径与文档展示）"""
+    sp = one("SELECT * FROM tb_kb_space WHERE id=?", (sid,))
+    if not sp:
+        return {"space": None, "folders": [], "list": [], "total": 0}
+    kbs = rows("SELECT id, name, kb_type, db_type FROM tb_kb WHERE space_id=? ORDER BY id DESC", (sid,))
+    kb_map = {k["id"]: k for k in kbs}
+    if not kb_map:
+        folders = _loads(sp.get("folders_json"), [])
+        if not folders:
+            folders = [{"id": f"s{sid}-root", "parentId": None, "name": "全部文档",
+                        "owner": "系统", "updated": _fmt(sp.get("created_at"))[:10], "links": []}]
+        return {"space": {"id": sp["id"], "name": sp["name"], "description": sp.get("description") or ""},
+                "folders": folders, "kbs": [], "list": [], "total": 0}
+    ph = ",".join("?" * len(kb_map))
+    where, args = [f"kb_id IN ({ph})"], list(kb_map.keys())
+    if kb_id and kb_id in kb_map:
+        where, args = ["kb_id=?"], [kb_id]
+    if status:
+        where.append("status=?")
+        args.append(status)
+    if q:
+        where.append("(name LIKE ? OR metadata LIKE ?)")
+        args.extend([f"%{q}%", f"%{q}%"])
+    clause = " AND ".join(where)
+    doc_rows = rows(
+        "SELECT id, kb_id, name, source, size, chunk_size, chunks, status, created_at, metadata "
+        f"FROM tb_kb_doc WHERE {clause} ORDER BY id DESC LIMIT 500",
+        tuple(args),
+    )
+    items = []
+    discovered_folders = {}
+    for r in doc_rows:
+        meta = jload(r.get("metadata"), {})
+        doc_folder = str(meta.get("folder") or "").strip()
+        if folder and folder != "__all__" and doc_folder != folder:
+            # 允许前缀匹配子目录（如 '法规/大陆' 归属 '法规'）
+            if not (doc_folder.startswith(folder + "/")):
+                continue
+        kb_info = kb_map.get(r["kb_id"], {})
+        if doc_folder:
+            discovered_folders[doc_folder] = discovered_folders.get(doc_folder, 0) + 1
+        items.append({
+            "id": r["id"],
+            "kbId": r["kb_id"],
+            "kbName": kb_info.get("name") or "",
+            "kbType": kb_info.get("kb_type") or "doc",
+            "spaceId": sid,
+            "spaceName": sp["name"],
+            "name": r["name"],
+            "source": r.get("source") or "upload",
+            "size": int(r.get("size") or 0),
+            "chunks": int(r.get("chunks") or 0),
+            "status": r.get("status") or "ready",
+            "folder": doc_folder,
+            "sens": meta.get("sens") or "内部",
+            "owner": meta.get("owner") or "系统",
+            "tags": meta.get("tags") if isinstance(meta.get("tags"), list) else [],
+            "createdAt": _fmt(r.get("created_at")),
+            "metadata": meta,
+        })
+    saved_folders = _loads(sp.get("folders_json"), [])
+    if not saved_folders:
+        # 自动从空间下的知识库与文档 folder 元数据归纳初始目录树
+        saved_folders = [{
+            "id": f"s{sid}-all", "parentId": None, "path": "", "name": "全部资产",
+            "owner": "系统", "updated": _fmt(sp.get("created_at"))[:10] or "今日",
+            "links": [k["name"] for k in kbs[:4]],
+        }]
+        for idx_f, fname in enumerate(sorted(discovered_folders.keys())):
+            parts = [x for x in fname.split("/") if x]
+            saved_folders.append({
+                "id": f"s{sid}-f{idx_f + 1}",
+                "parentId": f"s{sid}-all",
+                "path": fname,
+                "name": parts[-1] if parts else fname,
+                "owner": "系统",
+                "updated": "近期",
+                "links": [],
+            })
+    return {
+        "space": {"id": sp["id"], "name": sp["name"], "description": sp.get("description") or ""},
+        "folders": saved_folders,
+        "kbs": kbs,
+        "list": items,
+        "total": len(items),
+    }
+
+
+def overview_trends(days: int = 30) -> list:
+    """概览页近 N 天每日真实检索量、命中条数/命中率、新增文档数与新增分块数
+
+    命中口径：tb_kb_hit_log 中 doc_id>0 的行代表一次命中返回的分块；
+    doc_id=0 的行代表该次检索无命中（由 record_hits 留痕），用于计算命中率。
+    """
+    from datetime import date, timedelta
+    days = max(7, min(int(days or 30), 60))
+    q_map, hq_map, hc_map, d_map, c_map = {}, {}, {}, {}, {}
+    try:
+        for r in rows(
+            "SELECT DATE(created_at) d, "
+            "COUNT(DISTINCT CONCAT(kb_id, ':', query, ':', MINUTE(created_at))) qn, "
+            "COUNT(DISTINCT CASE WHEN doc_id>0 THEN CONCAT(kb_id, ':', query, ':', MINUTE(created_at)) END) hq, "
+            "SUM(CASE WHEN doc_id>0 THEN 1 ELSE 0 END) hc "
+            "FROM tb_kb_hit_log WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY) GROUP BY DATE(created_at)",
+            (days - 1,),
+        ):
+            q_map[r["d"]] = int(r.get("qn") or 0)
+            hq_map[r["d"]] = int(r.get("hq") or 0)
+            hc_map[r["d"]] = int(r.get("hc") or 0)
+    except Exception:
+        pass
+    try:
+        for r in rows(
+            "SELECT DATE(created_at) d, COUNT(*) dn, COALESCE(SUM(chunks),0) cn "
+            "FROM tb_kb_doc WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY) GROUP BY DATE(created_at)",
+            (days - 1,),
+        ):
+            d_map[r["d"]] = int(r.get("dn") or 0)
+            c_map[r["d"]] = int(r.get("cn") or 0)
+    except Exception:
+        pass
+    today = date.today()
+    out = []
+    for i in range(days):
+        dt = today - timedelta(days=days - 1 - i)
+        qn = q_map.get(dt, 0)
+        hq = hq_map.get(dt, 0)
+        out.append({
+            "date": dt.strftime("%Y-%m-%d"),
+            "label": f"{dt.month}/{dt.day}",
+            "queries": qn,
+            "hitQueries": hq,
+            "hitCount": hc_map.get(dt, 0),
+            "hitRate": round(hq / qn * 100, 1) if qn else None,
+            "docs": d_map.get(dt, 0),
+            "chunks": c_map.get(dt, 0),
+        })
+    return out
 
 
 def kb_detail(kid):
@@ -1088,7 +1420,7 @@ def _hit_trend(kid, days=7):
     try:
         rs = rows(
             "SELECT DATE(created_at) d, COUNT(*) n FROM tb_kb_hit_log "
-            "WHERE kb_id=? AND created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY) "
+            "WHERE kb_id=? AND doc_id>0 AND created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY) "
             "GROUP BY DATE(created_at)", (kid, days - 1))
         idx = {r["d"]: r["n"] for r in rs}
         today = date.today()
@@ -1120,8 +1452,20 @@ def record_hits(kid, q, hits):
             continue
         seen.add(key)
         pairs.append(key)
-        logs.append((kid, key[0], int(h.get("chunkId") or 0), (q or "")[:500]))
+        # 黄金问答命中的 chunkId 形如 ans_3，非自增分块 id，回写日志时降级为 0 而不是让整次检索失败
+        try:
+            cid = int(h.get("chunkId") or 0)
+        except (TypeError, ValueError):
+            cid = 0
+        logs.append((kid, key[0], cid, (q or "")[:500]))
     if not pairs:
+        # 未命中也留痕（doc_id=0），否则概览的「检索命中率」恒为 100%
+        if (q or "").strip():
+            try:
+                run("INSERT INTO tb_kb_hit_log(kb_id,doc_id,chunk_id,query) VALUES(?,?,?,?)",
+                    (kid, 0, 0, (q or "")[:500]))
+            except Exception:
+                pass
         return
     try:
         conds = " OR ".join(["(doc_id=? AND idx=?)"] * len(pairs))
@@ -1157,13 +1501,27 @@ def search_chunks(kb, kid, q, top_k):
     if t == "pg":
         return pg_search(kb, kid, q, top_k), "pg"
     terms = _split_terms(q)
+    if not terms:
+        return [], "mysql"
+    weights = [4 if len(term) >= 4 else (2 if len(term) == 3 else 1) for term in terms]
+    score_cases = " + ".join([f"(CASE WHEN content LIKE %s THEN {w} ELSE 0 END)" for w in weights])
     where = " OR ".join(["content LIKE %s"] * len(terms))
-    hits = rows(f"SELECT id, doc_id, idx, content FROM tb_kb_chunk WHERE kb_id=%s AND ({where}) LIMIT %s",
-                (kid, *[f"%{t}%" for t in terms], max(top_k * 5, 20)))
-    hits.sort(key=lambda h: -sum(1 for t in terms if t.lower() in (h["content"] or "").lower()))
-    return [{"chunkId": h["id"], "docId": h["doc_id"], "doc": "", "idx": h["idx"],
-             "score": sum(1 for t in terms if t.lower() in (h["content"] or "").lower()), "content": h["content"]}
-            for h in hits[:top_k]], "mysql"
+    pats = [f"%{term}%" for term in terms]
+    hits = rows(
+        f"SELECT id, doc_id, idx, content, ({score_cases}) AS hit_score "
+        f"FROM tb_kb_chunk WHERE kb_id=%s AND ({where}) ORDER BY hit_score DESC, idx ASC LIMIT %s",
+        (*pats, kid, *pats, top_k),
+    )
+    doc_names = {}
+    if hits:
+        dids = tuple({h["doc_id"] for h in hits if h.get("doc_id")})
+        if dids:
+            ph = ",".join(["%s"] * len(dids))
+            for dr in rows(f"SELECT id, name FROM tb_kb_doc WHERE id IN ({ph})", dids):
+                doc_names[dr["id"]] = dr["name"]
+    return [{"chunkId": h["id"], "docId": h["doc_id"], "doc": doc_names.get(h["doc_id"], ""), "idx": h["idx"],
+             "score": float(h.get("hit_score") or 1), "content": h["content"]}
+            for h in hits], "mysql"
 
 
 def all_chunks(kb, kid, limit=3000):

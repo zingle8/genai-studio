@@ -5,8 +5,8 @@ from typing import Optional
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from app.dto.kb_dto import (
-    KbIn, PingIn, SpaceIn, SpaceUpdateIn, DocStatusIn, DocMetadataIn,
-    ChunkUpdateIn, ChunkStatusIn, VersionIn, AnswerIn,
+    KbIn, PingIn, SpaceIn, SpaceUpdateIn, SpaceFoldersIn, DocStatusIn, DocMetadataIn,
+    DocDeliverIn, ChunkUpdateIn, ChunkStatusIn, VersionIn, AnswerIn, KbQueryIn,
 )
 
 
@@ -36,6 +36,26 @@ def create_routers(service):
     async def kb_options():
         return {"code": 0, "data": service.options()}
 
+    @router.get("/api/kb/overview")
+    async def kb_overview(days: int = 30):
+        """工作台概览聚合：空间/库/文档/分块汇总 + 近 N 日真实检索与新增趋势"""
+        return {"code": 0, "data": service.overview(days)}
+
+    @router.post("/api/kb/query")
+    def kb_query_unified(b: KbQueryIn, request: Request):
+        """统一检索与问答入口：支持单库/跨库、混合(RRF)+pgvector+黄金问答+Rerank精排+阈值+LLM引用综述"""
+        return {"code": 0, "data": service.query_unified(
+            b,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+            reranker_model=request.headers.get("x-genai-reranker-model", ""),
+        )}
+
+    @router.post("/api/kb/docs/deliver")
+    async def kb_docs_deliver(b: DocDeliverIn):
+        """跨知识库投递/同步资产文档"""
+        return {"code": 0, "data": service.docs_deliver(b.target_kb_id, b.doc_ids, b.folder)}
+
     @router.get("/api/kb/search_multi")
     async def kb_search_multi(space_id: int = 0, kb_id: int = 0, q: str = "", top_k: int = 5, mode: str = "kw"):
         """跨空间/跨库聚合检索：kw/keyword、sem/semantic、hybrid，结果带 spaceName/kbName"""
@@ -61,6 +81,16 @@ def create_routers(service):
     @router.post("/api/kb/spaces")
     async def space_create(b: SpaceIn):
         return {"code": 0, "data": service.space_create(b)}
+
+    @router.get("/api/kb/spaces/{sid}/assets")
+    async def space_assets(sid: int, folder: str = "", status: str = "", q: str = "", kb_id: int = 0):
+        """空间级跨知识库资产与路径目录树"""
+        return {"code": 0, "data": service.space_assets(sid, folder, status, q, kb_id)}
+
+    @router.put("/api/kb/spaces/{sid}/folders")
+    async def space_folders(sid: int, b: SpaceFoldersIn):
+        """保存空间路径目录树与挂接知识库"""
+        return {"code": 0, "data": service.space_folders(sid, b.folders)}
 
     @router.put("/api/kb/spaces/{sid}")
     async def space_update(sid: int, b: SpaceUpdateIn):
@@ -156,11 +186,11 @@ def create_routers(service):
     async def doc_add(kid: int, name: str = Form(...), text: str = Form(""),
                       file: Optional[UploadFile] = File(None),
                       chunk_mode: str = Form(""), chunk_len: int = Form(0),
-                      overlap: int = Form(-1)):
+                      overlap: int = Form(-1), folder: str = Form(""), sens: str = Form("")):
         raw = await file.read() if file is not None else None
         fname = (file.filename if file is not None else "") or name
         return {"code": 0, "data": service.doc_add(kid, name, text, raw, fname,
-                                                   chunk_mode, chunk_len, overlap)}
+                                                   chunk_mode, chunk_len, overlap, folder, sens)}
 
     @router.get("/api/kb/{kid}/docs")
     async def doc_list(kid: int, page: int = 1, size: int = 10, status: str = "",

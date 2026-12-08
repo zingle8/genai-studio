@@ -654,7 +654,7 @@ def save_version(oid, op, note=""):
 
 def init_v2_schema():
     """启动 ensure：执行 sql/ 下的 V2 幂等建表脚本（兼容存量库）"""
-    for name in ('v2_modules.sql', 'v2_edit.sql', 'v2_ai_analysis.sql'):
+    for name in ('v2_modules.sql', 'v2_edit.sql', 'v2_ai_analysis.sql', 'v3_partner_of.sql'):
         path = os.path.join(os.path.dirname(__file__), '..', '..', 'sql', name)
         if os.path.exists(path):
             with open(path, encoding='utf-8') as f:

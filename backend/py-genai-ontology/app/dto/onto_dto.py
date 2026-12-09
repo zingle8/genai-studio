@@ -158,6 +158,9 @@ class EventDefIn(BaseModel):
     timeSemantics: str = "Instant"
     payload: str = "[]"
     description: str = ""
+    triggerProps: str = "[]"       # JSON 数组：事件依托的对象字段
+    condExpr: str = ""             # 触发条件，如「交易金额 > 50000」
+    timeField: str = ""            # 生效时间字段（对象上的时间属性）
 
 
 class StagesIn(BaseModel):

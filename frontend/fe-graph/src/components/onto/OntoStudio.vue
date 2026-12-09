@@ -900,49 +900,8 @@
               </div>
             </div>
 
-            <div class="onx-card-h" style="border-bottom:0;padding:14px 0 6px">
-              <span>事件与时间窗</span>
-              <i>{{ eventDefs.length }} 事件 · {{ timeline.length }} 时间窗</i>
-              <span class="onx-grow"></span>
-              <button class="onx-btn xs" @click="eventOpen = !eventOpen">{{ eventOpen ? '收起' : '＋ 事件' }}</button>
-            </div>
-            <div v-if="eventOpen" class="onx-form">
-              <div class="onx-field">
-                <label>事件名称<em>*</em></label>
-                <input v-model.trim="eventForm.name" class="onx-input" placeholder="如：可疑交易预警" />
-              </div>
-              <div class="onx-field">
-                <label>关联对象</label>
-                <select v-model="eventForm.className" class="onx-select">
-                  <option value="">（不限）</option>
-                  <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
-                </select>
-              </div>
-              <div class="onx-field">
-                <label>触发方式</label>
-                <select v-model="eventForm.triggerType" class="onx-select">
-                  <option value="属性变更">属性变更</option>
-                  <option value="状态迁移">状态迁移</option>
-                  <option value="规则命中">规则命中</option>
-                  <option value="定时">定时</option>
-                </select>
-              </div>
-              <div class="onx-field">
-                <label>&nbsp;</label>
-                <button class="onx-btn sm primary" :disabled="busy" @click="saveEventDef">保存事件</button>
-              </div>
-            </div>
-            <div class="onx-list" style="margin-top:8px">
-              <div v-for="e in eventDefs.slice(0, 6)" :key="e.id" class="onx-item">
-                <div class="onx-item-main">
-                  <div class="onx-item-t">{{ e.name }} <span class="onx-chip">{{ e.trigger_type }}</span></div>
-                  <div class="onx-item-s">{{ e.class_name || '不限对象' }} · {{ e.time_semantics || 'Instant' }}</div>
-                </div>
-                <div class="onx-item-acts"><button class="onx-link danger" @click="removeEventDef(e)">删除</button></div>
-              </div>
-              <div v-if="!eventDefs.length" class="onx-state-capsule" style="cursor:default">
-                暂无事件定义 · 需要时点「＋ 事件」按需展开
-              </div>
+            <div class="onx-hint" style="margin-top:8px">
+              事件定义已独立成步：在下一步「事件定义」里用对象字段描述触发条件与生效时间，此步可选。
             </div>
           </div>
         </div>
@@ -953,7 +912,7 @@
     <template v-else-if="state === 'C' && step === 4">
       <div class="onx-guide">
         <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
-        <span>把本体要素绑定到真实图谱数据，并跑完<b>上线前体检</b>；体检问题可直接定位到对应步骤修复。版本快照与发布在下一步完成。</span>
+        <span>把本体要素绑定到真实图谱数据，并跑完<b>上线前体检</b>；体检问题可直接定位到对应步骤修复。事件定义与版本发布在后续步骤完成。</span>
       </div>
 
       <div class="onx-grid2 lopsided">
@@ -1073,8 +1032,127 @@
       </div>
     </template>
 
-    <!-- ================= Step 6 版本与发布 ================= -->
+    <!-- ================= Step 6 事件定义（可选） ================= -->
     <template v-else-if="state === 'C' && step === 5">
+      <div class="onx-guide">
+        <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
+        <span>
+          <b>事件定义</b>：依托已建好的对象与字段，描述「什么情况下发生了什么」，并指明按哪个字段判定
+          <b>生效时间</b>。此步<b>可选</b>——不需要事件可直接跳到「版本与发布」。
+        </span>
+      </div>
+
+      <div class="onx-grid2 lopsided">
+        <div class="onx-card">
+          <div class="onx-card-h">
+            <span><OnxIcon name="activity" :size="14" />事件定义</span>
+            <i>{{ eventDefs.length }} 事件 · {{ timeline.length }} 时间窗</i>
+            <span class="onx-grow"></span>
+            <button v-if="eventForm.id" class="onx-btn xs" @click="openEventForm()">取消编辑</button>
+            <button v-else class="onx-btn xs" @click="openEventForm(true)">＋ 新建事件</button>
+            <button class="onx-btn xs" @click="skipEvents">{{ eventSkipped ? '下一步 →' : '跳过此步 →' }}</button>
+          </div>
+          <div class="onx-card-b">
+            <div v-if="!eventDefs.length" class="onx-empty">
+              <b>还没有事件定义</b>
+              <span>右侧选择对象、勾选触发字段、填触发条件与生效时间即可创建；此步可选，可随时跳过</span>
+            </div>
+            <div v-else class="onx-list">
+              <div v-for="e in eventDefs" :key="e.id" class="onx-item" :class="{ on: eventForm.id === e.id }">
+                <div class="onx-item-main">
+                  <div class="onx-item-t">
+                    {{ e.name }}
+                    <span class="onx-chip">{{ e.trigger_type }}</span>
+                    <span class="onx-chip">{{ e.time_semantics === 'Interval' ? '区间' : '时点' }}</span>
+                  </div>
+                  <div class="onx-item-s">
+                    {{ e.class_name || '不限对象' }} ·
+                    触发字段 {{ eventPropNames(e).join('、') || '未指定' }} ·
+                    生效时间 {{ e.time_field || (e.time_semantics === 'Interval' ? '按区间计算' : '即时触发') }}
+                  </div>
+                  <div v-if="e.cond_expr" class="onx-code" style="margin-top:4px">{{ e.cond_expr }}</div>
+                  <div v-if="e.description" class="onx-item-s onx-faint">{{ e.description }}</div>
+                </div>
+                <div class="onx-item-acts">
+                  <button class="onx-link" @click="editEvent(e)">编辑</button>
+                  <button class="onx-link danger" @click="removeEventDef(e)">删除</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="onx-card">
+          <div class="onx-card-h"><span>{{ eventForm.id ? '编辑事件' : '新建事件' }}</span></div>
+          <div class="onx-card-b">
+            <div class="onx-form">
+              <div class="onx-field">
+                <label>事件名称<em>*</em></label>
+                <input v-model.trim="eventForm.name" class="onx-input" placeholder="如：大额交易预警" />
+              </div>
+              <div class="onx-field">
+                <label>关联对象</label>
+                <select v-model="eventForm.className" class="onx-select">
+                  <option value="">（不限）</option>
+                  <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
+                </select>
+              </div>
+              <div class="onx-field full">
+                <label>涉及属性<em v-if="eventForm.className">*</em></label>
+                <div class="onx-q-etypes">
+                  <button v-for="pn in eventPropOptions" :key="pn" class="onx-q-echip"
+                          :class="{ on: eventForm.triggerProps.includes(pn) }" @click="toggleEventProp(pn)">{{ pn }}</button>
+                  <span v-if="!eventPropOptions.length" class="onx-hint">
+                    {{ eventForm.className ? '该对象还没有字段，可在「配属性与关系」补字段' : '先选择关联对象' }}
+                  </span>
+                </div>
+              </div>
+              <div class="onx-field">
+                <label>触发方式</label>
+                <select v-model="eventForm.triggerType" class="onx-select">
+                  <option value="属性变更">属性变更</option>
+                  <option value="状态迁移">状态迁移</option>
+                  <option value="规则命中">规则命中</option>
+                  <option value="定时">定时</option>
+                </select>
+              </div>
+              <div class="onx-field">
+                <label>触发条件</label>
+                <input v-model.trim="eventForm.condExpr" class="onx-input" placeholder="如：交易金额 &gt; 50000" />
+              </div>
+              <div class="onx-field">
+                <label>生效时间字段</label>
+                <select v-model="eventForm.timeField" class="onx-select">
+                  <option value="">（即时触发）</option>
+                  <option v-for="pn in eventTimeOptions" :key="pn" :value="pn">{{ pn }}</option>
+                </select>
+              </div>
+              <div class="onx-field">
+                <label>时间语义</label>
+                <select v-model="eventForm.timeSemantics" class="onx-select">
+                  <option value="Instant">Instant（时点判定）</option>
+                  <option value="Interval">Interval（区间判定）</option>
+                </select>
+              </div>
+              <div class="onx-field full">
+                <label>说明</label>
+                <input v-model.trim="eventForm.description" class="onx-input" placeholder="事件用途、判定口径、消费方等" />
+              </div>
+              <div class="onx-field full">
+                <div class="onx-actions">
+                  <button class="onx-btn primary sm" :disabled="busy" @click="saveEventDef">{{ eventForm.id ? '保存修改' : '保存事件' }}</button>
+                  <button v-if="eventForm.id" class="onx-btn sm" @click="openEventForm()">取消编辑</button>
+                  <span class="onx-hint" style="margin-left:auto">事件为可选项，不影响版本发布</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ================= Step 7 版本与发布 ================= -->
+    <template v-else-if="state === 'C' && step === 6">
       <div class="onx-guide">
         <span><OnxIcon name="shield" :size="13" style="margin:0" /></span>
         <span>
@@ -1199,7 +1277,7 @@ import {
   propsByClass, statesByClass, relsByClass, classTree, classNames,
   selectOnto, loadBundle, toast,
   addClass, updateClass, deleteClass, addRel, updateRel, deleteRel, addProp, updateProp, deleteProp,
-  addState, deleteState, addEventDef, deleteEventDef, addConstraint, updateConstraint, deleteConstraint,
+  addState, deleteState, addEventDef, updateEventDef, deleteEventDef, addConstraint, updateConstraint, deleteConstraint,
   validateConstraints, addRule, updateRule, deleteRule, testRule, addMapping, addMappingQuiet, deleteMapping,
   commitVersion, releaseVersion, rollbackVersion, diffVersion, aiBlueprint, aiAssemble,
   aiCommand, aiClassSuggest, aiClassFields, owlCheck, foundryCheck, consistencyCheck, fmtShortTime
@@ -1226,6 +1304,7 @@ const steps = [
   { key: 'attrs', title: '配属性与关系', desc: '字段 · 关联 · 状态流转' },
   { key: 'rules', title: '设校验与规则', desc: '防呆约束 + 推导规则' },
   { key: 'mapping', title: '映数据与体检', desc: '物理映射 + 上线前体检' },
+  { key: 'events', title: '事件定义', desc: '实体属性 · 触发条件 · 生效时间' },
   { key: 'publish', title: '版本与发布', desc: '快照 · 发布 · 回滚' }
 ]
 
@@ -1272,6 +1351,7 @@ function stepDone(i) {
   if (i === 2) return props.value.length + rels.value.length > 0
   if (i === 3) return constraints.value.length + rules.value.length > 0
   if (i === 4) return mappings.value.length > 0
+  if (i === 5) return eventDefs.value.length > 0 || eventSkipped.value
   return !!releasedVersion.value
 }
 
@@ -1285,9 +1365,10 @@ const configuredTotal = computed(() => classes.value.length + props.value.length
 const domainSummary = computed(() => [
   { key: 'objects', step: 1, label: '业务对象', count: classes.value.length, hint: '对象分层 · 别名 · 业务定义' },
   { key: 'attrs', step: 2, label: '字段与关系', count: props.value.length + rels.value.length + states.value.length, hint: '字段 · 关联 · 状态流转' },
-  { key: 'rules', step: 3, label: '约束与规则', count: constraints.value.length + rules.value.length + eventDefs.value.length, hint: '防呆约束 · 推导规则 · 事件' },
+  { key: 'rules', step: 3, label: '约束与规则', count: constraints.value.length + rules.value.length, hint: '防呆约束 · 推导规则' },
   { key: 'mapping', step: 4, label: '映射与体检', count: mappings.value.length, hint: '物理映射 · 上线前体检' },
-  { key: 'publish', step: 5, label: '版本与发布', count: versions.value.length, hint: '版本快照 · 发布 · 回滚' }
+  { key: 'events', step: 5, label: '事件定义', count: eventDefs.value.length, hint: '实体属性 · 触发条件 · 生效时间' },
+  { key: 'publish', step: 6, label: '版本与发布', count: versions.value.length, hint: '版本快照 · 发布 · 回滚' }
 ])
 
 const domainGaps = computed(() => {
@@ -1894,7 +1975,6 @@ watch(() => classes.value.length, (n) => {
 /* ---------- Step3：约束 / 规则 / 事件 ---------- */
 const constraintOpen = ref(false)
 const ruleOpen = ref(false)
-const eventOpen = ref(false)
 const validateResult = ref(null)
 const ruleIntent = ref('')
 const aiRuleBusy = ref(false)
@@ -1906,7 +1986,62 @@ const ruleTests = reactive({})
 
 const constraintForm = reactive({ name: '', ctype: 'Cardinality', expr: '', severity: 'Violation' })
 const ruleForm = reactive({ rule_code: '', name: '', swrl: '', severity: 'P1' })
-const eventForm = reactive({ name: '', className: '', triggerType: '属性变更' })
+/** 事件定义表单：依托对象 + 对象字段 + 生效时间字段描述事件 */
+const emptyEventForm = () => ({
+  id: 0, name: '', className: '', triggerType: '属性变更', timeSemantics: 'Instant',
+  triggerProps: [], condExpr: '', timeField: '', description: ''
+})
+const eventForm = reactive(emptyEventForm())
+/** 事件定义是可选项：明确跳过后不显示为未完成（按本体记住，刷新后仍生效） */
+const EVENT_SKIP_KEY = 'onx_skip_event_step'
+const readEventSkip = () => {
+  try { return localStorage.getItem(`${EVENT_SKIP_KEY}:${oid.value}`) === '1' } catch (err) { return false }
+}
+const writeEventSkip = (on) => {
+  try {
+    if (on) localStorage.setItem(`${EVENT_SKIP_KEY}:${oid.value}`, '1')
+    else localStorage.removeItem(`${EVENT_SKIP_KEY}:${oid.value}`)
+  } catch (err) { /* 隐私模式下忽略 */ }
+}
+const eventSkipped = ref(readEventSkip())
+watch(oid, () => { eventSkipped.value = readEventSkip() })
+/** 当前对象可用于事件的字段（触发字段） */
+const eventPropOptions = computed(() => (propsByClass.value[eventForm.className] || []).map(x => x.name))
+/** 时间类字段：优先作为「生效时间字段」候选；对象没有显式时间字段时退回全部字段 */
+const eventTimeOptions = computed(() => {
+  const list = propsByClass.value[eventForm.className] || []
+  const timeish = list.filter(x => /date|time|日期|时间|生效|截止|起始|开始|结束|出生|下单|创建|更新/
+    .test(`${x.data_type || ''} ${x.name || ''}`))
+  return (timeish.length ? timeish : list).map(x => x.name)
+})
+function eventPropNames(e) {
+  try {
+    const a = JSON.parse(e.trigger_props || '[]')
+    return Array.isArray(a) ? a : []
+  } catch (err) { return [] }
+}
+function toggleEventProp(pn) {
+  const i = eventForm.triggerProps.indexOf(pn)
+  if (i >= 0) eventForm.triggerProps.splice(i, 1)
+  else eventForm.triggerProps.push(pn)
+}
+function openEventForm(keepObject = false) {
+  const className = keepObject ? eventForm.className : ''
+  Object.assign(eventForm, emptyEventForm(), { className })
+}
+function editEvent(e) {
+  Object.assign(eventForm, {
+    id: e.id, name: e.name || '', className: e.class_name || '',
+    triggerType: e.trigger_type || '属性变更', timeSemantics: e.time_semantics || 'Instant',
+    triggerProps: eventPropNames(e), condExpr: e.cond_expr || '',
+    timeField: e.time_field || '', description: e.description || ''
+  })
+}
+function skipEvents() {
+  eventSkipped.value = true
+  writeEventSkip(true)
+  emit('step', 6)
+}
 const wiz = reactive({ object: '', target: '', op: 'minExclusive', value: '0', other: '' })
 
 const wizTargets = computed(() => {
@@ -2108,23 +2243,34 @@ async function removeRule(r) {
 
 async function saveEventDef() {
   if (!eventForm.name) return toast('请填写事件名称', 'warn')
+  if (eventForm.className && !eventForm.triggerProps.length) {
+    return toast('请至少勾选一个涉及属性', 'warn')
+  }
   busy.value = true
   try {
-    await addEventDef({
+    const body = {
       name: eventForm.name,
       className: eventForm.className,
       triggerType: eventForm.triggerType,
-      timeSemantics: 'Instant',
-      payload: '[]',
-      description: ''
-    })
-    eventForm.name = ''
-    eventOpen.value = false
+      timeSemantics: eventForm.timeSemantics,
+      triggerProps: JSON.stringify(eventForm.triggerProps),
+      condExpr: eventForm.condExpr,
+      timeField: eventForm.timeField,
+      description: eventForm.description
+    }
+    if (eventForm.id) await updateEventDef(eventForm.id, body)
+    else await addEventDef(body)
+    openEventForm()
+    eventSkipped.value = false
+    writeEventSkip(false)
   } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
 }
 async function removeEventDef(e) {
   busy.value = true
-  try { await deleteEventDef(e.id) } catch (err) { toast(err.message, 'err') } finally { busy.value = false }
+  try {
+    await deleteEventDef(e.id)
+    if (eventForm.id === e.id) openEventForm()
+  } catch (err) { toast(err.message, 'err') } finally { busy.value = false }
 }
 
 /* ---------- Step4：映射 / 体检 / 版本 ---------- */

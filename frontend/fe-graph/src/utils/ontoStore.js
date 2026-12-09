@@ -366,6 +366,10 @@ export async function addEventDef(body) {
   await ontoReq(`/api/onto/v2/${oid.value}/event-defs`, { method: 'POST', body })
   await reload(); toast('事件定义已新增')
 }
+export async function updateEventDef(id, body) {
+  await ontoReq(`/api/onto/v2/${oid.value}/event-defs/${id}`, { method: 'PUT', body })
+  await reload(); toast('事件定义已更新')
+}
 export async function deleteEventDef(id) {
   await ontoReq(`/api/onto/v2/${oid.value}/event-defs/${id}`, { method: 'DELETE' })
   await reload(); toast('事件定义已删除')

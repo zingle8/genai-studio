@@ -371,6 +371,10 @@ def create_routers(service) -> APIRouter:
     async def event_defs_add(oid: int, body: EventDefIn):
         return {"code": 0, "data": service.event_def_add(oid, body)}
 
+    @router.put("/api/onto/{oid}/event-defs/{eid}")
+    async def event_defs_update(oid: int, eid: int, body: EventDefIn):
+        return {"code": 0, "data": service.event_def_update(oid, eid, body)}
+
     @router.delete("/api/onto/{oid}/event-defs/{eid}")
     async def event_defs_delete(oid: int, eid: int):
         return {"code": 0, "data": service.event_def_delete(oid, eid)}

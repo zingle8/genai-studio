@@ -27,6 +27,8 @@ _CHAR_TAGS = (
 )
 
 _RESERVED = {"thing", "nothing", "topobjectproperty", "bottomobjectproperty", "owl:thing", "owl:nothing"}
+# Thing 是 OWL 顶层类，作为本体的唯一根类使用是合法写法，不按保留名报错
+_RESERVED_CLASS = _RESERVED - {"thing", "owl:thing"}
 
 
 def _issue(level, code, category, message, suggestion=""):
@@ -94,6 +96,7 @@ def check(oid, persist=True):
     maps = db.rows("SELECT * FROM tb_onto_mapping WHERE ontology_id=? ORDER BY id", (oid,))
     constraints = db.rows("SELECT * FROM tb_onto_constraint WHERE ontology_id=? ORDER BY id", (oid,))
     rules = db.rows("SELECT * FROM tb_onto_rule WHERE ontology_id=? ORDER BY id", (oid,))
+    data_props = db.rows("SELECT * FROM tb_onto_prop WHERE ontology_id=? ORDER BY id", (oid,))
     individuals = db.rows("SELECT * FROM tb_onto_individual WHERE ontology_id=? ORDER BY id", (oid,))
 
     class_names = [c["name"] for c in classes]
@@ -109,7 +112,7 @@ def check(oid, persist=True):
         if name in seen_classes:
             add(_issue("error", "OWL_DUP_CLASS", "TBox", f"类 {name} 重复定义"))
         seen_classes.add(name)
-        if _local(name).lower() in _RESERVED:
+        if _local(name).lower() in _RESERVED_CLASS:
             add(_issue("error", "OWL_RESERVED_NAME", "TBox", f"类 {name} 使用了 OWL 保留名"))
         parent = c.get("parent_name")
         if parent and parent not in class_set:
@@ -241,7 +244,9 @@ def check(oid, persist=True):
 
     # 8) SWRL 结构（外部推断类作为 info，不阻断 OWL DL 一致性）
     rule_atoms = re.compile(r"([A-Za-z_][\w:]*)\s*\(")
+    variable_atom = re.compile(r"[A-Za-z_][\w:]*\s*\(\s*\?")
     swrl_external = []
+    prose_rules = []
     for r in rules:
         swrl = (r.get("swrl") or "").strip()
         if not swrl:
@@ -251,12 +256,20 @@ def check(oid, persist=True):
         if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
             add(_issue("error", "OWL_SWRL_SHAPE", "Rule", f"规则 {r.get('rule_code')} 缺少 → 或前因/后果"))
             continue
+        # 自然语言 / 表达式规则（不含 Class(?x) 这类变量原子）属文档级规则，不参与本体推理
+        if not variable_atom.search(swrl):
+            prose_rules.append(r.get("rule_code"))
+            continue
         atoms = rule_atoms.findall(swrl)
         if len(atoms) < 2:
             add(_issue("warning", "OWL_SWRL_ATOMS", "Rule", f"规则 {r.get('rule_code')} 原子数不足"))
         for atom in atoms:
             if atom not in class_set and atom not in rel_set and atom not in swrl_external:
                 swrl_external.append(atom)
+    if prose_rules:
+        add(_issue("info", "OWL_SWRL_PROSE", "Rule",
+                   "以下规则为自然语言/表达式描述（非 SWRL 原子），不参与本体推理：" + "、".join(prose_rules),
+                   "如需参与推理，请改写为 Class(?x) ∧ prop(?x,?v) → Class2(?x) 形式"))
     if swrl_external:
         add(_issue("info", "OWL_SWRL_EXTERNAL", "Rule",
                    "SWRL 使用 TBox 之外的推断类型：" + "、".join(swrl_external[:20]),
@@ -291,7 +304,7 @@ def check(oid, persist=True):
         "profiles": profiles,
         "counts": {
             "classes": len(classes), "objectProperties": len([r for r in rels if not str(r["obj_class"]).startswith("xsd:")]),
-            "datatypeProperties": len([r for r in rels if str(r["obj_class"]).startswith("xsd:")]),
+            "datatypeProperties": len([r for r in rels if str(r["obj_class"]).startswith("xsd:")]) + len(data_props),
             "individuals": len(individuals), "rules": len(rules),
             "errors": len(errors), "warnings": len(warnings),
         },

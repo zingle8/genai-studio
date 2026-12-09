@@ -133,7 +133,9 @@ def onto_delete(oid: int) -> None:
     db.save_version(oid, "delete_onto", "删除本体（删除前快照）")
     # 连同要素表与阶段/定义表一起清理，避免残留孤立数据被其他空间/本体误统计
     sqls = [("DELETE FROM %s WHERE ontology_id=?" % t, (oid,)) for _, t in db.SNAPSHOT_TABLES]
-    for extra in ("tb_onto_def", "tb_onto_stage"):
+    for extra in ("tb_onto_def", "tb_onto_stage", "tb_onto_ai_analysis", "tb_onto_event", "tb_owl_check_report",
+                  "tb_foundry_object_type", "tb_foundry_link_type", "tb_foundry_property_type",
+                  "tb_foundry_action_type", "tb_foundry_lineage"):
         sqls.append(("DELETE FROM %s WHERE ontology_id=?" % extra, (oid,)))
     sqls.append(("DELETE FROM tb_onto_version WHERE ontology_id=?", (oid,)))
     sqls.append(("DELETE FROM tb_ontology WHERE id=?", (oid,)))

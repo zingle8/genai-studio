@@ -223,6 +223,149 @@ def _is_owl_yaml_doc(doc):
     return isinstance(doc, dict) and isinstance(doc.get("classes"), dict)
 
 
+def _as_list(v):
+    if v is None:
+        return []
+    if isinstance(v, (list, tuple)):
+        return list(v)
+    return [v]
+
+
+def _norm_entity_mapping(v):
+    """步骤实体映射：[{entity, role, props:[...]}]，兼容字符串写法。"""
+    out = []
+    for e in _as_list(v):
+        if isinstance(e, str):
+            name = e.strip()
+            if name:
+                out.append({"entity": name, "role": "", "props": []})
+            continue
+        if not isinstance(e, dict):
+            continue
+        name = str(e.get("entity") or e.get("class") or e.get("name") or "").strip()
+        if not name:
+            continue
+        out.append({
+            "entity": name,
+            "role": str(e.get("role") or ""),
+            "props": [str(x).strip() for x in _as_list(e.get("props")) if str(x).strip()],
+        })
+    return out
+
+
+def _norm_property_mapping(v):
+    """步骤属性映射：[{from, to, relation}]。"""
+    out = []
+    for m in _as_list(v):
+        if not isinstance(m, dict):
+            continue
+        frm = str(m.get("from") or m.get("source") or "").strip()
+        to = str(m.get("to") or m.get("target") or "").strip()
+        if not (frm or to):
+            continue
+        out.append({"from": frm, "to": to, "relation": str(m.get("relation") or "")})
+    return out
+
+
+def _norm_refs(v):
+    return [str(x).strip() for x in _as_list(v) if str(x).strip()]
+
+
+def _parse_enums(doc):
+    """枚举个体（accountTypeEnums 等）：{名称: {type, label}} → ABox 个体。"""
+    out = []
+    for key, x in (doc.get("accountTypeEnums") or {}).items():
+        x = x if isinstance(x, dict) else {}
+        out.append({
+            "iri": str(key).strip(),
+            "type": str(x.get("type") or "").strip(),
+            "props": json.dumps({"props": {"label": x.get("label") or ""}, "rels": {}}, ensure_ascii=False),
+            "note": str(x.get("label") or "枚举个体"),
+        })
+    return out
+
+
+def _parse_rules(doc):
+    """解析规则：优先 dataRules / flowRules（合并 *RuleMappings），回退旧 rules 写法。"""
+    out, executable, mapped = [], 0, 0
+    groups = (
+        ("data", doc.get("dataRules") or {}, doc.get("dataRuleMappings") or {}),
+        ("flow", doc.get("flowRules") or {}, doc.get("flowRuleMappings") or {}),
+    )
+    for category, group, maps in groups:
+        if not isinstance(group, dict):
+            continue
+        for code, r in group.items():
+            r = r if isinstance(r, dict) else {}
+            body = str(r.get("body") or "").strip()
+            head = str(r.get("head") or "").strip()
+            natural = str(r.get("natural") or "").strip()
+            if not (body or head or natural):
+                continue
+            rid = str(r.get("id") or code).strip()
+            mp = (maps or {}).get(code) or (maps or {}).get(rid) or {}
+            mp = mp if isinstance(mp, dict) else {}
+            mapping = {}
+            if mp:
+                mapping = {
+                    "rule": str(mp.get("rule") or ""),
+                    "constrainedEntity": str(mp.get("constrainedEntity") or ""),
+                    "constrainedProps": _norm_refs(mp.get("constrainedProps")),
+                    "semantics": str(mp.get("semantics") or ""),
+                    "boundStep": str(mp.get("boundStep") or ""),
+                    "stepName": str(mp.get("stepName") or ""),
+                    "event": str(mp.get("event") or ""),
+                    "entities": _norm_refs(mp.get("entities")),
+                    "mappedProps": _norm_refs(mp.get("mappedProps")),
+                    "outcome": str(mp.get("outcome") or ""),
+                }
+                mapped += 1
+            runnable = bool(r.get("executable"))
+            executable += 1 if runnable else 0
+            out.append({
+                "code": rid or code,
+                "name": str(r.get("name") or code),
+                "swrl": "%s -> %s" % (body or natural or "—", head or "—"),
+                "priority": "P1" if runnable else "P2",
+                "enabled": runnable,
+                "description": natural or str(mapping.get("semantics") or ""),
+                "category": category,
+                "level": str(r.get("level") or ""),
+                "boundStep": str(r.get("boundStep") or mapping.get("boundStep") or ""),
+                "boundEvent": str(r.get("event") or mapping.get("event") or ""),
+                "constrainedEntity": str(r.get("constrainedEntity") or mapping.get("constrainedEntity") or ""),
+                "constrainedProps": _norm_refs(r.get("constrainedProps") or mapping.get("constrainedProps")),
+                "mapping": mapping,
+            })
+    if out:
+        return out, executable, mapped
+
+    # 旧写法：rules: {R01: {id, name, body, head, executable}}
+    for code, r in (doc.get("rules") or {}).items():
+        r = r if isinstance(r, dict) else {}
+        body, head = str(r.get("body") or "").strip(), str(r.get("head") or "").strip()
+        if not body or not head:
+            continue
+        runnable = bool(r.get("executable"))
+        executable += 1 if runnable else 0
+        out.append({
+            "code": str(r.get("id") or code), "name": str(r.get("name") or code),
+            "swrl": "%s -> %s" % (body, head),
+            "priority": "P1" if runnable else "P2",
+            "enabled": runnable,
+            "description": str(r.get("natural") or ""),
+            "category": str(r.get("category") or ""),
+            "level": str(r.get("level") or ""),
+            "boundStep": str(r.get("boundStep") or ""),
+            "boundEvent": str(r.get("event") or ""),
+            "constrainedEntity": str(r.get("constrainedEntity") or ""),
+            "constrainedProps": _norm_refs(r.get("constrainedProps")),
+            "mapping": {},
+        })
+    return out, executable, mapped
+
+
+
 def _parse_processes(doc, classes, individuals):
     """从 YAML 中抽取业务流程，供建模流水线展示。
 
@@ -254,6 +397,11 @@ def _parse_processes(doc, classes, individuals):
                     "output": str(s.get("output") or ""),
                     "class_name": str(s.get("type") or ""),
                     "description": str(s.get("description") or s.get("desc") or ""),
+                    "purpose": str(s.get("purpose") or s.get("stepPurpose") or ""),
+                    "entity_mapping": _norm_entity_mapping(s.get("entityMapping") or s.get("entities")),
+                    "property_mapping": _norm_property_mapping(s.get("propertyMapping") or s.get("propMapping")),
+                    "rule_refs": _norm_refs(s.get("rules") or s.get("appliesRule")),
+                    "entity_refs": _norm_refs(s.get("involves") or s.get("involvesEntity")),
                 })
             if steps:
                 out.append({
@@ -298,6 +446,7 @@ def _parse_processes(doc, classes, individuals):
 
     def _step(code, it):
         sp = it["props"] or {}
+        rel = it["rels"] or {}
         return {
             "code": code,
             "no": _int(sp.get("stepNo") or sp.get("no") or 0),
@@ -307,6 +456,11 @@ def _parse_processes(doc, classes, individuals):
             "output": str(sp.get("output") or ""),
             "class_name": it["type"],
             "description": str(sp.get("description") or sp.get("desc") or ""),
+            "purpose": str(sp.get("stepPurpose") or sp.get("purpose") or ""),
+            "entity_mapping": _norm_entity_mapping(sp.get("entityMapping")),
+            "property_mapping": _norm_property_mapping(sp.get("propertyMapping")),
+            "rule_refs": _norm_refs(rel.get("appliesRule")) + _norm_refs(rel.get("constrainedBy")),
+            "entity_refs": _norm_refs(rel.get("involvesEntity")),
         }
 
     for code, p in proc_items.items():
@@ -375,20 +529,7 @@ def parse_owl_yaml(text):
             "inherits": str(p.get("inverseOf") or ""), "comment": str(p.get("label") or ""),
         })
 
-    rules, executable = [], 0
-    for code, r in (doc.get("rules") or {}).items():
-        r = r if isinstance(r, dict) else {}
-        body, head = str(r.get("body") or "").strip(), str(r.get("head") or "").strip()
-        if not body or not head:
-            continue
-        runnable = bool(r.get("executable"))
-        executable += 1 if runnable else 0
-        rules.append({
-            "code": str(r.get("id") or code), "name": str(r.get("name") or code),
-            "swrl": "%s -> %s" % (body, head),
-            "priority": "P1" if runnable else "P2",
-            "enabled": runnable,
-        })
+    rules, executable, rule_mappings = _parse_rules(doc)
 
     individuals = []
     for iri, x in (doc.get("individuals") or {}).items():
@@ -399,6 +540,9 @@ def parse_owl_yaml(text):
             "props": json.dumps({"props": x.get("props") or {}, "rels": x.get("rels") or {}}, ensure_ascii=False),
             "note": str(x.get("label") or "ABox 实例"),
         })
+    enums = _parse_enums(doc)
+    known = {x["iri"] for x in individuals}
+    individuals.extend(x for x in enums if x["iri"] not in known)
 
     processes = _parse_processes(doc, classes, individuals)
 
@@ -406,7 +550,8 @@ def parse_owl_yaml(text):
         "style": "owl",
         "classes": len(classes), "objectProperties": len(rels),
         "datatypeProperties": len(props), "rules": len(rules),
-        "executableRules": executable, "individuals": len(individuals),
+        "executableRules": executable, "ruleMappings": rule_mappings,
+        "enums": len(enums), "individuals": len(individuals),
         "processes": len(processes),
         "processSteps": sum(len(p["steps"]) for p in processes),
         "skippedObjectProperties": rel_skipped,

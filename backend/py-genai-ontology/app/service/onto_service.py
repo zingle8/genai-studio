@@ -370,10 +370,14 @@ def import_onto(body) -> dict:
         if db.one("SELECT id FROM tb_onto_rule WHERE ontology_id=? AND rule_code=?", (oid, r2["code"])):
             continue
         priority = r2.get("priority") or "P1"
-        sqls.append(("INSERT INTO tb_onto_rule(ontology_id,rule_code,name,swrl,priority,severity,enabled,hits) "
-                     "VALUES(?,?,?,?,?,?,?,?)",
+        sqls.append(("INSERT INTO tb_onto_rule(ontology_id,rule_code,name,swrl,priority,severity,enabled,hits,"
+                     "description,category,rule_level,bound_step,bound_event,mapping_json) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                      (oid, r2["code"], r2["name"], r2["swrl"], priority, priority,
-                      1 if r2["enabled"] else 0, 0)))
+                      1 if r2["enabled"] else 0, 0,
+                      r2.get("description") or "", r2.get("category") or "", r2.get("level") or "",
+                      r2.get("boundStep") or "", r2.get("boundEvent") or "",
+                      json.dumps(r2.get("mapping") or {}, ensure_ascii=False))))
         n_rule += 1
     # 事件定义
     n_event = 0
@@ -414,10 +418,14 @@ def import_onto(body) -> dict:
             continue
         n_proc += 1
         for s in p["steps"]:
-            db.run("INSERT INTO tb_onto_process_step(ontology_id,process_id,step_no,code,name,actor,input,output,class_name,description) "
-                   "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            db.run("INSERT INTO tb_onto_process_step(ontology_id,process_id,step_no,code,name,actor,input,output,class_name,description,"
+                   "purpose,entity_map,prop_map,rule_refs,entity_refs) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (oid, pid, s["no"], s["code"], s["name"], s["actor"], s["input"], s["output"],
-                    s["class_name"], s["description"]))
+                    s["class_name"], s["description"], s.get("purpose") or "",
+                    json.dumps(s.get("entity_mapping") or [], ensure_ascii=False),
+                    json.dumps(s.get("property_mapping") or [], ensure_ascii=False),
+                    json.dumps(s.get("rule_refs") or [], ensure_ascii=False),
+                    json.dumps(s.get("entity_refs") or [], ensure_ascii=False)))
             n_step += 1
     # 事件定义：文件未直接给出时，按业务流程的步骤生成（一步一事件）
     if n_event == 0 and (parsed.get("processes") or []):
@@ -430,17 +438,25 @@ def import_onto(body) -> dict:
                 if db.one("SELECT id FROM tb_onto_event_def WHERE ontology_id=? AND name=?", (oid, name)):
                     continue
                 desc = "流程「%s」第 %s 步" % (p["name"], s["no"] or seq)
+                if s.get("purpose"):
+                    desc += " · 目的 " + s["purpose"]
                 if s["actor"]:
                     desc += " · 参与方 " + s["actor"]
                 if s["input"] or s["output"]:
                     desc += " · 输入 %s → 输出 %s" % (s["input"] or "—", s["output"] or "—")
+                payload = {
+                    "stepNo": s["no"], "actor": s["actor"],
+                    "input": s["input"], "output": s["output"],
+                    "purpose": s.get("purpose") or "",
+                    "rules": s.get("rule_refs") or [],
+                    "entities": [e["entity"] for e in (s.get("entity_mapping") or [])],
+                }
                 db.run("INSERT INTO tb_onto_event_def(ontology_id,event_code,name,class_name,trigger_type,"
                        "time_semantics,payload,trigger_props,cond_expr,time_field,description,created_at,updated_at) "
                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (oid, "EV-%d" % (base + seq), name,
                         s["class_name"] or "", "状态迁移", "Instant",
-                        json.dumps({"stepNo": s["no"], "actor": s["actor"],
-                                    "input": s["input"], "output": s["output"]}, ensure_ascii=False),
+                        json.dumps(payload, ensure_ascii=False),
                         "[]", "", "", desc, _now(), _now()))
                 n_event += 1
     # 物理映射

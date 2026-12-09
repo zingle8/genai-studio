@@ -304,6 +304,7 @@
 .onx-item:hover { border-color: #dfe8fb; }
 .onx-item-main { min-width: 0; flex: 1; }
 .onx-item-t { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; flex-wrap: wrap; }
+.onx-item-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .onx-item-s { color: var(--faint); font-size: 11px; margin-top: 2px; line-height: 1.5; word-break: break-word; }
 .onx-item-acts { display: flex; gap: 9px; align-items: center; flex: none; }
 .onx-code {
@@ -801,7 +802,7 @@
 .onx-flow-h span { font-size: 11px; }
 .onx-flow-steps { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; }
 .onx-flow-step {
-  display: flex; flex-direction: column; gap: 2px; min-width: 132px; max-width: 240px;
+  display: flex; flex-direction: column; gap: 2px; flex: 1 1 300px; min-width: 220px; max-width: 460px;
   padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcfe;
 }
 .onx-flow-step em {
@@ -812,6 +813,19 @@
 .onx-flow-step b { font-size: 12px; color: var(--text); }
 .onx-flow-step span { font-size: 11px; color: var(--faint); }
 .onx-flow-step small { font-size: 10.5px; color: var(--faint); line-height: 1.45; word-break: break-word; }
+.onx-flow-step .onx-flow-purpose { color: var(--muted); }
+.onx-flow-step .onx-flow-map { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+.onx-flow-step .onx-flow-tag {
+  display: inline-flex; align-items: center; max-width: 100%; padding: 1px 5px;
+  border: 1px solid #dfe8fb; border-radius: 5px; background: #f4f8ff;
+  color: var(--accent); font-size: 10px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.onx-flow-step .onx-flow-tag i { font-style: normal; color: var(--faint); margin-left: 1px; }
+.onx-flow-step .onx-flow-tag.arrow { border-color: #d6ecdf; background: #f4fbf7; color: var(--green); }
+.onx-flow-step .onx-flow-rule {
+  padding: 1px 5px; border: 1px solid #f5d9b8; border-radius: 5px; background: #fff8ef;
+  color: var(--orange); font-size: 10px; line-height: 1.6;
+}
 .onx-flow-arrow { align-self: center; color: var(--faint); font-size: 16px; }
 .onx-bp-step.doing i { color: var(--accent); }
 

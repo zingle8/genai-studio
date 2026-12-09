@@ -309,6 +309,19 @@
                   <b>{{ s.name || s.class_name || '步骤' }}</b>
                   <span v-if="s.actor">{{ s.actor }}</span>
                   <small v-if="s.input || s.output">{{ s.input || '—' }} → {{ s.output || '—' }}</small>
+                  <small v-if="s.purpose" class="onx-flow-purpose">{{ s.purpose }}</small>
+                  <div v-if="stepEntities(s).length" class="onx-flow-map">
+                    <span v-for="e in stepEntities(s)" :key="e.entity" class="onx-flow-tag"
+                          :title="(e.props || []).join('、')">{{ e.entity }}<i v-if="e.role"> · {{ e.role }}</i></span>
+                  </div>
+                  <div v-if="stepPropMaps(s).length" class="onx-flow-map">
+                    <span v-for="(m, mi) in stepPropMaps(s)" :key="'pm' + mi" class="onx-flow-tag arrow">
+                      {{ m.from || '—' }} ⇄ {{ m.to || '—' }}<i v-if="m.relation"> · {{ m.relation }}</i>
+                    </span>
+                  </div>
+                  <div v-if="stepRuleRefs(s).length" class="onx-flow-map">
+                    <span v-for="rc in stepRuleRefs(s)" :key="rc" class="onx-flow-rule">{{ rc }}</span>
+                  </div>
                 </div>
                 <span v-if="i < p.steps.length - 1" class="onx-flow-arrow">›</span>
               </template>
@@ -891,6 +904,20 @@
                     {{ r.name }}
                   </div>
                   <div class="onx-code" style="margin-top:4px">{{ r.swrl }}</div>
+                  <div v-if="r.description" class="onx-hint" style="margin-top:4px">{{ r.description }}</div>
+                  <div v-if="r.category || r.rule_level || r.bound_step || r.bound_event" class="onx-item-meta" style="margin-top:4px">
+                    <span v-if="r.category" class="onx-chip">{{ r.category === 'flow' ? '流程规则' : '数据规则' }}</span>
+                    <span v-if="r.rule_level" class="onx-chip">{{ r.rule_level }}</span>
+                    <span v-if="r.bound_step" class="onx-chip">步骤 {{ r.bound_step }}</span>
+                    <span v-if="r.bound_event" class="onx-chip">{{ r.bound_event }}</span>
+                  </div>
+                  <div v-if="ruleMap(r).constrainedEntity" class="onx-hint" style="margin-top:2px">
+                    约束 {{ ruleMap(r).constrainedEntity }}<template v-if="(ruleMap(r).constrainedProps || []).length"> · {{ ruleMap(r).constrainedProps.join('、') }}</template>
+                  </div>
+                  <div v-if="ruleMap(r).mappedProps && ruleMap(r).mappedProps.length" class="onx-hint" style="margin-top:2px">
+                    映射属性：{{ ruleMap(r).mappedProps.join('、') }}
+                  </div>
+                  <div v-if="ruleMap(r).outcome" class="onx-hint" style="margin-top:2px">结果：{{ ruleMap(r).outcome }}</div>
                   <div v-if="ruleTests[r.id]" class="onx-check" :class="ruleTests[r.id].ok ? 'ok' : 'warn'" style="margin-top:6px">
                     <span class="ic">{{ ruleTests[r.id].ok ? '✓' : '!' }}</span>
                     <span>{{ ruleTests[r.id].message || ('命中 ' + (ruleTests[r.id].hits || 0) + ' 条') }}</span>
@@ -996,6 +1023,12 @@
                   </div>
                   <div v-if="e.cond_expr" class="onx-code" style="margin-top:4px">{{ e.cond_expr }}</div>
                   <div v-if="e.description" class="onx-item-s onx-faint">{{ e.description }}</div>
+                  <div v-if="eventPayload(e).rules && eventPayload(e).rules.length" class="onx-item-meta" style="margin-top:4px">
+                    <span v-for="rc in eventPayload(e).rules" :key="rc" class="onx-chip">{{ rc }}</span>
+                    <span v-if="eventPayload(e).entities && eventPayload(e).entities.length" class="onx-hint">
+                      关联 {{ eventPayload(e).entities.join('、') }}
+                    </span>
+                  </div>
                 </div>
                 <div class="onx-item-acts">
                   <button class="onx-link" @click="editEvent(e)">编辑</button>
@@ -1396,6 +1429,30 @@ watch(() => p.step, () => {
   box.scrollTo({ left: Math.max(0, left), behavior: 'smooth' })
 }, { immediate: true, flush: 'post' })
 
+/* ---------- 业务流程步骤：YAML 的实体/属性/规则映射 ---------- */
+function jsonList(v) {
+  try {
+    const x = JSON.parse(v || '[]')
+    return Array.isArray(x) ? x : []
+  } catch (err) { return [] }
+}
+function stepEntities(s) {
+  return jsonList(s && s.entity_map).filter(e => e && e.entity)
+}
+function stepPropMaps(s) {
+  return jsonList(s && s.prop_map).filter(m => m && (m.from || m.to))
+}
+function stepRuleRefs(s) {
+  return jsonList(s && s.rule_refs).filter(Boolean)
+}
+/* ---------- 规则：YAML 的映射参数 ---------- */
+function ruleMap(r) {
+  try {
+    const x = JSON.parse((r && r.mapping_json) || '{}')
+    return x && typeof x === 'object' ? x : {}
+  } catch (err) { return {} }
+}
+
 const steps = [
   { key: 'domain', title: '领域分析', desc: 'AI 解读需求 + 流程配置' },
   { key: 'objects', title: '定业务对象', desc: 'AI 蓝图 + 实体类' },
@@ -1544,7 +1601,7 @@ const cabinDsl = computed(() => cabinFiles.value.find(f => f.fmt) || null)
 async function importCabinDsl() {
   const f = cabinDsl.value
   if (!f || !oid.value) return
-  if (!window.confirm(`将以「${f.name}」为准重建本体的全部要素：\n· TBox 类 / 对象属性 / 数据属性 → 业务对象、字段与关系\n· SWRL 规则 → 校验与规则\n· ABox 实例 / Process 流程 → 个体与业务流程\n\n当前本体的已有要素会先清空（自动存版本快照，可回滚），导入结果与文件完全一致。继续？`)) return
+  if (!window.confirm(`将以「${f.name}」为准重建本体的全部要素：\n· TBox 类 / 对象属性 / 数据属性 → 业务对象、字段与关系\n· 数据规则 / 流程规则（含实体属性映射）→ 校验与规则\n· ABox 实例 / Process 流程（目的 · 实体映射 · 属性映射）→ 个体与业务流程\n\n当前本体的已有要素会先清空（自动存版本快照，可回滚），导入结果与文件完全一致。继续？`)) return
   importing.value = true
   try {
     await importOnto(oid.value, f.text, 'yaml', 'replace')
@@ -2159,6 +2216,12 @@ const eventTimeOptions = computed(() => {
     .test(`${x.data_type || ''} ${x.name || ''}`))
   return (timeish.length ? timeish : list).map(x => x.name)
 })
+function eventPayload(e) {
+  try {
+    const x = JSON.parse((e && e.payload) || '{}')
+    return x && typeof x === 'object' ? x : {}
+  } catch (err) { return {} }
+}
 function eventPropNames(e) {
   try {
     const a = JSON.parse(e.trigger_props || '[]')

@@ -301,10 +301,14 @@ export async function importOnto(ontologyId, text, format = 'ttl', mode = 'merge
   const n = data || {}
   const st = n.stats || {}
   if (st.style === 'owl') {
-    const exec = Number(st.executableRules) > 0 ? `（${st.executableRules} 条可执行）` : ''
+    const ruleExtra = []
+    if (Number(st.executableRules) > 0) ruleExtra.push(`${st.executableRules} 条可执行`)
+    if (Number(st.ruleMappings) > 0) ruleExtra.push(`${st.ruleMappings} 条映射`)
+    const rules = `${st.rules} 规则${ruleExtra.length ? '（' + ruleExtra.join(' · ') + '）' : ''}`
+    const enums = Number(st.enums) > 0 ? `（含 ${st.enums} 枚举）` : ''
     const flow = Number(st.processes) > 0 ? ` · ${st.processes} 流程（${st.processSteps} 步）` : ''
     toast(`导入完成：${st.classes} 类 · ${st.objectProperties} 对象属性 · ${st.datatypeProperties} 数据属性 · ` +
-      `${st.rules} 规则${exec} · ${st.individuals} 实例${flow}`, 'ok')
+      `${rules} · ${st.individuals} 实例${enums}${flow}`, 'ok')
     return data
   }
   const parts = [['classes', '对象'], ['rels', '关系'], ['props', '字段'], ['states', '状态'],

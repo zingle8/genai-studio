@@ -417,6 +417,30 @@ def import_onto(body) -> dict:
                    (oid, pid, s["no"], s["code"], s["name"], s["actor"], s["input"], s["output"],
                     s["class_name"], s["description"]))
             n_step += 1
+    # 事件定义：文件未直接给出时，按业务流程的步骤生成（一步一事件）
+    if n_event == 0 and (parsed.get("processes") or []):
+        seq = 0
+        base = int((db.one("SELECT COUNT(*) AS c FROM tb_onto_event_def WHERE ontology_id=?", (oid,)) or {}).get("c") or 0)
+        for p in parsed.get("processes") or []:
+            for s in p["steps"]:
+                seq += 1
+                name = (s["name"] or ("步骤 %d" % seq)) + "事件"
+                if db.one("SELECT id FROM tb_onto_event_def WHERE ontology_id=? AND name=?", (oid, name)):
+                    continue
+                desc = "流程「%s」第 %s 步" % (p["name"], s["no"] or seq)
+                if s["actor"]:
+                    desc += " · 参与方 " + s["actor"]
+                if s["input"] or s["output"]:
+                    desc += " · 输入 %s → 输出 %s" % (s["input"] or "—", s["output"] or "—")
+                db.run("INSERT INTO tb_onto_event_def(ontology_id,event_code,name,class_name,trigger_type,"
+                       "time_semantics,payload,trigger_props,cond_expr,time_field,description,created_at,updated_at) "
+                       "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (oid, "EV-%d" % (base + seq), name,
+                        s["class_name"] or "", "状态迁移", "Instant",
+                        json.dumps({"stepNo": s["no"], "actor": s["actor"],
+                                    "input": s["input"], "output": s["output"]}, ensure_ascii=False),
+                        "[]", "", "", desc, _now(), _now()))
+                n_event += 1
     # 物理映射
     n_map = 0
     for m in parsed.get("mappings") or []:

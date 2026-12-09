@@ -1079,6 +1079,15 @@
         </span>
       </div>
 
+      <div v-if="processFlows.length" class="onx-check ok" style="margin-bottom:10px">
+        <span class="ic">✓</span>
+        <span>
+          事件按业务流程的步骤生成：
+          <b>{{ processFlows.map(p => p.steps.map(s => s.name).join(' → ')).join('；') }}</b>
+          ，可在此基础上编辑触发条件、生效时间字段。
+        </span>
+      </div>
+
       <div class="onx-grid2 lopsided">
         <div class="onx-card">
           <div class="onx-card-h">

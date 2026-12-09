@@ -162,6 +162,9 @@ class EventDefIn(BaseModel):
     triggerProps: str = "[]"       # JSON 数组：事件依托的对象字段
     condExpr: str = ""             # 触发条件，如「交易金额 > 50000」
     timeField: str = ""            # 生效时间字段（对象上的时间属性）
+    graphNode: str = ""            # 映射到的物理图节点标签
+    entityName: str = ""           # 属性映射对应的本体实体（默认事件关联对象）
+    propMap: str = "[]"            # JSON 数组：[{eventProp, entityProp}] 事件属性 ⇄ 实体属性
 
 
 class StagesIn(BaseModel):

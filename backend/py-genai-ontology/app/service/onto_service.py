@@ -1744,11 +1744,12 @@ def event_def_add(oid, body):
     code = (body.eventCode or "").strip() or ("ev" + datetime.now().strftime("%Y%m%d%H%M%S%f"))
     eid = db.run(
         "INSERT INTO tb_onto_event_def(ontology_id,event_code,name,class_name,trigger_type,time_semantics,"
-        "payload,trigger_props,cond_expr,time_field,description,created_at,updated_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "payload,trigger_props,cond_expr,time_field,graph_node,entity_name,prop_map,description,created_at,updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (oid, code, body.name.strip(), body.className or "", body.triggerType or "属性变更",
          body.timeSemantics or "Instant", body.payload or "[]", body.triggerProps or "[]",
-         body.condExpr or "", body.timeField or "", body.description or "", _now(), _now()))
+         body.condExpr or "", body.timeField or "", body.graphNode or "", body.entityName or "",
+         body.propMap or "[]", body.description or "", _now(), _now()))
     db.audit("ontology", oid, body.name.strip(), "create_event_def", code)
     return db.one("SELECT * FROM tb_onto_event_def WHERE id=?", (eid,))
 
@@ -1762,11 +1763,12 @@ def event_def_update(oid, eid, body):
         raise HTTPException(400, "事件定义名称不能为空")
     db.run(
         "UPDATE tb_onto_event_def SET name=?,class_name=?,trigger_type=?,time_semantics=?,"
-        "payload=?,trigger_props=?,cond_expr=?,time_field=?,description=?,updated_at=?"
+        "payload=?,trigger_props=?,cond_expr=?,time_field=?,graph_node=?,entity_name=?,prop_map=?,description=?,updated_at=?"
         " WHERE id=? AND ontology_id=?",
         (body.name.strip(), body.className or "", body.triggerType or "属性变更",
          body.timeSemantics or "Instant", body.payload or "[]", body.triggerProps or "[]",
-         body.condExpr or "", body.timeField or "", body.description or "", _now(), eid, oid))
+         body.condExpr or "", body.timeField or "", body.graphNode or "", body.entityName or "",
+         body.propMap or "[]", body.description or "", _now(), eid, oid))
     db.audit("event_def", oid, body.name.strip(), "update_event_def", row.get("event_code") or str(eid))
     return db.one("SELECT * FROM tb_onto_event_def WHERE id=?", (eid,))
 

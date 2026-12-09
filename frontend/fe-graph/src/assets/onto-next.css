@@ -831,6 +831,46 @@
 .onx-state-capsule:hover { border-color: var(--accent); color: var(--accent); background: var(--soft-2); }
 .onx-rel-arrow { font-weight: 600; color: var(--accent); font-size: 11px; margin: 0 4px; white-space: nowrap; }
 
+/* ---------- 事件 ⇄ 图节点实体 关系映射 ---------- */
+.onx-map {
+  display: grid; grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr);
+  align-items: stretch; gap: 8px; padding: 10px;
+  border: 1px dashed #c9d6ee; border-radius: 10px; background: #fbfcff;
+}
+.onx-map-node {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff;
+}
+.onx-map-node b {
+  max-width: 100%; font-size: 12px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.onx-map-sub { font-size: 10.5px; color: var(--faint); }
+.onx-map-prop {
+  display: inline-flex; align-items: center; max-width: 100%; padding: 1px 6px;
+  border-radius: 4px; background: var(--soft); color: var(--accent);
+  font-size: 10.5px; line-height: 1.6; word-break: break-all;
+}
+.onx-map-link {
+  display: flex; align-items: center; justify-content: center;
+  color: var(--accent); font-size: 15px; font-weight: 700;
+}
+.onx-map-fields {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-top: 8px;
+}
+.onx-map-rows { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 8px; }
+.onx-map-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr) auto;
+  align-items: center; gap: 6px;
+}
+.onx-map-eq { text-align: center; color: var(--accent); font-size: 12px; }
+.onx-map-rows > .onx-btn { align-self: flex-start; }
+@media (max-width: 620px) {
+  .onx-map { grid-template-columns: minmax(0, 1fr); }
+  .onx-map-link { height: 18px; }
+  .onx-map-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* ---------- 自适应铺满：主面板伸展到可视区底部 ---------- */
 @media (min-width: 981px) {
   .onx-split, .onx-step-body, .onx-grid2, .onx-q2, .onx-fillgrid {

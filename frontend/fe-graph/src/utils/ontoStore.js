@@ -172,14 +172,16 @@ export async function loadDatasources() {
 
 /** 载入当前本体的全部要素（并行、容错） */
 export async function loadBundle(id = oid.value) {
-  if (!id) {
+  // 切到另一个本体时先清空，避免新本体返回前界面仍显示上一个本体的要素
+  const curId = (full.value.ontology && full.value.ontology.id) || 0
+  if (!id || id !== curId) {
     full.value = { ontology: null, classes: [], rels: [], mappings: [], totals: {} }
     props.value = []; states.value = []; eventDefs.value = []
     constraints.value = []; rules.value = []; events.value = []
     individuals.value = []; timeline.value = []; versions.value = []
     stages.value = []; defs.value = []; checkIssues.value = []
-    return
   }
+  if (!id) return
   loading.value = true
   const safe = (p) => p.catch(() => null)
   try {
@@ -281,10 +283,25 @@ export async function deleteOnto(id) {
   toast('本体已删除')
 }
 
+/** 清空当前本体的全部要素（保留本体与版本快照），回到空白重新配置 */
+export async function resetOnto(id = oid.value) {
+  const data = await ontoReq(`/api/onto/v2/ontologies/${id}/reset`, { method: 'POST' })
+  await Promise.all([loadOntos(), loadBundle(id)])
+  toast('已清空要素，可从「领域分析」重新开始')
+  return data
+}
+
 export async function importOnto(ontologyId, text, format = 'ttl') {
   const data = await ontoReq('/api/onto/v2/import', { method: 'POST', body: { ontologyId, text, format } })
   await Promise.all([loadBundle(ontologyId), loadOntos()])
   const n = data || {}
+  const st = n.stats || {}
+  if (st.style === 'owl') {
+    const exec = Number(st.executableRules) > 0 ? `（${st.executableRules} 条可执行）` : ''
+    toast(`导入完成：${st.classes} 类 · ${st.objectProperties} 对象属性 · ${st.datatypeProperties} 数据属性 · ` +
+      `${st.rules} 规则${exec} · ${st.individuals} 实例`, 'ok')
+    return data
+  }
   const parts = [['classes', '对象'], ['rels', '关系'], ['props', '字段'], ['states', '状态'],
     ['constraints', '约束'], ['rules', '规则'], ['event_defs', '事件'], ['timeline', '时间窗'],
     ['individuals', '个体'], ['mappings', '映射']]

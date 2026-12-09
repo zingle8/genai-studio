@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """本体 DSL 解析（正则简化版）：Turtle 风格 与 YAML 双格式，支持 Class 与 Relation 定义"""
+import json
 import re
 
 import yaml
@@ -90,6 +91,9 @@ def parse_yaml(text):
         return {"classes": [], "rels": []}
     if not isinstance(doc, dict):
         raise ValueError("YAML 顶层必须是映射（classes / rels）")
+    if not isinstance(doc.get("classes"), list) and not isinstance(doc.get("rels"), list):
+        keys = "、".join(str(k) for k in list(doc.keys())[:8]) or "空"
+        raise ValueError("未识别到 classes / rels（当前顶层字段：%s）。请按 classes[].name、rels[].name/subj/obj 的格式编写" % keys)
     classes, rels = [], []
     for c in doc.get("classes") or []:
         if not isinstance(c, dict) or not str(c.get("name", "")).strip():
@@ -187,6 +191,135 @@ def parse_yaml(text):
             "kind": str(m.get("kind") or "node"),
         })
     return out
+
+
+# ========== OWL 风格 YAML（TBox + ABox + SWRL 规则）==========
+# 结构：
+# prefixes: {pao: "https://...#"}
+# ontology: {iri: "..."}
+# classes: {Customer: {label: 客户, category: 主体, subClassOf: Agent, disjointWith: [...]}}
+# datatypeProperties: {customerId: {domain: Customer, range: string, label: 客户编号}}
+# objectProperties: {appliesFor: {domain: Customer, range: AccountOpeningApplication, label: 申请开立}}
+# accountTypeEnums: {AccountTypeClassI: {type: ClassIAccount, label: Ⅰ类账户类型}}
+# rules: {R01: {id, name, type, natural, body, head, executable: false}}
+# individuals: {CUST001: {type: AdultChineseCitizen, props: {...}, rels: {holdsDocument: [DOC_IDCARD]}}}
+_XSD_MAP = {
+    "string": "xsd:string", "text": "xsd:string", "integer": "xsd:integer", "int": "xsd:integer",
+    "long": "xsd:long", "decimal": "xsd:decimal", "number": "xsd:decimal", "double": "xsd:double",
+    "float": "xsd:float", "boolean": "xsd:boolean", "bool": "xsd:boolean", "date": "xsd:date",
+    "datetime": "xsd:dateTime", "time": "xsd:time", "anyuri": "xsd:anyURI",
+}
+
+
+def _xsd_type(value):
+    s = str(value or "string").strip()
+    if s.lower().startswith("xsd:"):
+        return s
+    return _XSD_MAP.get(s, _XSD_MAP.get(s.lower(), "xsd:string"))
+
+
+def _is_owl_yaml_doc(doc):
+    """OWL 风格：classes 是「类名 → 定义」的映射，而非简单 YAML 的列表。"""
+    return isinstance(doc, dict) and isinstance(doc.get("classes"), dict)
+
+
+def parse_owl_yaml(text):
+    """解析 OWL 风格 YAML（TBox/ABox/SWRL）为 import_onto 可消费的统一结构。"""
+    try:
+        doc = yaml.safe_load(text or "")
+    except yaml.YAMLError as e:
+        raise ValueError(f"YAML 语法错误：{str(e).splitlines()[0][:120]}")
+    if not _is_owl_yaml_doc(doc):
+        raise ValueError("不是 OWL 风格 YAML（classes 需为「类名 → 定义」映射）")
+
+    classes = []
+    for name, c in (doc.get("classes") or {}).items():
+        c = c if isinstance(c, dict) else {}
+        classes.append({
+            "name": str(name).strip(),
+            "comment": str(c.get("label") or ""),
+            "alias": str(c.get("label") or ""),
+            "category": str(c.get("category") or ""),
+            "parent": str(c.get("subClassOf") or ""),
+        })
+
+    props = []
+    for name, p in (doc.get("datatypeProperties") or {}).items():
+        p = p if isinstance(p, dict) else {}
+        props.append({
+            "class": str(p.get("domain") or "").strip(),
+            "name": str(name).strip(),
+            "type": _xsd_type(p.get("range")),
+            "nullable": True, "default": "", "enum": "", "range": "",
+            "stateField": False, "comment": str(p.get("label") or ""),
+        })
+
+    rels, rel_skipped = [], []
+    class_names = {c["name"] for c in classes}
+    for name, p in (doc.get("objectProperties") or {}).items():
+        p = p if isinstance(p, dict) else {}
+        subj, obj = str(p.get("domain") or "").strip(), str(p.get("range") or "").strip()
+        if not subj:
+            # 未声明 domain 的对象属性不丢弃：挂到根类 Thing 上，保留 TBox 完整性
+            subj = "Thing" if "Thing" in class_names else ""
+        if not subj or not obj:
+            rel_skipped.append(str(name))
+            continue
+        rels.append({
+            "name": str(name).strip(), "subj": subj, "obj": obj,
+            "cardinality": "many", "nullable": True,
+            "inherits": str(p.get("inverseOf") or ""), "comment": str(p.get("label") or ""),
+        })
+
+    rules, executable = [], 0
+    for code, r in (doc.get("rules") or {}).items():
+        r = r if isinstance(r, dict) else {}
+        body, head = str(r.get("body") or "").strip(), str(r.get("head") or "").strip()
+        if not body or not head:
+            continue
+        runnable = bool(r.get("executable"))
+        executable += 1 if runnable else 0
+        rules.append({
+            "code": str(r.get("id") or code), "name": str(r.get("name") or code),
+            "swrl": "%s -> %s" % (body, head),
+            "priority": "P1" if runnable else "P2",
+            "enabled": runnable,
+        })
+
+    individuals = []
+    for iri, x in (doc.get("individuals") or {}).items():
+        x = x if isinstance(x, dict) else {}
+        individuals.append({
+            "iri": str(iri).strip(),
+            "type": str(x.get("type") or "").strip(),
+            "props": json.dumps({"props": x.get("props") or {}, "rels": x.get("rels") or {}}, ensure_ascii=False),
+            "note": str(x.get("label") or "ABox 实例"),
+        })
+
+    stats = {
+        "style": "owl",
+        "classes": len(classes), "objectProperties": len(rels),
+        "datatypeProperties": len(props), "rules": len(rules),
+        "executableRules": executable, "individuals": len(individuals),
+        "skippedObjectProperties": rel_skipped,
+    }
+    return {
+        "classes": classes, "rels": rels, "props": props,
+        "states": [], "constraints": [], "rules": rules,
+        "event_defs": [], "timeline": [], "individuals": individuals, "mappings": [],
+        "stats": stats,
+    }
+
+
+def parse_yaml_any(text):
+    """自动识别 YAML 结构：OWL 风格（TBox/ABox/SWRL）或简单 DSL，返回 (parsed, style)。"""
+    try:
+        doc = yaml.safe_load(text or "")
+    except yaml.YAMLError as e:
+        raise ValueError(f"YAML 语法错误：{str(e).splitlines()[0][:120]}")
+    if _is_owl_yaml_doc(doc):
+        return parse_owl_yaml(text), "owl"
+    return parse_yaml(text), "simple"
 
 
 def to_yaml(oid_data):

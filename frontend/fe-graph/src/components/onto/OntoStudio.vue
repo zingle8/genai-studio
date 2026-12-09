@@ -19,6 +19,9 @@
           <span class="onx-grow"></span>
           <button class="onx-btn sm" @click="showSpec = !showSpec"><OnxIcon name="book" :size="13" />规范说明</button>
           <button class="onx-btn sm" :disabled="loading" @click="refresh">↻ 刷新要素</button>
+          <button v-if="classes.length" class="onx-btn sm danger" :disabled="resetting" @click="resetAll">
+            {{ resetting ? '清空中…' : '清空并重新开始' }}
+          </button>
         </div>
 
         <div ref="stepsRef" class="onx-steps" style="margin-top:10px">
@@ -63,7 +66,7 @@
         <div class="onx-toolbar">
           <div class="onx-seg sm">
             <button :class="{ on: cabinSource === 'text' }" @click="cabinSource = 'text'">业务描述文本</button>
-            <button :class="{ on: cabinSource === 'file' }" @click="cabinSource = 'file'">上传需求文档 / SQL / TTL / YAML</button>
+            <button :class="{ on: cabinSource === 'file' }" @click="cabinSource = 'file'">上传 YAML 本体定义</button>
           </div>
           <span class="onx-grow"></span>
           <span class="onx-faint">所属行业</span>
@@ -78,12 +81,15 @@
         </div>
         <div v-else style="margin-top:10px">
           <label class="onx-cabin-drop">
-            <input type="file" multiple accept=".md,.txt,.sql,.json,.ttl,.yaml,.yml,.csv" style="display:none" @change="onCabinFiles" />
+            <input type="file" multiple accept=".yaml,.yml" style="display:none" @change="onCabinFiles" />
             <b><OnxIcon name="box" :size="14" />点击选择或拖拽文件</b>
-            <span>支持 .md / .txt / .sql / .json / .ttl / .yaml / .csv，内容将作为 AI 抽取依据</span>
+            <span>仅支持 .yaml / .yml：可解析 TBox（类/属性/约束）+ ABox（实例）+ SWRL 规则并一键导入，也可作为 AI 分析依据</span>
           </label>
           <div v-if="cabinFiles.length" class="onx-toolbar" style="margin-top:8px">
             <span v-for="f in cabinFiles" :key="f.name" class="onx-chip green">{{ f.name }} · {{ f.size }} 字</span>
+            <button v-if="cabinDsl" class="onx-btn xs primary" :disabled="importing" @click="importCabinDsl">
+              {{ importing ? '导入中…' : '解析并导入 YAML 定义' }}
+            </button>
             <button class="onx-btn xs" @click="cabinFiles = []">清空</button>
           </div>
         </div>
@@ -224,12 +230,15 @@
 
           <div class="onx-toolbar" style="margin-top:8px">
             <label class="onx-btn xs" style="cursor:pointer">
-              ＋ 上传需求文档 / SQL / TTL / YAML
-              <input type="file" multiple accept=".md,.txt,.sql,.json,.ttl,.yaml,.yml,.csv"
+              ＋ 上传 YAML 本体定义
+              <input type="file" multiple accept=".yaml,.yml"
                      style="display:none" @change="onCabinFiles" />
             </label>
             <span v-for="f in cabinFiles" :key="f.name" class="onx-chip green">{{ f.name }} · {{ f.size }} 字</span>
-            <span v-if="!cabinFiles.length" class="onx-hint">上传内容会自动追加到下方描述，作为 AI 分析依据</span>
+            <button v-if="cabinDsl" class="onx-btn xs primary" :disabled="importing" @click="importCabinDsl">
+              {{ importing ? '导入中…' : '解析并导入 YAML 定义' }}
+            </button>
+            <span v-if="!cabinFiles.length" class="onx-hint">仅支持 .yaml / .yml：可直接解析导入 TBox/ABox/SWRL，也可作为 AI 分析依据</span>
           </div>
 
           <textarea v-model.trim="aiText" class="onx-textarea" :class="{ compact: classes.length }" :rows="classes.length ? 3 : 6" style="margin-top:10px"
@@ -1280,7 +1289,8 @@ import {
   addState, deleteState, addEventDef, updateEventDef, deleteEventDef, addConstraint, updateConstraint, deleteConstraint,
   validateConstraints, addRule, updateRule, deleteRule, testRule, addMapping, addMappingQuiet, deleteMapping,
   commitVersion, releaseVersion, rollbackVersion, diffVersion, aiBlueprint, aiAssemble,
-  aiCommand, aiClassSuggest, aiClassFields, owlCheck, foundryCheck, consistencyCheck, fmtShortTime
+  aiCommand, aiClassSuggest, aiClassFields, owlCheck, foundryCheck, consistencyCheck, fmtShortTime,
+  resetOnto, importOnto
 } from '../../utils/ontoStore'
 
 const p = defineProps({ step: { type: Number, default: 0 } })
@@ -1383,6 +1393,29 @@ const domainGaps = computed(() => {
 async function pickOnto(id) { await selectOnto(Number(id)) }
 async function refresh() { await loadBundle(oid.value); toast('要素已刷新') }
 
+/* ---------- 清空要素、重新开始 ---------- */
+const resetting = ref(false)
+async function resetAll() {
+  if (!oid.value) return
+  const n = classes.value.length
+  if (!window.confirm(`确认清空「${activeOnto?.name || '当前本体'}」的全部要素？\n将删除 ${n} 个业务对象及其属性、关系、约束、规则、事件与映射，本体与版本快照保留（可回滚）。`)) return
+  resetting.value = true
+  try {
+    await resetOnto(oid.value)
+    newClass()
+    selectedName.value = ''
+    blueprint.value = null
+    aiText.value = ''
+    aiIndustry.value = ''
+    emit('step', 0)
+    toast('已清空，可从领域分析重新开始')
+  } catch (e) {
+    toast(e.message || '清空失败', 'err')
+  } finally {
+    resetting.value = false
+  }
+}
+
 /* ---------- 起盘舱 ---------- */
 const cabinSource = ref('text')
 const cabinFiles = ref([])
@@ -1401,17 +1434,42 @@ async function onCabinFiles(e) {
   const list = Array.from(e.target.files || [])
   let merged = ''
   for (const f of list) {
+    if (!/\.ya?ml$/i.test(f.name)) {
+      toast(`仅支持 YAML 文件（.yaml / .yml）：${f.name} 已跳过`, 'warn')
+      continue
+    }
     try {
       const text = await f.text()
-      cabinFiles.value.push({ name: f.name, size: text.length })
+      cabinFiles.value.push({ name: f.name, size: text.length, text, fmt: 'yaml' })
       merged += `\n\n===== ${f.name} =====\n${text}`
     } catch (err) { toast(`读取 ${f.name} 失败`, 'err') }
   }
   if (merged) {
-    aiText.value = (aiText.value + merged).slice(0, 20000)
-    cabinSource.value = 'text'
+    aiText.value = (aiText.value + merged).slice(0, 200000)
+    // YAML 定义文件留在文件视图，便于直接点「解析并导入」
+    if (!cabinDsl.value) cabinSource.value = 'text'
   }
   if (e.target) e.target.value = ''
+}
+
+/* ---------- YAML / TTL 定义文件：直接解析导入为本体要素 ---------- */
+const importing = ref(false)
+const cabinDsl = computed(() => cabinFiles.value.find(f => f.fmt) || null)
+async function importCabinDsl() {
+  const f = cabinDsl.value
+  if (!f || !oid.value) return
+  if (!window.confirm(`将解析「${f.name}」中的 YAML 本体定义：\n· TBox 类 / 对象属性 / 数据属性 → 业务对象、字段与关系\n· SWRL 规则 → 校验与规则\n· ABox 实例 → 个体\n\n同名要素跳过、不覆盖已有。继续导入？`)) return
+  importing.value = true
+  try {
+    await importOnto(oid.value, f.text, 'yaml')
+    // 该文件已作为结构化定义导入，从 AI 分析文本里移除，避免重复分析
+    aiText.value = aiText.value.replace(`\n\n===== ${f.name} =====\n${f.text}`, '')
+    emit('step', 1)
+  } catch (err) {
+    toast(err.message || 'YAML 导入失败', 'err')
+  } finally {
+    importing.value = false
+  }
 }
 function skipAi() {
   manualMode.value = true
@@ -2211,7 +2269,7 @@ async function aiDeriveRules() {
   aiDeriveBusy.value = true
   try {
     const text = `基于已装载的 ${classes.value.length} 个业务对象、${props.value.length} 个字段与 ${rels.value.length} 条关系，` +
-      '推导必要的防呆约束、自动推导规则与触发事件。对象：' + classes.value.slice(0, 12).map(c => c.name).join('、')
+      '推导必要的防呆约束、自动推导规则与触发事件。对象：' + classes.value.map(c => c.name).join('、')
     const bp = await aiBlueprint(oid.value, { industry: activeOnto.value?.name || '', text, mode: 'incremental', scopes: ['constraints', 'rules', 'event_defs'] })
     const sec = (bp && bp.sections) || {}
     const selected = {}

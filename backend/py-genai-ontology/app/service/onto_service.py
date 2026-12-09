@@ -16,7 +16,7 @@ GRAPH_DSN = pg_dsn('genai_graph')
 from fastapi import HTTPException
 
 from app.common.onto_checker import check_ontology
-from app.common.onto_parser import parse_ttl, parse_yaml, to_ttl, to_yaml
+from app.common.onto_parser import parse_ttl, parse_yaml, parse_yaml_any, to_ttl, to_yaml
 from app.common import llm_client
 from app.dto.onto_dto import (AiAssembleIn, AiBlueprintIn, ClassIn, ConstraintIn, EventDefIn, EventIn,
                               IndividualIn, MapIn, PropIn, ReasonIn, RelIn, RuleIn, StateTransitionIn,
@@ -138,6 +138,28 @@ def onto_delete(oid: int) -> None:
     sqls.append(("DELETE FROM tb_onto_version WHERE ontology_id=?", (oid,)))
     sqls.append(("DELETE FROM tb_ontology WHERE id=?", (oid,)))
     db.exec_many(sqls)
+
+
+def onto_reset(oid: int) -> dict:
+    """清空本体要素、重新开始配置：保留本体与空间，先做版本快照以便回滚。"""
+    onto = db.one("SELECT id, name FROM tb_ontology WHERE id=?", (oid,))
+    if not onto:
+        raise HTTPException(404, "本体不存在")
+    cleared = {}
+    for key, table in db.SNAPSHOT_TABLES:
+        row = db.one("SELECT COUNT(*) AS c FROM %s WHERE ontology_id=?" % table, (oid,)) or {}
+        cleared[key] = int(row.get("c") or 0)
+    # 快照保留在版本表里，回滚仍可恢复到清空前
+    db.save_version(oid, "reset_onto", "清空全部要素并重新开始配置")
+    sqls = [("DELETE FROM %s WHERE ontology_id=?" % t, (oid,)) for _, t in db.SNAPSHOT_TABLES]
+    sqls.append(("DELETE FROM tb_onto_def WHERE ontology_id=?", (oid,)))
+    db.exec_many(sqls)
+    # 流程阶段保留骨架，但清掉草案产物，避免 restoreDraft 把旧蓝图带回界面
+    db.run("UPDATE tb_onto_stage SET status=?, artifacts_json=?, gate_json=?, updated_at=? WHERE ontology_id=?",
+           ("未开始", "{}", "{}", _now(), oid))
+    db.audit("ontology", oid, onto.get("name") or "", "reset_onto",
+             "清空要素：" + json.dumps(cleared, ensure_ascii=False))
+    return {"ontology_id": oid, "cleared": cleared}
 
 
 def onto_full(oid: int, limit: int = 0, q: str = "") -> dict:
@@ -273,22 +295,25 @@ def map_delete(mid: int) -> None:
 
 # ========== 导入 / 导出 / 一致性检查（Turtle 与 YAML 双格式） ==========
 def import_onto(body) -> dict:
-    if body.format == "yaml":
-        parsed_fn = parse_yaml
-    elif body.format == "ttl":
-        parsed_fn = parse_ttl
-    else:
-        raise HTTPException(400, "format 仅支持 ttl / yaml")
+    style = body.format
     try:
-        parsed = parsed_fn(body.text)
+        if body.format == "yaml":
+            # 自动识别：OWL 风格（TBox/ABox/SWRL）或简单 DSL
+            parsed, style = parse_yaml_any(body.text)
+        elif body.format == "ttl":
+            parsed = parse_ttl(body.text)
+        else:
+            raise HTTPException(400, "format 仅支持 ttl / yaml")
     except ValueError as e:
         raise HTTPException(400, str(e))
     oid = body.ontologyId
     sqls, n_class, n_rel = [], 0, 0
     for c in parsed["classes"]:
         if not db.one("SELECT id FROM tb_onto_class WHERE ontology_id=? AND name=?", (oid, c["name"])):
-            sqls.append(("INSERT INTO tb_onto_class(ontology_id, name, parent_name, comment) VALUES(?,?,?,?)",
-                         (oid, c["name"], c.get("parent", ""), c["comment"])))
+            sqls.append(("INSERT INTO tb_onto_class(ontology_id, name, parent_name, comment, alias, category)"
+                         " VALUES(?,?,?,?,?,?)",
+                         (oid, c["name"], c.get("parent", ""), c["comment"],
+                          c.get("alias", "") or "", c.get("category", "") or "")))
             n_class += 1
     for r in parsed["rels"]:
         if not db.one("SELECT id FROM tb_onto_rel WHERE ontology_id=? AND name=? AND subj_class=? AND obj_class=?",
@@ -383,6 +408,7 @@ def import_onto(body) -> dict:
     return {"classes": n_class, "rels": n_rel, "props": n_prop, "states": n_state,
             "constraints": n_constraint, "rules": n_rule, "event_defs": n_event,
             "timeline": n_time, "individuals": n_ind, "mappings": n_map,
+            "style": style, "stats": parsed.get("stats") or {},
             "issues": check_ontology(oid)}
 
 
@@ -967,6 +993,10 @@ def _ensure_v2_seed(oid):
     被 Customer / Assessment 等示例约束与规则污染，也避免用户清空后被反复回填。
     """
     if db.one("SELECT id FROM tb_audit_log WHERE target_id=? AND op='v2_seed' LIMIT 1", (oid,)):
+        return
+    # 通过导入（TBox/ABox/SWRL）获得的要素是真实建模结果，不能再混入演示用示例约束
+    if db.one("SELECT id FROM tb_audit_log WHERE target_id=? AND op='import' LIMIT 1", (oid,)):
+        db.audit("ontology", oid, "", "v2_seed", "已导入本体，跳过示例植入")
         return
     has_classes = bool(db.one("SELECT id FROM tb_onto_class WHERE ontology_id=? LIMIT 1", (oid,)))
     db.audit("ontology", oid, "", "v2_seed",
@@ -2084,7 +2114,7 @@ _STAGE_AI_TEMPLATES = {
 }
 
 
-def _ai_extract_terms(text, limit=14):
+def _ai_extract_terms(text, limit=200):
     """术语抽取：显式声明 + 中英对照 + 引号强调 + 高频中文片段，去重后按长度优先。"""
     raw = []
     for m in re.finditer(r"(?:术语|概念|名词|词汇)(?:表)?\s*[:：]?\s*([^\n。；;]{2,160})", text):
@@ -2115,7 +2145,7 @@ def _ai_extract_terms(text, limit=14):
     return (keep or out)[:limit] or ["领域对象", "业务规则"]
 
 
-def _ai_extract_roles(text, limit=8):
+def _ai_extract_roles(text, limit=100):
     raw = []
     m = re.search(r"(?:角色|用户|人员|参与者|干系人|actor)\s*(?:包括|包含|：|:|有|如下)?\s*([^\n。；;]{2,120})", text, re.I)
     if m:
@@ -2130,7 +2160,7 @@ def _ai_extract_roles(text, limit=8):
     return out[:limit]
 
 
-def _ai_extract_relations(text, limit=8):
+def _ai_extract_relations(text, limit=200):
     out = []
     for m in re.finditer(r"([\u4e00-\u9fa5A-Za-z0-9_]{2,12})\s*(?:与|和|跟)\s*([\u4e00-\u9fa5A-Za-z0-9_]{2,12})\s*(?:有关|相关|关联|有关系|存在关系)", text):
         out.append("%s ↔ %s（关联）" % (m.group(1), m.group(2)))
@@ -2231,7 +2261,7 @@ def _ai_analyze_llm(raw, tpl, key, api_key, model):
     if not isinstance(data, dict):
         raise llm_client.LlmError("模型输出不是 JSON 对象")
 
-    def _strs(value, limit):
+    def _strs(value, limit=None):
         if not isinstance(value, list):
             return []
         out = []
@@ -2246,10 +2276,10 @@ def _ai_analyze_llm(raw, tpl, key, api_key, model):
     except (TypeError, ValueError):
         conf = 0.0
     return {
-        "terms": _strs(data.get("terms"), 14),
-        "roles": _strs(data.get("roles"), 8),
+        "terms": _strs(data.get("terms")),
+        "roles": _strs(data.get("roles")),
         "relations": _strs(data.get("relations"), 8),
-        "goals": _strs(data.get("goals"), 6),
+        "goals": _strs(data.get("goals")),
         "description": str(data.get("description") or "")[:400],
         "confidence": max(0.0, min(1.0, conf)),
     }
@@ -2265,13 +2295,13 @@ def _ai_blueprint_llm(raw, industry, api_key, model):
         '"fields":[{"className":"对象名","name":"字段名","dataType":"xsd:string","comment":"20 字内说明"}],'
         '"rules":[{"name":"规则名","swrl":"Class(?x) ^ prop(?x,?v) -> Conclusion(?x)"}],'
         '"goals":["建模目标"],"boundary":"80 字以内的领域边界说明","confidence":0.0}'
-        "。要求：只输出 JSON，不要解释；数组最多 12 项、去重、中文；"
+        "。要求：只输出 JSON，不要解释；数组按实际要素输出、去重、中文、勿人为截断或凑数；"
         "classes 必须覆盖 terms 的核心对象；fields 的 className 必须是 classes 中的对象；"
         "rules 的 swrl 必须含 -> 且前后都有原子；confidence 取 0~1。"
     ) % (("行业：" + industry) if industry else "行业未指定")
     data = llm_client.chat_json(
         [{"role": "system", "content": system}, {"role": "user", "content": raw}],
-        api_key=api_key, model=model, temperature=0.2, max_tokens=1600,
+        api_key=api_key, model=model, temperature=0.2, max_tokens=4096,
     )
     if not isinstance(data, dict):
         raise llm_client.LlmError("模型输出不是 JSON 对象")
@@ -2286,13 +2316,13 @@ def _ai_blueprint_llm(raw, industry, api_key, model):
                 out.append(s[:80])
         return out[:limit]
 
-    def _dicts(value, limit):
+    def _dicts(value, limit=None):
         if not isinstance(value, list):
             return []
         return [x for x in value if isinstance(x, dict)][:limit]
 
     relations = []
-    for item in (data.get("relations") or [])[:10]:
+    for item in (data.get("relations") or []):
         if isinstance(item, str):
             if item.strip():
                 relations.append(item.strip()[:80])
@@ -2306,7 +2336,7 @@ def _ai_blueprint_llm(raw, industry, api_key, model):
             relations.append("%s —%s→ %s" % (subj, rel or "关联", obj))
 
     classes, seen = [], set()
-    for item in _dicts(data.get("classes"), 14):
+    for item in _dicts(data.get("classes")):
         name = str(item.get("name") or "").strip()[:40]
         if not name or name in seen:
             continue
@@ -2314,7 +2344,7 @@ def _ai_blueprint_llm(raw, industry, api_key, model):
         classes.append({"name": name, "comment": str(item.get("comment") or "").strip()[:120]})
 
     fields = []
-    for item in _dicts(data.get("fields"), 40):
+    for item in _dicts(data.get("fields")):
         cls = str(item.get("className") or "").strip()[:40]
         name = str(item.get("name") or "").strip()[:40]
         if not cls or not name:
@@ -2326,7 +2356,7 @@ def _ai_blueprint_llm(raw, industry, api_key, model):
                        "comment": str(item.get("comment") or "").strip()[:80]})
 
     rules = []
-    for item in _dicts(data.get("rules"), 6):
+    for item in _dicts(data.get("rules")):
         name = str(item.get("name") or "").strip()[:60]
         swrl = str(item.get("swrl") or "").strip()[:400]
         if not name or ("->" not in swrl and "→" not in swrl):
@@ -2340,7 +2370,7 @@ def _ai_blueprint_llm(raw, industry, api_key, model):
     return {
         "terms": _strs(data.get("terms"), 14),
         "roles": _strs(data.get("roles"), 8),
-        "relations": relations[:8],
+        "relations": relations,
         "goals": _strs(data.get("goals"), 6),
         "classes": classes,
         "fields": fields,
@@ -2438,11 +2468,11 @@ def _build_blueprint_sections(oid, body, terms, roles, relations, goals, extra=N
     llm_classes = [c for c in (extra.get("classes") or []) if c.get("name")]
     class_defs = {c["name"]: (c.get("comment") or "") for c in llm_classes}
     if llm_classes:
-        classes = [c["name"] for c in llm_classes][:12]
+        classes = [c["name"] for c in llm_classes]
     else:
-        classes = [str(t).strip() for t in (terms or []) if str(t).strip()][:12]
+        classes = [str(t).strip() for t in (terms or []) if str(t).strip()]
     if not classes:
-        classes = _industry_terms(body.industry)[:12]
+        classes = _industry_terms(body.industry)
 
     sec = {k: [] for k in _BP_SECTION_ORDER}
 
@@ -2455,7 +2485,7 @@ def _build_blueprint_sections(oid, body, terms, roles, relations, goals, extra=N
 
     known = set(classes)
     llm_fields = [f for f in (extra.get("fields") or [])
-                  if f.get("className") in known and f.get("name")][:60]
+                  if f.get("className") in known and f.get("name")]
     if llm_fields:
         for i, f in enumerate(llm_fields, 1):
             sec["properties"].append({
@@ -2498,21 +2528,21 @@ def _build_blueprint_sections(oid, body, terms, roles, relations, goals, extra=N
             "cardinality": "many", "nullable": True, "comment": "AI 推荐关系，待复核",
         })
 
-    for i, rel in enumerate(sec["relations"][:5], 1):
+    for i, rel in enumerate(sec["relations"], 1):
         sec["constraints"].append({
             "id": _bp_id("con", i), "name": "%s 基数约束" % (rel.get("name") or "关系"),
             "ctype": "Cardinality", "severity": "Violation", "ok": True,
             "expr": "%s.%s minCount 1" % (rel.get("subjClass") or "Subject", rel.get("name") or "rel"),
         })
 
-    for i, name in enumerate(classes[:6], 1):
+    for i, name in enumerate(classes, 1):
         sec["event_defs"].append({
             "id": _bp_id("ev", i), "name": "%s状态变更" % name, "className": name,
             "triggerType": "状态迁移", "timeSemantics": "Instant", "payload": "[]",
             "description": "AI 推荐事件定义，待复核",
         })
 
-    llm_rules = [r for r in (extra.get("rules") or []) if r.get("name") and r.get("swrl")][:6]
+    llm_rules = [r for r in (extra.get("rules") or []) if r.get("name") and r.get("swrl")]
     if llm_rules:
         for i, r in enumerate(llm_rules, 1):
             sec["rules"].append({
@@ -2527,7 +2557,7 @@ def _build_blueprint_sections(oid, body, terms, roles, relations, goals, extra=N
             "priority": "P1", "enabled": True, "action_json": "{}", "valid_interval_id": 0,
         })
 
-    for i, name in enumerate(classes[:3], 1):
+    for i, name in enumerate(classes, 1):
         sec["test_individuals"].append({
             "id": _bp_id("ind_p", i), "iri": "urn:onto:test:%s:positive" % i,
             "type_name": name, "props": "{}", "note": "合规正例",

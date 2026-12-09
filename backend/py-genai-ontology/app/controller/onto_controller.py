@@ -80,6 +80,11 @@ def create_routers(service) -> APIRouter:
         service.onto_delete(oid)
         return {"code": 0}
 
+    @router.post("/api/onto/ontologies/{oid}/reset")
+    async def reset_onto(oid: int):
+        """清空该本体的全部要素（保留本体与版本快照），用于重新开始配置。"""
+        return {"code": 0, "data": service.onto_reset(oid)}
+
     # ========== DTS 金融交易本体（9+2 要素 + 7 阶段） ==========
     @router.get("/api/onto/dts/stats")
     async def dts_stats():

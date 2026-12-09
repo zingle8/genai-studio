@@ -392,6 +392,24 @@ def import_onto(body) -> dict:
         sqls.append(("INSERT INTO tb_onto_individual(ontology_id,iri,type_name,props,check_result,note) VALUES(?,?,?,?,?,?)",
                      (oid, x["iri"], x["type"], x["props"], "待校验", x["note"])))
         n_ind += 1
+    # 业务流程（Process / ProcessStep 实例）
+    n_proc = n_step = 0
+    for p in parsed.get("processes") or []:
+        if db.one("SELECT id FROM tb_onto_process WHERE ontology_id=? AND code=?", (oid, p["code"])):
+            continue
+        db.run("INSERT INTO tb_onto_process(ontology_id,code,name,comment,step_count) VALUES(?,?,?,?,?)",
+               (oid, p["code"], p["name"], p["comment"], len(p["steps"])))
+        row = db.one("SELECT id FROM tb_onto_process WHERE ontology_id=? AND code=?", (oid, p["code"]))
+        pid = (row or {}).get("id")
+        if not pid:
+            continue
+        n_proc += 1
+        for s in p["steps"]:
+            db.run("INSERT INTO tb_onto_process_step(ontology_id,process_id,step_no,code,name,actor,input,output,class_name,description) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   (oid, pid, s["no"], s["code"], s["name"], s["actor"], s["input"], s["output"],
+                    s["class_name"], s["description"]))
+            n_step += 1
     # 物理映射
     n_map = 0
     for m in parsed.get("mappings") or []:
@@ -404,12 +422,23 @@ def import_onto(body) -> dict:
     db.exec_many(sqls)
     db.save_version(oid, "import",
                     f"导入{body.format}：{n_class} 类 / {n_rel} 关系 / {n_prop} 字段 / {n_state} 状态 / "
-                    f"{n_constraint} 约束 / {n_rule} 规则 / {n_event} 事件 / {n_time} 时间窗 / {n_ind} 个体 / {n_map} 映射")
+                    f"{n_constraint} 约束 / {n_rule} 规则 / {n_event} 事件 / {n_time} 时间窗 / {n_ind} 个体 / "
+                    f"{n_proc} 流程（{n_step} 步） / {n_map} 映射")
     return {"classes": n_class, "rels": n_rel, "props": n_prop, "states": n_state,
             "constraints": n_constraint, "rules": n_rule, "event_defs": n_event,
-            "timeline": n_time, "individuals": n_ind, "mappings": n_map,
+            "timeline": n_time, "individuals": n_ind, "processes": n_proc,
+            "process_steps": n_step, "mappings": n_map,
             "style": style, "stats": parsed.get("stats") or {},
             "issues": check_ontology(oid)}
+
+
+def onto_processes(oid: int) -> list:
+    """本体的业务流程及其步骤（YAML 导入的 Process / ProcessStep）。"""
+    procs = db.rows("SELECT * FROM tb_onto_process WHERE ontology_id=? ORDER BY id", (oid,))
+    steps = db.rows("SELECT * FROM tb_onto_process_step WHERE ontology_id=? ORDER BY step_no, id", (oid,))
+    for p in procs:
+        p["steps"] = [s for s in steps if s["process_id"] == p["id"]]
+    return procs
 
 
 def export_onto(oid: int, format: str = "ttl") -> dict:
@@ -1023,7 +1052,7 @@ def _ensure_v2_seed(oid):
         for row in DEFAULT_TEMPORAL:
             db.run("INSERT INTO tb_onto_temporal(ontology_id,name,ttype,rel,owner,pos,width) VALUES(?,?,?,?,?,?,?)", (oid,) + row)
     if not db.one("SELECT id FROM tb_onto_version WHERE ontology_id=? AND label ~ '^v[0-9]'::text LIMIT 1", (oid,)):
-        snap = json.dumps(db.snapshot(oid), ensure_ascii=False)
+        snap = json.dumps(db.snapshot(oid), ensure_ascii=False, default=str)
         for label, env, state, note, created in DEFAULT_VERSIONS:
             no = (db.one("SELECT COALESCE(MAX(version_no),0) m FROM tb_onto_version WHERE ontology_id=?", (oid,)) or {}).get("m") or 0
             db.run("INSERT INTO tb_onto_version(ontology_id,version_no,op,note,snapshot,created_at,label,env,state,commit_note) "
@@ -1360,7 +1389,7 @@ def version_commit(oid, body):
     no = (db.one("SELECT COALESCE(MAX(version_no),0) m FROM tb_onto_version WHERE ontology_id=?", (oid,)) or {}).get("m") or 0
     db.run("INSERT INTO tb_onto_version(ontology_id,version_no,op,note,snapshot,created_at,label,env,state,commit_note) "
            "VALUES(?,?,?,?,?,?,?,?,?,?)",
-           (oid, no + 1, "commit_version", note, json.dumps(db.snapshot(oid), ensure_ascii=False),
+           (oid, no + 1, "commit_version", note, json.dumps(db.snapshot(oid), ensure_ascii=False, default=str),
             _now(), label, "staging", "验证中", note))
     _event(oid, "VersionCommitted", "版本事件", "提交版本 " + label + " → 测试环境", severity="ok")
     db.audit("version", oid, label, "commit_version", note + " · → 测试环境")

@@ -219,6 +219,7 @@
           <i>{{ classes.length ? '在现有本体上增量扩充' : '从零生成配置' }}</i>
           <span class="onx-grow"></span>
           <span v-if="classes.length" class="onx-chip green">已装载 {{ classes.length }} 对象</span>
+          <span v-if="processFlows.length" class="onx-chip green">{{ processFlows.length }} 个业务流程</span>
         </div>
         <div class="onx-card-b">
           <div class="onx-toolbar">
@@ -285,6 +286,33 @@
           </div>
           <div v-if="domainGaps.length" class="onx-checks" style="margin-top:10px">
             <div v-for="(g, i) in domainGaps" :key="i" class="onx-check warn"><span class="ic">!</span><span>{{ g }}</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="processFlows.length" class="onx-card">
+        <div class="onx-card-h wrap">
+          <span><OnxIcon name="layers" :size="14" />业务流程</span><i>{{ processFlows.length }} 个流程</i>
+          <span class="onx-grow"></span>
+          <span class="onx-hint">来自 YAML 的 Process / ProcessStep 实例，按 stepNo 排序</span>
+        </div>
+        <div class="onx-card-b">
+          <div v-for="p in processFlows" :key="p.id" class="onx-flow">
+            <div class="onx-flow-h">
+              <b>{{ p.name }}</b>
+              <span class="onx-faint">{{ p.code }} · {{ p.step_count }} 步</span>
+            </div>
+            <div class="onx-flow-steps">
+              <template v-for="(s, i) in p.steps" :key="s.id">
+                <div class="onx-flow-step">
+                  <em>{{ s.step_no || i + 1 }}</em>
+                  <b>{{ s.name || s.class_name || '步骤' }}</b>
+                  <span v-if="s.actor">{{ s.actor }}</span>
+                  <small v-if="s.input || s.output">{{ s.input || '—' }} → {{ s.output || '—' }}</small>
+                </div>
+                <span v-if="i < p.steps.length - 1" class="onx-flow-arrow">›</span>
+              </template>
+            </div>
           </div>
         </div>
       </div>
@@ -1282,7 +1310,7 @@ import OntoGraph from './OntoGraph.vue'
 import OnxIcon from './OnxIcon.vue'
 import {
   oid, ontos, loading, classes, rels, props, states, eventDefs, constraints, rules,
-  mappings, versions, defs, events, timeline, checkIssues, stages, activeOnto,
+  mappings, versions, defs, events, timeline, checkIssues, stages, activeOnto, processFlows,
   propsByClass, statesByClass, relsByClass, classTree, classNames,
   selectOnto, loadBundle, toast,
   addClass, updateClass, deleteClass, addRel, updateRel, deleteRel, addProp, updateProp, deleteProp,

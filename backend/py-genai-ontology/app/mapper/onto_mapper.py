@@ -562,6 +562,8 @@ SNAPSHOT_TABLES = (
     ("timeline", "tb_onto_temporal"),
     ("mappings", "tb_onto_mapping"),
     ("individuals", "tb_onto_individual"),
+    ("processes", "tb_onto_process"),
+    ("processSteps", "tb_onto_process_step"),
 )
 
 
@@ -642,7 +644,7 @@ def save_version(oid, op, note=""):
     last = one("SELECT MAX(version_no) m FROM tb_onto_version WHERE ontology_id=?", (oid,))
     no = (last["m"] or 0) + 1
     run("INSERT INTO tb_onto_version(ontology_id, version_no, op, note, snapshot, created_at) VALUES(?,?,?,?,?,?)",
-        (oid, no, op, note, json.dumps(snapshot(oid), ensure_ascii=False),
+        (oid, no, op, note, json.dumps(snapshot(oid), ensure_ascii=False, default=str),
          time.strftime("%Y-%m-%d %H:%M:%S")))
     bump_version(oid)
     tmap = {"ontology": "ontology", "class": "class", "rel": "rel", "mapping": "mapping"}
@@ -654,7 +656,7 @@ def save_version(oid, op, note=""):
 
 def init_v2_schema():
     """启动 ensure：执行 sql/ 下的 V2 幂等建表脚本（兼容存量库）"""
-    for name in ('v2_modules.sql', 'v2_edit.sql', 'v2_ai_analysis.sql', 'v3_partner_of.sql', 'v3_event_def_fields.sql'):
+    for name in ('v2_modules.sql', 'v2_edit.sql', 'v2_ai_analysis.sql', 'v3_partner_of.sql', 'v3_event_def_fields.sql', 'v4_process.sql'):
         path = os.path.join(os.path.dirname(__file__), '..', '..', 'sql', name)
         if os.path.exists(path):
             with open(path, encoding='utf-8') as f:

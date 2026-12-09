@@ -223,6 +223,110 @@ def _is_owl_yaml_doc(doc):
     return isinstance(doc, dict) and isinstance(doc.get("classes"), dict)
 
 
+def _parse_processes(doc, classes, individuals):
+    """从 YAML 中抽取业务流程，供建模流水线展示。
+
+    兼容两种写法：
+      1) 显式 processes: {code: {name, steps: [{no, name, actor, input, output}]}}
+      2) OWL 风格 ABox：个体 type 继承 Process / ProcessStep，流程用 comprises 关联步骤，
+         步骤用 stepNo / stepName / actor / input / output 描述。
+    """
+    def _int(v):
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            return 0
+
+    out = []
+    explicit = doc.get("processes")
+    if isinstance(explicit, dict) and explicit:
+        for code, p in explicit.items():
+            p = p if isinstance(p, dict) else {}
+            steps = []
+            for i, s in enumerate(p.get("steps") or []):
+                s = s if isinstance(s, dict) else {}
+                steps.append({
+                    "code": str(s.get("code") or s.get("id") or ("S%d" % (i + 1))),
+                    "no": _int(s.get("no") or s.get("stepNo") or (i + 1)),
+                    "name": str(s.get("name") or s.get("label") or ""),
+                    "actor": str(s.get("actor") or ""),
+                    "input": str(s.get("input") or ""),
+                    "output": str(s.get("output") or ""),
+                    "class_name": str(s.get("type") or ""),
+                    "description": str(s.get("description") or s.get("desc") or ""),
+                })
+            if steps:
+                out.append({
+                    "code": str(p.get("id") or code),
+                    "name": str(p.get("name") or p.get("label") or p.get("id") or code),
+                    "comment": str(p.get("comment") or p.get("description") or ""),
+                    "steps": steps,
+                })
+        if out:
+            return out
+
+    parent_of = {c["name"]: (c.get("parent") or "") for c in classes}
+
+    def _is_a(name, target):
+        seen = set()
+        while name and name not in seen:
+            if name == target:
+                return True
+            seen.add(name)
+            name = parent_of.get(name, "")
+        return False
+
+    items = {}
+    for x in individuals:
+        try:
+            payload = json.loads(x.get("props") or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        items[x["iri"]] = {"type": x.get("type") or "",
+                           "props": payload.get("props") or {},
+                           "rels": payload.get("rels") or {}}
+
+    step_items = {k: v for k, v in items.items()
+                  if _is_a(v["type"], "ProcessStep") or "stepNo" in (v["props"] or {})}
+    proc_items = {k: v for k, v in items.items()
+                  if k not in step_items and (
+                      (_is_a(v["type"], "Process") and not _is_a(v["type"], "ProcessStep"))
+                      or "comprises" in (v["rels"] or {}))}
+    single = len(proc_items) == 1
+
+    def _step(code, it):
+        sp = it["props"] or {}
+        return {
+            "code": code,
+            "no": _int(sp.get("stepNo") or sp.get("no") or 0),
+            "name": str(sp.get("stepName") or sp.get("name") or ""),
+            "actor": str(sp.get("actor") or ""),
+            "input": str(sp.get("input") or ""),
+            "output": str(sp.get("output") or ""),
+            "class_name": it["type"],
+            "description": str(sp.get("description") or sp.get("desc") or ""),
+        }
+
+    for code, p in proc_items.items():
+        members = (p["rels"] or {}).get("comprises") or []
+        if isinstance(members, str):
+            members = [members]
+        pairs = [(m, items[m]) for m in members if m in items]
+        if not pairs and single:
+            pairs = list(step_items.items())
+        steps = [_step(c, it) for c, it in pairs]
+        if not steps:
+            continue
+        steps.sort(key=lambda s: (s["no"] or 0))
+        name = str((p["props"] or {}).get("processName") or (p["props"] or {}).get("name") or code)
+        out.append({"code": code, "name": name,
+                    "comment": str((p["props"] or {}).get("description") or name),
+                    "steps": steps})
+    return out
+
+
 def parse_owl_yaml(text):
     """解析 OWL 风格 YAML（TBox/ABox/SWRL）为 import_onto 可消费的统一结构。"""
     try:
@@ -296,17 +400,22 @@ def parse_owl_yaml(text):
             "note": str(x.get("label") or "ABox 实例"),
         })
 
+    processes = _parse_processes(doc, classes, individuals)
+
     stats = {
         "style": "owl",
         "classes": len(classes), "objectProperties": len(rels),
         "datatypeProperties": len(props), "rules": len(rules),
         "executableRules": executable, "individuals": len(individuals),
+        "processes": len(processes),
+        "processSteps": sum(len(p["steps"]) for p in processes),
         "skippedObjectProperties": rel_skipped,
     }
     return {
         "classes": classes, "rels": rels, "props": props,
         "states": [], "constraints": [], "rules": rules,
-        "event_defs": [], "timeline": [], "individuals": individuals, "mappings": [],
+        "event_defs": [], "timeline": [], "individuals": individuals,
+        "processes": processes, "mappings": [],
         "stats": stats,
     }
 

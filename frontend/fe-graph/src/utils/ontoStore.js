@@ -97,6 +97,7 @@ export const constraints = ref([])
 export const rules = ref([])
 export const events = ref([])
 export const individuals = ref([])
+export const processFlows = ref([])
 export const timeline = ref([])
 export const versions = ref([])
 export const stages = ref([])
@@ -179,13 +180,14 @@ export async function loadBundle(id = oid.value) {
     props.value = []; states.value = []; eventDefs.value = []
     constraints.value = []; rules.value = []; events.value = []
     individuals.value = []; timeline.value = []; versions.value = []
+    processFlows.value = []
     stages.value = []; defs.value = []; checkIssues.value = []
   }
   if (!id) return
   loading.value = true
   const safe = (p) => p.catch(() => null)
   try {
-    const [f, pr, st, ed, cs, rs, ev, iv, tl, vs, sg, df, ck] = await Promise.all([
+    const [f, pr, st, ed, cs, rs, ev, iv, tl, vs, sg, df, ck, pf] = await Promise.all([
       safe(ontoReq(`/api/onto/v2/${id}/full`)),
       safe(ontoReq(`/api/onto/v2/${id}/props`)),
       safe(ontoReq(`/api/onto/v2/${id}/state-transitions`)),
@@ -198,7 +200,8 @@ export async function loadBundle(id = oid.value) {
       safe(ontoReq(`/api/onto/v2/${id}/versions`)),
       safe(ontoReq(`/api/onto/v2/${id}/stages/overview`)),
       safe(ontoReq(`/api/onto/v2/${id}/defs`)),
-      safe(ontoReq(`/api/onto/v2/${id}/check`))
+      safe(ontoReq(`/api/onto/v2/${id}/check`)),
+      safe(ontoReq(`/api/onto/v2/${id}/processes`))
     ])
     full.value = f || { ontology: null, classes: [], rels: [], mappings: [], totals: {} }
     props.value = pr || []
@@ -213,6 +216,7 @@ export async function loadBundle(id = oid.value) {
     stages.value = sg || []
     defs.value = df || []
     checkIssues.value = ck || []
+    processFlows.value = pf || []
   } finally {
     loading.value = false
   }
@@ -298,8 +302,9 @@ export async function importOnto(ontologyId, text, format = 'ttl') {
   const st = n.stats || {}
   if (st.style === 'owl') {
     const exec = Number(st.executableRules) > 0 ? `（${st.executableRules} 条可执行）` : ''
+    const flow = Number(st.processes) > 0 ? ` · ${st.processes} 流程（${st.processSteps} 步）` : ''
     toast(`导入完成：${st.classes} 类 · ${st.objectProperties} 对象属性 · ${st.datatypeProperties} 数据属性 · ` +
-      `${st.rules} 规则${exec} · ${st.individuals} 实例`, 'ok')
+      `${st.rules} 规则${exec} · ${st.individuals} 实例${flow}`, 'ok')
     return data
   }
   const parts = [['classes', '对象'], ['rels', '关系'], ['props', '字段'], ['states', '状态'],

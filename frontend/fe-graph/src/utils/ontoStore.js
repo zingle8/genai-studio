@@ -295,8 +295,8 @@ export async function resetOnto(id = oid.value) {
   return data
 }
 
-export async function importOnto(ontologyId, text, format = 'ttl') {
-  const data = await ontoReq('/api/onto/v2/import', { method: 'POST', body: { ontologyId, text, format } })
+export async function importOnto(ontologyId, text, format = 'ttl', mode = 'merge') {
+  const data = await ontoReq('/api/onto/v2/import', { method: 'POST', body: { ontologyId, text, format, mode } })
   await Promise.all([loadBundle(ontologyId), loadOntos()])
   const n = data || {}
   const st = n.stats || {}

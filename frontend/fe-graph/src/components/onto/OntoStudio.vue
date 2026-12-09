@@ -239,7 +239,7 @@
             <button v-if="cabinDsl" class="onx-btn xs primary" :disabled="importing" @click="importCabinDsl">
               {{ importing ? '导入中…' : '解析并导入 YAML 定义' }}
             </button>
-            <span v-if="!cabinFiles.length" class="onx-hint">仅支持 .yaml / .yml：可直接解析导入 TBox/ABox/SWRL，也可作为 AI 分析依据</span>
+            <span v-if="!cabinFiles.length" class="onx-hint">仅支持 .yaml / .yml：按文件内容重建本体（TBox + ABox + SWRL + 流程），不做增量合并</span>
           </div>
 
           <textarea v-model.trim="aiText" class="onx-textarea" :class="{ compact: classes.length }" :rows="classes.length ? 3 : 6" style="margin-top:10px"
@@ -1486,10 +1486,10 @@ const cabinDsl = computed(() => cabinFiles.value.find(f => f.fmt) || null)
 async function importCabinDsl() {
   const f = cabinDsl.value
   if (!f || !oid.value) return
-  if (!window.confirm(`将解析「${f.name}」中的 YAML 本体定义：\n· TBox 类 / 对象属性 / 数据属性 → 业务对象、字段与关系\n· SWRL 规则 → 校验与规则\n· ABox 实例 → 个体\n\n同名要素跳过、不覆盖已有。继续导入？`)) return
+  if (!window.confirm(`将以「${f.name}」为准重建本体的全部要素：\n· TBox 类 / 对象属性 / 数据属性 → 业务对象、字段与关系\n· SWRL 规则 → 校验与规则\n· ABox 实例 / Process 流程 → 个体与业务流程\n\n当前本体的已有要素会先清空（自动存版本快照，可回滚），导入结果与文件完全一致。继续？`)) return
   importing.value = true
   try {
-    await importOnto(oid.value, f.text, 'yaml')
+    await importOnto(oid.value, f.text, 'yaml', 'replace')
     // 该文件已作为结构化定义导入，从 AI 分析文本里移除，避免重复分析
     aiText.value = aiText.value.replace(`\n\n===== ${f.name} =====\n${f.text}`, '')
     emit('step', 1)

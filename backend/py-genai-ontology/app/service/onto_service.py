@@ -307,6 +307,13 @@ def import_onto(body) -> dict:
     except ValueError as e:
         raise HTTPException(400, str(e))
     oid = body.ontologyId
+    mode = str(getattr(body, "mode", "") or "merge").lower()
+    if mode == "replace":
+        # 以文件为准重建：先存快照（可通过版本回滚），再清空当前要素，
+        # 保证导入结果 = YAML 里的内容，不与存量数据合并
+        db.save_version(oid, "import_replace", "按 YAML 重建前自动快照")
+        db.exec_many([("DELETE FROM %s WHERE ontology_id=?" % t, (oid,))
+                      for _, t in db.SNAPSHOT_TABLES])
     sqls, n_class, n_rel = [], 0, 0
     for c in parsed["classes"]:
         if not db.one("SELECT id FROM tb_onto_class WHERE ontology_id=? AND name=?", (oid, c["name"])):
@@ -421,13 +428,14 @@ def import_onto(body) -> dict:
         n_map += 1
     db.exec_many(sqls)
     db.save_version(oid, "import",
-                    f"导入{body.format}：{n_class} 类 / {n_rel} 关系 / {n_prop} 字段 / {n_state} 状态 / "
+                    f"导入{body.format}（{'按文件重建' if mode == 'replace' else '同名跳过合并'}）："
+                    f"{n_class} 类 / {n_rel} 关系 / {n_prop} 字段 / {n_state} 状态 / "
                     f"{n_constraint} 约束 / {n_rule} 规则 / {n_event} 事件 / {n_time} 时间窗 / {n_ind} 个体 / "
                     f"{n_proc} 流程（{n_step} 步） / {n_map} 映射")
     return {"classes": n_class, "rels": n_rel, "props": n_prop, "states": n_state,
             "constraints": n_constraint, "rules": n_rule, "event_defs": n_event,
             "timeline": n_time, "individuals": n_ind, "processes": n_proc,
-            "process_steps": n_step, "mappings": n_map,
+            "process_steps": n_step, "mappings": n_map, "mode": mode,
             "style": style, "stats": parsed.get("stats") or {},
             "issues": check_ontology(oid)}
 

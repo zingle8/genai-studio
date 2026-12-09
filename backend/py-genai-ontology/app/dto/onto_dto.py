@@ -51,6 +51,7 @@ class ImportIn(BaseModel):
     ontologyId: int
     text: str
     format: str = "ttl"            # ttl / yaml
+    mode: str = "merge"            # merge=同名跳过增量合并 / replace=清空后按文件重建
 
 
 # ===== V2 本体工作台：推理 / SHACL / SWRL / 版本管道 =====

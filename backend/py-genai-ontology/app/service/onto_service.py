@@ -102,6 +102,12 @@ def space_delete(sid: int) -> None:
 def onto_list() -> list:
     return db.rows("SELECT o.*, (SELECT COUNT(*) FROM tb_onto_class c WHERE c.ontology_id=o.id) AS class_count,"
                    " (SELECT COUNT(*) FROM tb_onto_rel r WHERE r.ontology_id=o.id) AS rel_count,"
+                   " (SELECT COUNT(*) FROM tb_onto_prop p WHERE p.ontology_id=o.id) AS prop_count,"
+                   " (SELECT COUNT(*) FROM tb_onto_state_transition st WHERE st.ontology_id=o.id) AS state_count,"
+                   " (SELECT COUNT(*) FROM tb_onto_constraint ct WHERE ct.ontology_id=o.id) AS constraint_count,"
+                   " (SELECT COUNT(*) FROM tb_onto_rule ru WHERE ru.ontology_id=o.id) AS rule_count,"
+                   " (SELECT COUNT(*) FROM tb_onto_mapping mp WHERE mp.ontology_id=o.id) AS mapping_count,"
+                   " (SELECT COUNT(*) FROM tb_onto_event_def ed WHERE ed.ontology_id=o.id) AS event_count,"
                    " (SELECT s.name FROM tb_onto_space s WHERE s.id=o.space_id) AS space_name"
                    " FROM tb_ontology o ORDER BY o.id DESC")
 

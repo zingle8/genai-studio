@@ -4,7 +4,7 @@
     <header class="onx-top">
       <div class="onx-brand">
         <h1>本体图谱</h1>
-        <span class="onx-brand-meta">
+        <span class="onx-brand-meta" title="全部本体汇总">
           {{ spaces.length }} 空间 · {{ ontos.length }} 本体 · {{ totalObjects }} 业务对象 · {{ totalRules }} 规则
         </span>
       </div>
@@ -58,7 +58,7 @@ import OntoQuery from '../components/onto/OntoQuery.vue'
 import OntoCreateModal from '../components/onto/OntoCreateModal.vue'
 import '../assets/onto-next.css'
 import {
-  boot, loading, booting, spaces, ontos, totalObjects, rules, toasts,
+  boot, loading, booting, spaces, ontos, totalObjects, toasts,
   reloadAll, selectOnto
 } from '../utils/ontoStore'
 
@@ -73,12 +73,12 @@ const tab = ref('overview')
 const studioStep = ref(0)
 const showCreate = ref(false)
 
-const totalRules = computed(() => rules.value.length)
+const totalRules = computed(() => ontos.value.reduce((s, o) => s + (o.rule_count || 0), 0))
 
 function badge(key) {
   if (key === 'library') return ontos.value.length || ''
   if (key === 'studio') return totalObjects.value || ''
-  if (key === 'query') return rules.value.length || ''
+  if (key === 'query') return totalRules.value || ''
   return ''
 }
 

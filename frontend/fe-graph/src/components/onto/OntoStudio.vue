@@ -1013,13 +1013,13 @@
                     {{ e.name }}
                     <span class="onx-chip">{{ e.trigger_type }}</span>
                     <span class="onx-chip">{{ e.time_semantics === 'Interval' ? '区间' : '时点' }}</span>
-                    <span class="onx-chip" :class="{ green: eventMapped(e) }">{{ eventMapped(e) ? '已映射' : '未映射' }}</span>
+                    <span class="onx-chip" :class="{ green: eventMapped(e) }">{{ eventMapped(e) ? '已映射 · ' + mappedNodeCount(e) + ' 节点' : '未映射' }}</span>
                   </div>
                   <div class="onx-item-s">
                     {{ e.class_name || '不限对象' }} ·
                     触发字段 {{ eventPropNames(e).join('、') || '未指定' }} ·
                     生效时间 {{ e.time_field || (e.time_semantics === 'Interval' ? '按区间计算' : '即时触发') }} ·
-                    图节点 {{ e.graph_node || '未绑定' }}
+                    图节点 {{ eventNodeLabel(e) }}
                   </div>
                   <div v-if="e.cond_expr" class="onx-code" style="margin-top:4px">{{ e.cond_expr }}</div>
                   <div v-if="e.description" class="onx-item-s onx-faint">{{ e.description }}</div>
@@ -1096,52 +1096,63 @@
                 <input v-model.trim="eventForm.description" class="onx-input" placeholder="事件用途、判定口径、消费方等" />
               </div>
               <div class="onx-field full">
-                <label>关系映射（事件 ⇄ 图节点实体）</label>
-                <div class="onx-map">
-                  <div class="onx-map-node">
-                    <b>{{ eventForm.name || '事件' }}</b>
-                    <span v-for="(r, i) in eventForm.propMap" :key="'e' + i" class="onx-map-prop">{{ r.eventProp || '—' }}</span>
+                <label>关系映射（事件 ⇄ 图节点实体，可绑定多个）</label>
+                <div v-for="(nm, ni) in eventForm.nodeMaps" :key="'nm' + ni"
+                     class="onx-map-wrap" :class="{ on: eventNodeMapped(nm) }">
+                  <div class="onx-map">
+                    <div class="onx-map-node">
+                      <b>{{ eventForm.name || '事件' }}</b>
+                      <span v-for="(r, i) in nm.props" :key="'e' + i" class="onx-map-prop">{{ r.eventProp || '—' }}</span>
+                    </div>
+                    <div class="onx-map-link">⇄</div>
+                    <div class="onx-map-node">
+                      <b>{{ nm.graphNode || '未绑定图节点' }}</b>
+                      <span class="onx-map-sub">{{ nm.entityName || '未选实体' }}</span>
+                      <span v-for="(r, i) in nm.props" :key="'a' + i" class="onx-map-prop">{{ r.entityProp || '—' }}</span>
+                    </div>
                   </div>
-                  <div class="onx-map-link">⇄</div>
-                  <div class="onx-map-node">
-                    <b>{{ eventForm.graphNode || '未绑定图节点' }}</b>
-                    <span class="onx-map-sub">{{ eventForm.entityName || '未选实体' }}</span>
-                    <span v-for="(r, i) in eventForm.propMap" :key="'a' + i" class="onx-map-prop">{{ r.entityProp || '—' }}</span>
+                  <div class="onx-map-fields">
+                    <div class="onx-field">
+                      <label>图节点 {{ ni + 1 }}</label>
+                      <input v-model.trim="nm.graphNode" list="onx-map-node-list" class="onx-input" placeholder="如：application_step" />
+                    </div>
+                    <div class="onx-field">
+                      <label>对应实体</label>
+                      <select v-model="nm.entityName" class="onx-select">
+                        <option value="">（选择实体）</option>
+                        <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
+                      </select>
+                    </div>
                   </div>
-                </div>
-                <div class="onx-map-fields">
-                  <div class="onx-field">
-                    <label>图节点</label>
-                    <input v-model.trim="eventForm.graphNode" list="onx-map-node-list" class="onx-input" placeholder="如：application_step" />
-                    <datalist id="onx-map-node-list">
-                      <option v-for="n in mapNodeOptions" :key="n" :value="n" />
+                  <div class="onx-map-rows">
+                    <div v-for="(r, i) in nm.props" :key="i" class="onx-map-row">
+                      <input v-model.trim="r.eventProp" list="onx-map-event-props" class="onx-input" placeholder="事件属性" />
+                      <span class="onx-map-eq">⇄</span>
+                      <input v-model.trim="r.entityProp" :list="'onx-map-entity-props-' + ni" class="onx-input" placeholder="实体属性" />
+                      <button class="onx-link danger" @click.prevent="removeNodeProp(ni, i)">删除</button>
+                    </div>
+                    <datalist :id="'onx-map-entity-props-' + ni">
+                      <option v-for="pn in entityPropSuggestOf(nm)" :key="'ap' + ni + pn" :value="pn" />
                     </datalist>
-                  </div>
-                  <div class="onx-field">
-                    <label>对应实体</label>
-                    <select v-model="eventForm.entityName" class="onx-select">
-                      <option value="">（选择实体）</option>
-                      <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
-                    </select>
+                    <div class="onx-actions">
+                      <button class="onx-btn xs" @click.prevent="addNodeProp(ni)">＋ 添加属性对应</button>
+                      <button v-if="eventForm.nodeMaps.length > 1" class="onx-link danger"
+                              @click.prevent="removeNodeMap(ni)">移除该图节点</button>
+                    </div>
+                    <span v-if="!nm.props.some(r => r.eventProp && r.entityProp)" class="onx-hint">
+                      两边都填写才算完成该节点的映射
+                    </span>
                   </div>
                 </div>
-                <div class="onx-map-rows">
-                  <div v-for="(r, i) in eventForm.propMap" :key="i" class="onx-map-row">
-                    <input v-model.trim="r.eventProp" list="onx-map-event-props" class="onx-input" placeholder="事件属性" />
-                    <span class="onx-map-eq">⇄</span>
-                    <input v-model.trim="r.entityProp" list="onx-map-entity-props" class="onx-input" placeholder="实体属性" />
-                    <button class="onx-link danger" @click.prevent="removeMapRow(i)">删除</button>
-                  </div>
-                  <datalist id="onx-map-event-props">
-                    <option v-for="pn in eventPropSuggest" :key="'ep' + pn" :value="pn" />
-                  </datalist>
-                  <datalist id="onx-map-entity-props">
-                    <option v-for="pn in entityPropSuggest" :key="'ap' + pn" :value="pn" />
-                  </datalist>
-                  <button class="onx-btn xs" @click.prevent="addMapRow">＋ 添加属性对应</button>
-                  <span v-if="!eventForm.propMap.some(r => r.eventProp && r.entityProp)" class="onx-hint">
-                    两边都填写才算完成映射；未映射的事件不算完整的事件定义
-                  </span>
+                <datalist id="onx-map-node-list">
+                  <option v-for="n in mapNodeOptions" :key="n" :value="n" />
+                </datalist>
+                <datalist id="onx-map-event-props">
+                  <option v-for="pn in eventPropSuggest" :key="'ep' + pn" :value="pn" />
+                </datalist>
+                <div class="onx-actions">
+                  <button class="onx-btn xs" @click.prevent="addNodeMap">＋ 添加图节点</button>
+                  <span class="onx-hint">一个事件可对应多个图节点（实体类）；未绑定图节点的事件不算完整定义</span>
                 </div>
               </div>
               <div class="onx-field full">
@@ -2187,11 +2198,12 @@ const ruleTests = reactive({})
 
 const constraintForm = reactive({ name: '', ctype: 'Cardinality', expr: '', severity: 'Violation' })
 const ruleForm = reactive({ rule_code: '', name: '', swrl: '', severity: 'P1' })
-/** 事件定义表单：依托对象 + 对象字段 + 生效时间字段描述事件 */
+/** 事件定义表单：依托对象 + 对象字段 + 生效时间字段描述事件，可映射多个图节点 */
+const emptyNodeMap = () => ({ graphNode: '', entityName: '', props: [{ eventProp: '', entityProp: '' }] })
 const emptyEventForm = () => ({
   id: 0, name: '', className: '', triggerType: '属性变更', timeSemantics: 'Instant',
   triggerProps: [], condExpr: '', timeField: '', description: '',
-  graphNode: '', entityName: '', propMap: []
+  nodeMaps: [emptyNodeMap()]
 })
 const eventForm = reactive(emptyEventForm())
 /** 事件定义是可选项：明确跳过后不显示为未完成（按本体记住，刷新后仍生效） */
@@ -2228,7 +2240,7 @@ function eventPropNames(e) {
     return Array.isArray(a) ? a : []
   } catch (err) { return [] }
 }
-/** 事件属性 ⇄ 实体属性 的映射对 */
+/** 事件属性 ⇄ 实体属性 的映射对（旧版单节点结构） */
 function eventPropMap(e) {
   try {
     const a = JSON.parse(e.prop_map || '[]')
@@ -2237,23 +2249,67 @@ function eventPropMap(e) {
       .map(x => ({ eventProp: x.eventProp || '', entityProp: x.entityProp || '' }))
   } catch (err) { return [] }
 }
-/** 事件是否完成双向映射：绑定了图节点，且至少一组属性两边都填 */
-function eventMapped(e) {
-  if (!(e && e.graph_node)) return false
-  return eventPropMap(e).some(x => x.eventProp && x.entityProp)
+/** 事件的图节点映射：优先 node_map，旧数据退回 graph_node + prop_map */
+function eventNodeMaps(e) {
+  try {
+    const a = JSON.parse((e && e.node_map) || '[]')
+    if (Array.isArray(a) && a.length) {
+      return a.filter(x => x && typeof x === 'object').map(x => ({
+        graphNode: x.graphNode || '',
+        entityName: x.entityName || '',
+        props: (Array.isArray(x.props) ? x.props : [])
+          .filter(p => p && (p.eventProp || p.entityProp))
+          .map(p => ({ eventProp: p.eventProp || '', entityProp: p.entityProp || '' }))
+      }))
+    }
+  } catch (err) { /* 旧结构 */ }
+  if (e && (e.graph_node || eventPropMap(e).length)) {
+    return [{ graphNode: e.graph_node || '', entityName: e.entity_name || e.class_name || '', props: eventPropMap(e) }]
+  }
+  return []
 }
-const mappedEventCount = computed(() => eventDefs.value.filter(eventMapped).length)
+/** 单个图节点是否完成映射：绑了图节点与实体，且至少一组属性两边都填 */
+function eventNodeMapped(nm) {
+  if (!(nm && nm.graphNode && nm.entityName)) return false
+  return (nm.props || []).some(x => x.eventProp && x.entityProp)
+}
+/** 事件是否至少完成一个图节点的双向映射 */
+function eventMapped(e) {
+  return eventNodeMaps(e).some(eventNodeMapped)
+}
+function mappedNodeCount(e) {
+  return eventNodeMaps(e).filter(eventNodeMapped).length
+}
+/** 事件卡片上的图节点描述 */
+function eventNodeLabel(e) {
+  const ns = eventNodeMaps(e)
+  if (!ns.length) return '未绑定'
+  return ns.map(n => n.graphNode + (n.entityName ? `（${n.entityName}）` : '')).join('、')
+}
 /** 可绑定的物理图节点（来自已绑定映射） */
 const mapNodeOptions = computed(() => [...new Set(
   mappings.value.filter(m => m.kind === 'node' && m.physical_type).map(m => m.physical_type)
 )])
 const eventPropSuggest = computed(() => ((propsByClass.value[eventForm.className] || []).map(p => p.name)))
-const entityPropSuggest = computed(() => ((propsByClass.value[eventForm.entityName] || []).map(p => p.name)))
-function addMapRow() {
-  eventForm.propMap.push({ eventProp: '', entityProp: '' })
+function entityPropSuggestOf(nm) {
+  return (propsByClass.value[(nm && nm.entityName) || ''] || []).map(p => p.name)
 }
-function removeMapRow(i) {
-  eventForm.propMap.splice(i, 1)
+function addNodeMap() {
+  eventForm.nodeMaps.push(emptyNodeMap())
+}
+function removeNodeMap(i) {
+  if (eventForm.nodeMaps.length <= 1) return
+  eventForm.nodeMaps.splice(i, 1)
+}
+function addNodeProp(ni) {
+  const nm = eventForm.nodeMaps[ni]
+  if (nm) nm.props.push({ eventProp: '', entityProp: '' })
+}
+function removeNodeProp(ni, i) {
+  const nm = eventForm.nodeMaps[ni]
+  if (!nm) return
+  nm.props.splice(i, 1)
+  if (!nm.props.length) nm.props.push({ eventProp: '', entityProp: '' })
 }
 function toggleEventProp(pn) {
   const i = eventForm.triggerProps.indexOf(pn)
@@ -2265,13 +2321,18 @@ function openEventForm(keepObject = false) {
   Object.assign(eventForm, emptyEventForm(), { className })
 }
 function editEvent(e) {
+  const ns = eventNodeMaps(e)
   Object.assign(eventForm, {
     id: e.id, name: e.name || '', className: e.class_name || '',
     triggerType: e.trigger_type || '属性变更', timeSemantics: e.time_semantics || 'Instant',
     triggerProps: eventPropNames(e), condExpr: e.cond_expr || '',
     timeField: e.time_field || '', description: e.description || '',
-    graphNode: e.graph_node || '', entityName: e.class_name || '',
-    propMap: eventPropMap(e)
+    nodeMaps: ns.length
+      ? ns.map(n => ({
+        graphNode: n.graphNode, entityName: n.entityName,
+        props: n.props.length ? n.props : [{ eventProp: '', entityProp: '' }]
+      }))
+      : [emptyNodeMap()]
   })
 }
 function skipEvents() {
@@ -2483,10 +2544,23 @@ async function saveEventDef() {
   if (eventForm.className && eventPropOptions.value.length && !eventForm.triggerProps.length) {
     return toast('请至少勾选一个涉及属性', 'warn')
   }
-  if (eventForm.graphNode) {
-    const ok = eventForm.propMap.some(r => r.eventProp && r.entityProp)
-    if (!ok) return toast('已绑定图节点，请至少填写一组「事件属性 ⇄ 实体属性」对应关系', 'warn')
+  const nodes = eventForm.nodeMaps
+    .map(nm => ({
+      graphNode: (nm.graphNode || '').trim(),
+      entityName: (nm.entityName || '').trim(),
+      props: (nm.props || [])
+        .filter(r => r.eventProp || r.entityProp)
+        .map(r => ({ eventProp: (r.eventProp || '').trim(), entityProp: (r.entityProp || '').trim() }))
+    }))
+    .filter(nm => nm.graphNode || nm.entityName || nm.props.length)
+  for (const nm of nodes) {
+    if (!nm.graphNode) return toast('已填写实体或属性映射，请补充对应的图节点', 'warn')
+    if (!nm.entityName) return toast(`图节点「${nm.graphNode}」请选择对应实体`, 'warn')
+    if (!nm.props.some(r => r.eventProp && r.entityProp)) {
+      return toast(`图节点「${nm.graphNode}」请至少填写一组「事件属性 ⇄ 实体属性」对应关系`, 'warn')
+    }
   }
+  const first = nodes[0] || { graphNode: '', entityName: '', props: [] }
   busy.value = true
   try {
     const body = {
@@ -2498,9 +2572,10 @@ async function saveEventDef() {
       condExpr: eventForm.condExpr,
       timeField: eventForm.timeField,
       description: eventForm.description,
-      graphNode: eventForm.graphNode,
-      entityName: eventForm.entityName,
-      propMap: JSON.stringify(eventForm.propMap.filter(r => r.eventProp || r.entityProp))
+      graphNode: first.graphNode || '',
+      entityName: first.entityName || '',
+      propMap: JSON.stringify(first.props || []),
+      nodeMap: JSON.stringify(nodes)
     }
     if (eventForm.id) await updateEventDef(eventForm.id, body)
     else await addEventDef(body)

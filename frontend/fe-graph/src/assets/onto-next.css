@@ -846,6 +846,13 @@
 .onx-rel-arrow { font-weight: 600; color: var(--accent); font-size: 11px; margin: 0 4px; white-space: nowrap; }
 
 /* ---------- 事件 ⇄ 图节点实体 关系映射 ---------- */
+.onx-map-wrap {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px;
+  border: 1px solid var(--line); border-radius: 10px; background: #fcfdff;
+}
+.onx-map-wrap.on { border-color: #bfe9d9; background: #f7fcf9; }
+.onx-map-wrap .onx-map { padding: 0; border: 0; background: transparent; }
+.onx-map-wrap > .onx-map-fields { margin-top: 0; }
 .onx-map {
   display: grid; grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr);
   align-items: stretch; gap: 8px; padding: 10px;

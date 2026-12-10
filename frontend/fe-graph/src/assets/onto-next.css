@@ -391,6 +391,19 @@
 .onx-modal-b { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
 .onx-modal-f { padding: 12px 16px; border-top: 1px solid var(--line2); display: flex; justify-content: flex-end; gap: 8px; }
 
+/* 图谱节点元数据弹框：需盖住全屏图谱 */
+.onx-meta-mask { z-index: 6000; }
+.onx-meta-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.onx-meta-desc {
+  font-size: 12px; line-height: 1.7; color: var(--muted);
+  background: #f7f9fc; border: 1px solid var(--line2); border-radius: 8px; padding: 8px 10px;
+}
+.onx-meta-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.onx-meta-h { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #1d2129; }
+.onx-meta-h i { font-style: normal; font-weight: 400; color: var(--faint); }
+.onx-meta-sec .onx-table { width: 100%; }
+.onx-meta-sec .onx-list { max-height: 180px; overflow: auto; }
+
 .onx-pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .onx-pick button {
   display: flex; flex-direction: column; gap: 3px; padding: 10px 11px; border: 1px solid var(--line);

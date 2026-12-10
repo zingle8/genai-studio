@@ -1381,6 +1381,103 @@
       </div>
     </template>
 
+    <!-- 图谱节点元数据 -->
+    <div v-if="metaClass" class="onx-mask onx-meta-mask" @click.self="metaClass = null">
+      <div class="onx-modal wide">
+        <div class="onx-modal-h">
+          <OnxIcon name="graph" :size="14" />
+          <span>{{ metaClass.name }}</span>
+          <span v-if="metaClass.alias" class="onx-chip">{{ metaClass.alias }}</span>
+          <button class="x" @click="metaClass = null">×</button>
+        </div>
+        <div class="onx-modal-b">
+          <div class="onx-meta-chips">
+            <span class="onx-chip blue">父类 {{ metaClass.parent_name || '无（根类）' }}</span>
+            <span v-if="metaClass.category" class="onx-chip">{{ metaClass.category }}</span>
+            <span v-if="metaClass.pk_hint || metaClass.pkHint" class="onx-chip">主键 {{ metaClass.pk_hint || metaClass.pkHint }}</span>
+            <span class="onx-chip">字段 {{ metaProps.length }}</span>
+            <span class="onx-chip">出向关系 {{ metaOutRels.length }}</span>
+            <span class="onx-chip">入向关系 {{ metaInRels.length }}</span>
+            <span class="onx-chip">子类 {{ metaChildren.length }}</span>
+            <span class="onx-chip">约束 {{ metaConstraints.length }}</span>
+            <span class="onx-chip">规则 {{ metaRules.length }}</span>
+          </div>
+          <div v-if="metaClass.comment" class="onx-meta-desc">{{ metaClass.comment }}</div>
+
+          <div class="onx-meta-sec">
+            <div class="onx-meta-h">字段属性<i>{{ metaProps.length }}</i></div>
+            <table v-if="metaProps.length" class="onx-table">
+              <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>默认值</th><th>枚举/范围</th><th>说明</th></tr></thead>
+              <tbody>
+                <tr v-for="pr in metaProps" :key="pr.id">
+                  <td class="onx-mono">{{ pr.name }}<span v-if="pr.is_state_field" class="onx-chip" style="margin-left:5px">状态</span></td>
+                  <td>{{ typeText(pr.data_type) }}</td>
+                  <td>{{ pr.nullable ? '否' : '是' }}</td>
+                  <td class="onx-muted">{{ pr.default_val || '—' }}</td>
+                  <td class="onx-muted">{{ pr.enum_values || pr.value_range || '—' }}</td>
+                  <td class="onx-muted">{{ pr.comment || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-else class="onx-empty"><b>暂无字段属性</b></div>
+          </div>
+
+          <div class="onx-meta-sec">
+            <div class="onx-meta-h">对象关系<i>{{ metaOutRels.length + metaInRels.length }}</i></div>
+            <table v-if="metaOutRels.length || metaInRels.length" class="onx-table">
+              <thead><tr><th>关系名</th><th>方向</th><th>另一端</th><th>基数</th></tr></thead>
+              <tbody>
+                <tr v-for="r in metaOutRels" :key="'o' + r.id">
+                  <td class="onx-mono">{{ r.name }}</td>
+                  <td><span class="onx-chip green">出向</span></td>
+                  <td>{{ r.obj_class }}</td>
+                  <td class="onx-muted">{{ r.cardinality === 'one' ? '1:1' : '1:N' }}</td>
+                </tr>
+                <tr v-for="r in metaInRels" :key="'i' + r.id">
+                  <td class="onx-mono">{{ r.name }}</td>
+                  <td><span class="onx-chip blue">入向</span></td>
+                  <td>{{ r.subj_class }}</td>
+                  <td class="onx-muted">{{ r.cardinality === 'one' ? '1:1' : '1:N' }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-else class="onx-empty"><b>暂无对象关系</b></div>
+          </div>
+
+          <div class="onx-meta-sec">
+            <div class="onx-meta-h">子类<i>{{ metaChildren.length }}</i></div>
+            <div v-if="metaChildren.length" class="onx-meta-chips">
+              <span v-for="c in metaChildren" :key="c.id" class="onx-chip">{{ c.name }}</span>
+            </div>
+            <div v-else class="onx-hint">无子类</div>
+          </div>
+
+          <div class="onx-meta-sec">
+            <div class="onx-meta-h">约束与规则<i>{{ metaConstraints.length + metaRules.length }}</i></div>
+            <div v-if="metaConstraints.length || metaRules.length" class="onx-list">
+              <div v-for="c in metaConstraints" :key="'c' + c.id" class="onx-item">
+                <div class="onx-item-main">
+                  <div class="onx-item-t">{{ c.name }}<span class="onx-chip orange">{{ c.severity || '约束' }}</span></div>
+                  <div v-if="c.expr" class="onx-item-s">{{ c.expr }}</div>
+                </div>
+              </div>
+              <div v-for="r in metaRules" :key="'r' + r.id" class="onx-item">
+                <div class="onx-item-main">
+                  <div class="onx-item-t">{{ r.name || r.rule_code }}<span class="onx-chip">{{ r.priority || '规则' }}</span></div>
+                  <div v-if="r.swrl" class="onx-item-s">{{ r.swrl }}</div>
+                </div>
+              </div>
+            </div>
+            <div v-else class="onx-hint">暂无约束或规则</div>
+          </div>
+        </div>
+        <div class="onx-modal-f">
+          <button class="onx-btn sm" @click="metaClass = null">关闭</button>
+          <button class="onx-btn sm primary" @click="editFromMeta">去配属性与关系 →</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 版本对比 -->
     <div v-if="diffData" class="onx-mask" @click.self="diffData = null">
       <div class="onx-modal wide">
@@ -1897,9 +1994,30 @@ const graphEdges = computed(() => {
   return edges
 })
 
+/** 点击图谱节点弹出的实体类元数据 */
+const metaClass = ref(null)
+const metaProps = computed(() => (metaClass.value ? (propsByClass.value[metaClass.value.name] || []) : []))
+const metaOutRels = computed(() => rels.value.filter(r => r.subj_class === metaClass.value?.name))
+const metaInRels = computed(() => rels.value.filter(r => r.obj_class === metaClass.value?.name))
+const metaChildren = computed(() => classes.value.filter(c => c.parent_name === metaClass.value?.name))
+const metaConstraints = computed(() => {
+  const n = metaClass.value?.name
+  return n ? constraints.value.filter(c => (c.expr || '').includes(n)) : []
+})
+const metaRules = computed(() => {
+  const n = metaClass.value?.name
+  return n ? rules.value.filter(r => (r.swrl || '').includes(n) || (r.name || '').includes(n)) : []
+})
+function editFromMeta() {
+  metaClass.value = null
+  emit('step', 2)
+}
+
 function onGraphPick(n) {
   const c = classes.value.find(x => x.name === n.name)
-  if (c) pickClass(c)
+  if (!c) return
+  pickClass(c)
+  metaClass.value = c
 }
 
 /* ---------- Step1：对象 ---------- */

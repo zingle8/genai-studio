@@ -1001,13 +1001,6 @@ DEFAULT_TEMPORAL = [
     ("2026-11-28 10:13", "Instant", "after ←", "RuleVersionActivated", 88, 0),
 ]
 
-DEFAULT_VERSIONS = [
-    ("v2.4", "测试环境", "验证通过", "+ 类 ContraindicatedCustomer；+ 规则 r4 时序约束；~ 约束 Rule.hasValidFrom 收紧", "2026-11-28 10:13:00"),
-    ("v2.3", "生产环境", "已发布", "+ 类 Event / TemporalEntity；+ 对象属性 precedes；+ 规则 r3", "2026-11-20 16:40:00"),
-    ("v2.2", "生产环境", "已归档", "~ 四档分层口径；+ DisjointClasses 互斥约束", "2026-11-12 10:08:00"),
-    ("v2.1", "生产环境", "已归档", "初版 TBox · 13 类 / 9 属性", "2026-10-28 09:41:00"),
-]
-
 # 7 阶段工作区默认内容：(stage_key, name, description, deliverables, status)
 DEFAULT_STAGES = [
     ("domain_analysis", "领域分析", "梳理业务领域边界、角色与术语，明确本体服务对象与复用来源。",
@@ -1101,12 +1094,6 @@ def _ensure_v2_seed(oid):
     if not db.one("SELECT id FROM tb_onto_temporal WHERE ontology_id=? LIMIT 1", (oid,)):
         for row in DEFAULT_TEMPORAL:
             db.run("INSERT INTO tb_onto_temporal(ontology_id,name,ttype,rel,owner,pos,width) VALUES(?,?,?,?,?,?,?)", (oid,) + row)
-    if not db.one("SELECT id FROM tb_onto_version WHERE ontology_id=? AND label ~ '^v[0-9]'::text LIMIT 1", (oid,)):
-        snap = json.dumps(db.snapshot(oid), ensure_ascii=False, default=str)
-        for label, env, state, note, created in DEFAULT_VERSIONS:
-            no = (db.one("SELECT COALESCE(MAX(version_no),0) m FROM tb_onto_version WHERE ontology_id=?", (oid,)) or {}).get("m") or 0
-            db.run("INSERT INTO tb_onto_version(ontology_id,version_no,op,note,snapshot,created_at,label,env,state,commit_note) "
-                   "VALUES(?,?,?,?,?,?,?,?,?,?)", (oid, no + 1, "commit_version", note, snap, created, label, env, state, note))
     if not db.one("SELECT id FROM tb_onto_stage WHERE ontology_id=? LIMIT 1", (oid,)):
         for i, (key, name, desc, deliverables, status) in enumerate(DEFAULT_STAGES):
             db.run("INSERT INTO tb_onto_stage(ontology_id,stage_key,name,description,deliverables,status,sort_order) "
@@ -1412,64 +1399,53 @@ def timeline(oid, limit=500):
     return db.rows("SELECT * FROM tb_onto_temporal WHERE ontology_id=? ORDER BY pos LIMIT ?", (oid, limit))
 
 
-def _next_version_label(oid):
-    best = (0, 0)
-    for r in db.rows("SELECT label FROM tb_onto_version WHERE ontology_id=? AND label ~ '^v[0-9]'::text", (oid,)):
-        m = re.match(r"^v?(\d+)\.(\d+)$", (r.get("label") or "").strip())
-        if m:
-            best = max(best, (int(m.group(1)), int(m.group(2))))
-    if best == (0, 0):
-        return "v2.4"
-    return "v%d.%d" % (best[0], best[1] + 1)
-
-
-def _find_version(oid, vid):
-    v = db.one("SELECT * FROM tb_onto_version WHERE ontology_id=? AND "
-               "(CAST(id AS TEXT)=? OR label=? OR 'v'||CAST(version_no AS TEXT)=?) LIMIT 1",
-               (oid, str(vid), str(vid), str(vid)))
+def _find_version(oid, vid=0):
+    v = None
+    if vid:
+        v = db.one("SELECT * FROM tb_onto_version WHERE ontology_id=? AND "
+                   "(CAST(id AS TEXT)=? OR 'v'||CAST(version_no AS TEXT)=?) LIMIT 1",
+                   (oid, str(vid), str(vid)))
     if not v:
-        raise HTTPException(404, "版本不存在")
+        v = db.one("SELECT * FROM tb_onto_version WHERE ontology_id=? ORDER BY id DESC LIMIT 1", (oid,))
+    if not v:
+        raise HTTPException(404, "尚未发布版本")
     return v
 
 
 def version_commit(oid, body):
+    """版本快照已取消：日常编辑不产生版本记录，只保留发布后的唯一版本。"""
     _ensure_v2_seed(oid)
-    label = _next_version_label(oid)
-    note = (body.note or "").strip() or "本次会话的建模变更"
-    no = (db.one("SELECT COALESCE(MAX(version_no),0) m FROM tb_onto_version WHERE ontology_id=?", (oid,)) or {}).get("m") or 0
+    return {"version": "", "env": "", "state": "", "versions": version_list(oid)}
+
+
+def version_release(oid, vid=0):
+    """发布当前建模状态：覆盖唯一的「已发布」版本，不生成版本号。"""
+    _ensure_v2_seed(oid)
+    snap = json.dumps(db.snapshot(oid), ensure_ascii=False, default=str)
+    note = "发布当前建模状态"
+    db.run("DELETE FROM tb_onto_version WHERE ontology_id=?", (oid,))
     db.run("INSERT INTO tb_onto_version(ontology_id,version_no,op,note,snapshot,created_at,label,env,state,commit_note) "
            "VALUES(?,?,?,?,?,?,?,?,?,?)",
-           (oid, no + 1, "commit_version", note, json.dumps(db.snapshot(oid), ensure_ascii=False, default=str),
-            _now(), label, "staging", "验证中", note))
-    _event(oid, "VersionCommitted", "版本事件", "提交版本 " + label + " → 测试环境", severity="ok")
-    db.audit("version", oid, label, "commit_version", note + " · → 测试环境")
-    return {"version": label, "env": "staging", "state": "验证中", "versions": version_list(oid)}
+           (oid, 1, "release", note, snap, _now(), "", "生产环境", "已发布", note))
+    db.run("UPDATE tb_ontology SET version='已发布' WHERE id=?", (oid,))
+    _event(oid, "VersionReleased", "版本事件", "发布当前建模状态 → 生产环境", severity="ok")
+    db.audit("version", oid, "已发布", "release_version", "覆盖唯一发布版本")
+    return {"version": "已发布", "env": "生产环境", "state": "已发布", "versions": version_list(oid)}
 
 
-def version_release(oid, vid):
+def version_rollback(oid, vid=0):
     v = _find_version(oid, vid)
-    label = v.get("label") or ("v%s" % v["version_no"])
-    db.run("UPDATE tb_onto_version SET state='已发布', env='生产环境' WHERE id=?", (v["id"],))
-    _event(oid, "VersionReleased", "版本事件", "发布 " + label + " → 生产环境", severity="ok")
-    db.audit("version", oid, label, "release_version", "测试环境 → 生产环境")
-    return {"version": label, "env": "生产环境", "state": "已发布"}
-
-
-def version_rollback(oid, vid):
-    v = _find_version(oid, vid)
-    label = v.get("label") or ("v%s" % v["version_no"])
     snap = json.loads(v["snapshot"] or "{}")
     restored = 0
     # 只要快照里带了任意一类要素就执行回滚（旧快照仅含 classes，也仍然兼容）
     if snap.get("classes") is not None or any(snap.get(k) for k in (
             "props", "rels", "states", "constraints", "rules",
             "eventDefs", "timeline", "mappings", "individuals")):
-        db.save_version(oid, "pre_rollback", "回滚到 " + label + " 前自动保存")
         restored = db.restore_snapshot(oid, snap)
-    db.run("UPDATE tb_onto_version SET state='已回滚' WHERE id=?", (v["id"],))
-    _event(oid, "VersionRolledBack", "版本事件", "回滚到 " + label, severity="warn")
-    db.audit("version", oid, label, "rollback_version", "恢复 %d 项要素" % restored)
-    return {"version": label, "restored": restored, "state": "已回滚"}
+    db.run("UPDATE tb_onto_version SET state='已发布', env='生产环境' WHERE id=?", (v["id"],))
+    _event(oid, "VersionRolledBack", "版本事件", "恢复到已发布版本", severity="warn")
+    db.audit("version", oid, "已发布", "rollback_version", "恢复 %d 项要素" % restored)
+    return {"version": "已发布", "restored": restored, "state": "已发布"}
 
 
 # 差异对比：快照 key → (中文名, 稳定标识)；id/时间戳不参与相等比较
@@ -1491,7 +1467,7 @@ _VOLATILE_COLS = ("id", "ontology_id", "created_at", "updated_at")
 
 def version_diff(oid, vid):
     v = _find_version(oid, vid)
-    label = v.get("label") or ("v%s" % v["version_no"])
+    label = "已发布"
     old, cur = json.loads(v["snapshot"] or "{}"), db.snapshot(oid)
     diff = []
     for section, name, keyfn in _DIFF_SECTIONS:
@@ -1511,7 +1487,9 @@ def version_diff(oid, vid):
             y = {kk: vv for kk, vv in b[k].items() if kk not in _VOLATILE_COLS}
             if x != y:
                 diff.append("~ %s %s" % (name, k))
-    if not diff and (v.get("commit_note") or ""):
+    # 仅当旧快照本身没有任何要素（历史遗留空快照）时，才用备注兜底说明；
+    # 否则差异为空就表示与已发布版本一致，不能再把发布备注当成变更项。
+    if not diff and not any(old.get(s) for s, _, _ in _DIFF_SECTIONS) and (v.get("commit_note") or ""):
         diff = [s.strip() for s in re.split(r"[；;]", v["commit_note"]) if s.strip()]
     return {"version": label, "state": v.get("state") or "", "env": v.get("env") or "",
             "diff": diff, "message": "与当前工作副本一致" if not diff else "发现 %d 项变更" % len(diff)}

@@ -58,7 +58,6 @@
                   <span class="onx-chip" :class="stateOf(o) === 'released' ? 'green' : (stateOf(o) === 'empty' ? 'orange' : '')">
                     {{ stateText(o) }}
                   </span>
-                  <span class="onx-chip">{{ o.version || 'v1' }}</span>
                 </div>
                 <div class="onx-item-s">
                   <span class="onx-mono">{{ o.namespace || '—' }}</span>
@@ -258,7 +257,7 @@ function countOf(sid) {
 
 function stateOf(o) {
   if (!o.class_count) return 'empty'
-  return o.version && o.version !== 'v1' ? 'released' : 'draft'
+  return o.version ? 'released' : 'draft'
 }
 function stateText(o) {
   const s = stateOf(o)

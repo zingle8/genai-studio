@@ -616,7 +616,7 @@ def restore_snapshot(oid, snap):
 
 
 def bump_version(oid):
-    """本体写操作后递增版本号 v1->v2..."""
+    """本体写操作后递增版本号 v1->v2...（保留兼容；发布模型已不再使用编号）"""
     o = one("SELECT version FROM tb_ontology WHERE id=?", (oid,))
     cur = o["version"] if o and o["version"] else "v1"
     try:
@@ -640,18 +640,16 @@ def audit_list(target_id=None, limit=200):
 
 
 def save_version(oid, op, note=""):
-    """写操作后自动快照（version_no 自增），并同步递增本体版本号、记录审计日志"""
-    last = one("SELECT MAX(version_no) m FROM tb_onto_version WHERE ontology_id=?", (oid,))
-    no = (last["m"] or 0) + 1
-    run("INSERT INTO tb_onto_version(ontology_id, version_no, op, note, snapshot, created_at) VALUES(?,?,?,?,?,?)",
-        (oid, no, op, note, json.dumps(snapshot(oid), ensure_ascii=False, default=str),
-         time.strftime("%Y-%m-%d %H:%M:%S")))
-    bump_version(oid)
+    """写操作审计（不再生成版本快照/版本号）。
+
+    版本模型：每个本体只保留一个「已发布」版本，发布时用当前要素覆盖；
+    日常编辑不产生版本记录，避免版本号与快照膨胀。
+    """
     tmap = {"ontology": "ontology", "class": "class", "rel": "rel", "mapping": "mapping"}
     target = next((v for k, v in tmap.items() if k in op), "ontology")
     o = one("SELECT name FROM tb_ontology WHERE id=?", (oid,))
-    audit(target, oid, (o or {}).get("name", ""), op, f"v{no} {note}" if note else f"v{no}")
-    return no
+    audit(target, oid, (o or {}).get("name", ""), op, note or op)
+    return 0
 
 
 def init_v2_schema():
@@ -663,8 +661,31 @@ def init_v2_schema():
                 execute_script(DSN, f.read())
 
 
+def migrate_single_version():
+    """版本模型迁移：每个本体只保留一个「已发布」版本。
+
+    - 有已发布版本：保留最新一条，去掉版本号与标签，其余删除；
+    - 没有已发布版本：清空历史快照，本体回到「未发布」。
+    """
+    for o in rows("SELECT id FROM tb_ontology ORDER BY id"):
+        oid = o["id"]
+        pub = one("SELECT * FROM tb_onto_version WHERE ontology_id=? AND state='已发布' "
+                  "ORDER BY id DESC LIMIT 1", (oid,))
+        if pub:
+            run("DELETE FROM tb_onto_version WHERE ontology_id=? AND id<>?", (oid, pub["id"]))
+            run("UPDATE tb_onto_version SET version_no=1, label='', env='生产环境', state='已发布' WHERE id=?",
+                (pub["id"],))
+            run("UPDATE tb_ontology SET version='已发布' WHERE id=?", (oid,))
+        else:
+            run("DELETE FROM tb_onto_version WHERE ontology_id=?", (oid,))
+            v = (one("SELECT version FROM tb_ontology WHERE id=?", (oid,)) or {}).get("version") or ""
+            if v.startswith("v"):
+                run("UPDATE tb_ontology SET version='' WHERE id=?", (oid,))
+
+
 init_db()
 init_v2_schema()
 migrate_ensure_space()
 
 migrate_ensure_v2()
+migrate_single_version()

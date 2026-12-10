@@ -162,7 +162,7 @@
                           :class="{ on: o.id === oid, hi: i === ontoHi }"
                           @mouseenter="ontoHi = i" @click="chooseOnto(o)">
                     <span class="onx-picker-onm">{{ o.name }}</span>
-                    <span class="onx-picker-ver">{{ o.version || 'v1' }}</span>
+                    <span class="onx-picker-ver">{{ o.version ? '已发布' : '未发布' }}</span>
                   </button>
                   <div v-if="!ontoFiltered.length" class="onx-picker-empty">没有匹配「{{ ontoKw }}」的本体</div>
                 </div>
@@ -208,7 +208,7 @@
             <button :class="{ on: sourceMode === 'file' }" @click="sourceMode = 'file'"><OnxIcon name="box" :size="13" />上传文件</button>
           </div>
           <template v-if="sourceMode === 'onto'">
-            <span class="onx-chip blue">{{ activeOnto?.version || 'v1' }}</span>
+            <span class="onx-chip blue">{{ activeOnto?.version ? '已发布' : '未发布' }}</span>
           </template>
           <template v-else>
             <label class="onx-btn sm" style="cursor:pointer">
@@ -567,7 +567,7 @@
                 <div class="onx-item-t" style="margin-bottom:4px">
                   {{ pickedNode.name }}<span class="onx-chip">{{ pickedNode.type || '节点' }}</span>
                 </div>
-                <div class="onx-item-s">ID：{{ pickedNode.id }} · 本体类：{{ pickedClassNames.length ? pickedClassNames.join('、') : '未映射' }} · 版本 {{ activeOnto?.version || 'v1' }}</div>
+                <div class="onx-item-s">ID：{{ pickedNode.id }} · 本体类：{{ pickedClassNames.length ? pickedClassNames.join('、') : '未映射' }} · {{ activeOnto?.version ? '已发布' : '未发布' }}</div>
                 <div class="onx-seg sm scroll" style="margin-top:10px;max-width:100%">
                   <button v-for="t in metaTabs" :key="t.key" :class="{ on: metaTab === t.key }" @click="metaTab = t.key">
                     {{ t.label }}<i v-if="metaCount(t.key)">{{ metaCount(t.key) }}</i>
@@ -1956,14 +1956,14 @@ const pickedVersionRows = computed(() => {
   if (cur) {
     rows.push({
       key: 'cur',
-      title: '当前版本 ' + (cur.version || 'v1'),
+      title: '当前状态 ' + (cur.version ? '已发布' : '未发布'),
       chip: cur.status || '',
-      sub: `本体「${cur.name || ''}」正在使用的版本`
+      sub: `本体「${cur.name || ''}」当前建模状态`
     })
   }
   ;(versions.value || []).slice(0, 6).forEach(v => rows.push({
     key: 'ver-' + v.id,
-    title: v.label || ('v' + v.version_no),
+    title: '已发布',
     chip: v.env || '',
     sub: [v.state, fmtShortTime(v.created_at), v.commit_note || v.note].filter(Boolean).join(' · ')
   }))

@@ -29,8 +29,8 @@
       <div class="onx-ovx" @click="$emit('goto', { tab: 'studio', step: 4 })">
         <span class="onx-ovx-label">数据映射与发布<i class="onx-scope">当前本体</i></span>
         <b class="onx-ovx-value">{{ mappings.length }}<em>条映射</em></b>
-        <span class="onx-ovx-sub">{{ versions.length }} 个版本快照 · {{ releasedCount }} 个已发布生产</span>
-        <span class="onx-ovx-delta">当前版本 {{ activeVersion }}</span>
+        <span class="onx-ovx-sub">{{ releasedCount ? '已发布上线' : '尚未发布' }} · 每个本体仅保留一个发布版本</span>
+        <span class="onx-ovx-delta">发布状态 {{ activeVersion }}</span>
       </div>
     </div>
 
@@ -68,7 +68,7 @@
               <span class="onx-cmp-name">
                 <i class="onx-dot" :style="{ background: o.id === oid ? '#0052d9' : '#c9cdd4' }"></i>
                 <b>{{ o.name }}</b>
-                <em>{{ o.version || 'v1' }}</em>
+                <em>{{ o.version ? '已发布' : '未发布' }}</em>
                 <span v-if="o.id === oid" class="onx-chip blue">当前</span>
               </span>
               <span>{{ o.class_count || 0 }}</span>
@@ -116,7 +116,7 @@
               <div class="onx-quick-t">
                 <i class="onx-dot" :style="{ background: o.id === oid ? '#0052d9' : '#c9cdd4' }"></i>
                 {{ o.name }}
-                <span class="onx-chip" :class="o.version === activeVersion && o.id === oid ? 'blue' : ''">{{ o.version || 'v1' }}</span>
+                <span class="onx-chip" :class="o.version && o.id === oid ? 'blue' : ''">{{ o.version ? '已发布' : '未发布' }}</span>
               </div>
               <div class="onx-quick-s">
                 {{ o.space_name || '—' }} · {{ o.class_count || 0 }} 对象 · {{ o.rel_count || 0 }} 关系
@@ -144,7 +144,7 @@ import {
 const emit = defineEmits(['goto'])
 
 const activeName = computed(() => (activeOnto.value && activeOnto.value.name) || '未选择本体')
-const activeVersion = computed(() => (activeOnto.value && activeOnto.value.version) || '—')
+const activeVersion = computed(() => (activeOnto.value && (activeOnto.value.version ? '已发布' : '未发布')) || '未发布')
 const releasedCount = computed(() => versions.value.filter(v => v.state === '已发布').length)
 const errorCount = computed(() => (checkIssues.value || []).filter(i => i.level === 'error').length)
 
@@ -159,7 +159,7 @@ async function pickOnto(id) {
 const feed = computed(() => {
   const v = (versions.value || []).map(x => ({
     at: x.created_at || '',
-    text: `版本 ${x.label || 'v' + x.version_no} · ${x.note || x.op || '提交快照'}${x.env ? ' · ' + x.env : ''}`
+    text: `发布 ${x.note || '当前建模状态'}${x.env ? ' · ' + x.env : ''}`
   }))
   const e = (events.value || []).map(x => ({
     at: x.occurred_at || '',

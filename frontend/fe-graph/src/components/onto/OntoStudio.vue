@@ -6,7 +6,7 @@
         <div class="onx-studio-top">
           <span class="onx-faint">当前本体</span>
           <select class="onx-select" :value="oid" @change="pickOnto($event.target.value)">
-            <option v-for="o in ontos" :key="o.id" :value="o.id">{{ o.name }} · {{ o.version || 'v1' }}</option>
+            <option v-for="o in ontos" :key="o.id" :value="o.id">{{ o.name }}{{ o.version ? ' · 已发布' : '' }}</option>
           </select>
           <span class="onx-faint onx-mono" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ activeOnto?.namespace || '—' }}</span>
           <span v-if="classes.length" class="onx-chip green">
@@ -1301,8 +1301,8 @@
       <div class="onx-guide">
         <span><OnxIcon name="shield" :size="13" style="margin:0" /></span>
         <span>
-          发布前确认<b>映射覆盖率</b>与<b>上线前体检</b>结果，提交版本快照后把指定版本发布到环境；
-          线上异常可对比差异并一键回滚到历史版本。发布动作会写入审计日志。
+          发布前确认<b>映射覆盖率</b>与<b>上线前体检</b>结果，再把当前建模状态发布到环境；
+          每个本体只保留一个「已发布」版本，不显示版本号，再次发布会覆盖它。发布动作会写入审计日志。
         </span>
       </div>
 
@@ -1333,49 +1333,47 @@
               <div class="onx-check" :class="releasedVersion ? 'ok' : 'warn'">
                 <span class="ic">{{ releasedVersion ? '✓' : '!' }}</span>
                 <span style="flex:1">
-                  线上版本：{{ releasedVersion
-                    ? (releasedVersion.label || ('v' + releasedVersion.version_no)) + ' · ' + (releasedVersion.env || '生产环境')
-                    : '尚未发布任何版本' }}
+                  发布状态：{{ releasedVersion ? '已发布 · ' + (releasedVersion.env || '生产环境') : '尚未发布' }}
                 </span>
               </div>
             </div>
 
             <div class="onx-toolbar" style="margin-top:12px">
-              <input v-model.trim="commitNote" class="onx-input sm" style="flex:1;min-width:150px"
-                     placeholder="版本备注：本次变更摘要" />
-              <button class="onx-btn sm primary" :disabled="busy" @click="doCommit">提交版本快照</button>
+              <span class="onx-hint" style="flex:1">发布后用当前要素覆盖唯一版本，不生成版本号</span>
+              <button class="onx-btn sm primary" :disabled="busy" @click="doPublish">
+                {{ releasedVersion ? '重新发布' : '发布到生产环境' }}
+              </button>
             </div>
             <div class="onx-hint" style="margin-top:6px">
-              先提交快照，再在右侧列表把目标版本发布到环境；同一时间线上只保留一个「已发布」版本。
+              每个本体只保留一个「已发布」版本；再次发布会更新它，不保留历史版本号。
             </div>
           </div>
         </div>
 
         <div class="onx-card">
           <div class="onx-card-h">
-            <span><OnxIcon name="layers" :size="14" />版本快照与环境发布</span><i>{{ versions.length }}</i>
+            <span><OnxIcon name="layers" :size="14" />发布</span><i>{{ releasedVersion ? 1 : 0 }}</i>
             <span class="onx-grow"></span>
-            <span v-if="releasedVersion" class="onx-chip green">线上 {{ releasedVersion.label || ('v' + releasedVersion.version_no) }}</span>
+            <span v-if="releasedVersion" class="onx-chip green">已发布</span>
           </div>
           <div class="onx-card-b">
-            <div v-if="!versions.length" class="onx-empty" style="padding:14px">
-              <b>暂无版本快照</b><span>填写版本备注后点击「提交版本快照」，即可生成可发布的版本</span>
+            <div v-if="!releasedVersion" class="onx-empty" style="padding:14px">
+              <b>尚未发布</b><span>点击「发布到生产环境」后生成唯一版本</span>
             </div>
             <div v-else class="onx-list">
-              <div v-for="v in versions.slice(0, 12)" :key="v.id" class="onx-item">
+              <div class="onx-item">
                 <div class="onx-item-main">
                   <div class="onx-item-t">
-                    {{ v.label || ('v' + v.version_no) }}
-                    <span class="onx-chip" :class="v.state === '已发布' ? 'green' : ''">{{ v.state || '验证中' }}</span>
-                    <span class="onx-chip">{{ v.env || '测试环境' }}</span>
+                    已发布
+                    <span class="onx-chip green">已发布</span>
+                    <span class="onx-chip">{{ releasedVersion.env || '生产环境' }}</span>
                   </div>
-                  <div class="onx-item-s">{{ v.note || v.op || '—' }}</div>
-                  <div class="onx-item-s onx-faint">{{ shortTime(v.created_at) }}</div>
+                  <div class="onx-item-s">{{ releasedVersion.note || '当前建模状态' }}</div>
+                  <div class="onx-item-s onx-faint">{{ shortTime(releasedVersion.created_at) }}</div>
                 </div>
                 <div class="onx-item-acts">
-                  <button class="onx-link" @click="doDiff(v)">对比</button>
-                  <button v-if="v.state !== '已发布'" class="onx-link" @click="doRelease(v)">发布</button>
-                  <button class="onx-link danger" @click="doRollback(v)">回滚</button>
+                  <button class="onx-link" @click="doDiff(releasedVersion)">对比当前</button>
+                  <button class="onx-link" @click="doPublish">重新发布</button>
                 </div>
               </div>
             </div>
@@ -1539,7 +1537,7 @@ import {
   addClass, updateClass, deleteClass, addRel, updateRel, deleteRel, addProp, updateProp, deleteProp,
   addState, deleteState, addEventDef, updateEventDef, deleteEventDef, addConstraint, updateConstraint, deleteConstraint,
   validateConstraints, addRule, updateRule, deleteRule, testRule, addMapping, addMappingQuiet, deleteMapping,
-  commitVersion, releaseVersion, rollbackVersion, diffVersion, aiBlueprint, aiAssemble,
+  releaseVersion, diffVersion, aiBlueprint, aiAssemble,
   aiCommand, aiClassSuggest, aiClassFields, owlCheck, foundryCheck, consistencyCheck, fmtShortTime,
   resetOnto, importOnto
 } from '../../utils/ontoStore'
@@ -1589,7 +1587,7 @@ const steps = [
   { key: 'attrs', title: '配属性与关系', desc: '字段 · 关联 · 状态流转' },
   { key: 'flow', title: '事件与流程', desc: '事件 · 流程 · 映射 · 体检' },
   { key: 'rules', title: '设校验与规则', desc: '防呆约束 + 推导规则' },
-  { key: 'publish', title: '版本与发布', desc: '快照 · 发布 · 回滚' }
+  { key: 'publish', title: '版本与发布', desc: '发布 · 上线状态' }
 ]
 
 const busy = ref(false)
@@ -1651,7 +1649,7 @@ const domainSummary = computed(() => [
   { key: 'attrs', step: 2, label: '字段与关系', count: props.value.length + rels.value.length + states.value.length, hint: '字段 · 关联 · 状态流转' },
   { key: 'flow', step: 3, label: '事件与流程', count: eventDefs.value.length + processFlows.value.length + mappings.value.length, hint: '事件 · 流程 · 映射 · 体检' },
   { key: 'rules', step: 4, label: '约束与规则', count: constraints.value.length + rules.value.length, hint: '防呆约束 · 推导规则' },
-  { key: 'publish', step: 5, label: '版本与发布', count: versions.value.length, hint: '版本快照 · 发布 · 回滚' }
+  { key: 'publish', step: 5, label: '版本与发布', count: versions.value.length, hint: '发布 · 上线状态' }
 ])
 
 const domainGaps = computed(() => {
@@ -1671,7 +1669,7 @@ const resetting = ref(false)
 async function resetAll() {
   if (!oid.value) return
   const n = classes.value.length
-  if (!window.confirm(`确认清空「${activeOnto?.name || '当前本体'}」的全部要素？\n将删除 ${n} 个业务对象及其属性、关系、约束、规则、事件与映射，本体与版本快照保留（可回滚）。`)) return
+  if (!window.confirm(`确认清空「${activeOnto?.name || '当前本体'}」的全部要素？\n将删除 ${n} 个业务对象及其属性、关系、约束、规则、事件与映射，本体与已发布版本保留。`)) return
   resetting.value = true
   try {
     await resetOnto(oid.value)
@@ -1731,7 +1729,7 @@ const cabinDsl = computed(() => cabinFiles.value.find(f => f.fmt) || null)
 async function importCabinDsl() {
   const f = cabinDsl.value
   if (!f || !oid.value) return
-  if (!window.confirm(`将以「${f.name}」为准重建本体的全部要素：\n· TBox 类 / 对象属性 / 数据属性 → 业务对象、字段与关系\n· 数据规则 / 流程规则（含实体属性映射）→ 校验与规则\n· ABox 实例 / Process 流程（目的 · 实体映射 · 属性映射）→ 个体与业务流程\n\n当前本体的已有要素会先清空（自动存版本快照，可回滚），导入结果与文件完全一致。继续？`)) return
+  if (!window.confirm(`将以「${f.name}」为准重建本体的全部要素：\n· TBox 类 / 对象属性 / 数据属性 → 业务对象、字段与关系\n· 数据规则 / 流程规则（含实体属性映射）→ 校验与规则\n· ABox 实例 / Process 流程（目的 · 实体映射 · 属性映射）→ 个体与业务流程\n\n当前本体的已有要素会先清空（导入结果与文件完全一致，已发布版本不自动更新），继续？`)) return
   importing.value = true
   try {
     await importOnto(oid.value, f.text, 'yaml', 'replace')
@@ -2809,7 +2807,6 @@ const mapForm = reactive({ ontoType: '', physicalType: '', kind: 'node' })
 const checkBusy = ref(false)
 const owl = ref(null)
 const foundry = ref(null)
-const commitNote = ref('')
 const diffData = ref(null)
 const pendingBusy = ref(false)
 
@@ -2916,20 +2913,10 @@ async function runChecks() {
   } catch (e) { toast(e.message, 'err') } finally { checkBusy.value = false }
 }
 
-async function doCommit() {
+async function doPublish() {
+  if (!window.confirm('确认发布当前建模状态到生产环境？将覆盖唯一的已发布版本，不保留版本号。')) return
   busy.value = true
-  try { await commitVersion(commitNote.value); commitNote.value = '' }
-  catch (e) { toast(e.message, 'err') } finally { busy.value = false }
-}
-async function doRelease(v) {
-  if (!window.confirm(`确认发布版本「${v.label || v.version_no}」到生产环境？`)) return
-  busy.value = true
-  try { await releaseVersion(v.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
-}
-async function doRollback(v) {
-  if (!window.confirm(`确认回滚到版本「${v.label || v.version_no}」？当前要素会被覆盖。`)) return
-  busy.value = true
-  try { await rollbackVersion(v.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+  try { await releaseVersion(0) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
 }
 async function doDiff(v) {
   try { diffData.value = await diffVersion(v.id) }

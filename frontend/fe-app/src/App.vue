@@ -219,8 +219,6 @@ const menus = [
   { label: '知识图谱Graph', icon: 'graph-new', to: '/fe-graph/graph-v2' },
   { label: '知识图谱Graph（旧）', icon: 'graph', to: '/fe-graph/graph' },
   { label: '本体图谱Onto', icon: 'onto-next', to: '/fe-graph/onto-next' },
-  { label: '本体图谱Onto-1', icon: 'onto-new', to: '/fe-graph/onto-v2' },
-  { label: '本体图谱Onto（旧）', icon: 'onto', to: '/fe-graph/onto' },
   { label: 'RAG 管理', icon: 'search', to: '/fe-knowledgebase/rag', },
   { label: 'OCR 管理', icon: 'scan-new', to: '/fe-knowledgebase/ocr-v2' },
   { label: 'OCR 管理（旧）', icon: 'scan', to: '/fe-knowledgebase/ocr' },
@@ -256,7 +254,6 @@ const icons = {
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg>',
   scan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 22H5a2 2 0 0 1-2-2v-2"/><line x1="3" y1="12" x2="21" y2="12"/></svg>',
   graph: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 8 11 15.5m4.5-7.5L13 15.5M9 6h6"/></svg>',
-  onto: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/><path d="M12 7v5m0 0-7 5m7-5 7 5"/></svg>',
   plug: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6m6-6v6M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/></svg>',
   robot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4m-2 0h4"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/></svg>',
   store: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M4 12v9h16v-9"/><path d="M9 21v-6h6v6"/></svg>',
@@ -270,7 +267,6 @@ const icons = {
   help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
   'kb-next': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M13 10h5M13 14h5"/><path d="M6 8h.01M6 12h.01"/></svg>',
   'graph-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 8 11 15.5m4.5-7.5L13 15.5M9 6h6"/><path d="m19 14 .7 1.5 1.6.2-1.2 1.1.3 1.6L19 17l-1.4.4.3-1.6-1.2-1.1 1.6-.2z"/></svg>',
-  'onto-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/><path d="M12 7v5m0 0-7 5m7-5 7 5"/><path d="m18 2 .7 1.5 1.6.2-1.2 1.1.3 1.6L18 5.6l-1.4.3.3-1.6-1.2-1.1 1.6-.2z"/></svg>',
   'onto-next': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/><path d="M12 7v5m0 0-7 5m7-5 7 5"/><path d="m5 2 .7 1.5 1.6.2-1.2 1.1.3 1.6L5 5.6l-1.4.3.3-1.6L2.7 3.2l1.6-.2z"/></svg>',
   'scan-new': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 22H5a2 2 0 0 1-2-2v-2"/><line x1="3" y1="12" x2="21" y2="12"/><path d="m17 2 .7 1.5 1.6.2-1.2 1.1.3 1.6L17 5.6l-1.4.3.3-1.6-1.2-1.1 1.6-.2z"/></svg>'
 }

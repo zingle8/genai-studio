@@ -429,18 +429,19 @@
             </div>
           </div>
         </div>
+      </div>
 
-        <div v-if="classes.length" class="onx-card onx-graph-col">
-          <div class="onx-card-h">
-            <span>实时概念图谱</span><i>{{ classes.length }} 类</i>
-            <span class="onx-grow"></span>
-            <button class="onx-btn xs" @click="graphScope = graphScope === 'all' ? 'focus' : 'all'">
-              {{ graphScope === 'all' ? '仅看选中邻域' : '查看全部节点' }}
-            </button>
-          </div>
-          <div class="onx-card-b">
-            <OntoGraph :nodes="graphNodes" :edges="graphEdges" :active-id="selectedName" :height="300" @pick="onGraphPick" />
-          </div>
+      <div v-if="classes.length" class="onx-card onx-graph-wide">
+        <div class="onx-card-h wrap">
+          <span>实时概念图谱</span><i>{{ classes.length }} 类 · {{ graphEdges.length }} 条关联</i>
+          <span class="onx-grow"></span>
+          <span class="onx-hint">实线=对象关系，虚线=分类继承；拖拽平移，点击节点查看详情</span>
+          <button class="onx-btn xs" @click="graphScope = graphScope === 'all' ? 'focus' : 'all'">
+            {{ graphScope === 'all' ? '仅看选中邻域' : '查看全部节点' }}
+          </button>
+        </div>
+        <div class="onx-card-b">
+          <OntoGraph :nodes="graphNodes" :edges="graphEdges" layout="tree" :active-id="selectedName" :height="400" @pick="onGraphPick" />
         </div>
       </div>
     </template>
@@ -1856,15 +1857,30 @@ const graphNodes = computed(() => {
       if (r.subj_class === selectedName.value) keep.add(r.obj_class)
       if (r.obj_class === selectedName.value) keep.add(r.subj_class)
     })
+    // 邻域同时保留父类与直接子类，继承关系才不会断
+    const self = classes.value.find(c => c.name === selectedName.value)
+    if (self?.parent_name) keep.add(self.parent_name)
+    classes.value.forEach(c => { if (c.parent_name === selectedName.value) keep.add(c.name) })
     return list.filter(n => keep.has(n.name))
   }
   return list
 })
 const graphEdges = computed(() => {
   const names = new Set(graphNodes.value.map(n => n.name))
-  return rels.value
+  const edges = rels.value
     .filter(r => names.has(r.subj_class) && names.has(r.obj_class))
     .map(r => ({ source: r.subj_class, target: r.obj_class, type: r.name }))
+  /* 继承边补齐：让每个实体类（子类）都能连到父类，图中不再出现孤岛 */
+  const seen = new Set(edges.map(e => e.source + '>' + e.target))
+  classes.value.forEach(c => {
+    const p = c.parent_name
+    if (!p || p === c.name || !names.has(p) || !names.has(c.name)) return
+    const key = c.name + '>' + p
+    if (seen.has(key)) return
+    seen.add(key)
+    edges.push({ source: c.name, target: p, type: '继承', kind: 'inherit' })
+  })
+  return edges
 })
 
 function onGraphPick(n) {

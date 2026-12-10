@@ -23,6 +23,7 @@
           <line v-for="e in drawnEdges" :key="e.key"
                 :x1="pos(e.from).x" :y1="pos(e.from).y" :x2="pos(e.to).x" :y2="pos(e.to).y"
                 :stroke="e.color" :stroke-width="e.width" :opacity="e.opacity"
+                :stroke-dasharray="e.dash ? '5 3' : null"
                 :marker-end="`url(#${e.hl ? markerHiId : markerGrayId})`" />
           <text v-for="e in drawnEdgeLabels" :key="e.key + '-t'"
                 :x="(pos(e.from).x + pos(e.to).x) / 2" :y="(pos(e.from).y + pos(e.to).y) / 2 - 3"
@@ -32,11 +33,12 @@
         <g v-for="n in drawnNodes" :key="n.key" class="onx-graph-node"
            :class="{ dim: isData && activeNeighbors && !activeNeighbors.has(n.key) }"
            style="cursor:pointer" @click.stop="$emit('pick', n.node)">
+          <title>{{ n.full || n.label }}</title>
           <circle :cx="pos(n.key).x" :cy="pos(n.key).y" :r="n.r" :filter="`url(#${nodeShadowId})`"
                   :fill="n.color" :stroke="n.key === activeKey ? '#0052d9' : '#fff'"
                   :stroke-width="n.key === activeKey ? 3 : 2" />
-          <text :x="pos(n.key).x" :y="pos(n.key).y + (isData ? 3 : -11)" :font-size="n.font"
-                :fill="isData ? '#fff' : (n.key === activeKey ? '#0052d9' : '#4e5969')" text-anchor="middle"
+          <text :x="labelX(n)" :y="labelY(n)" :font-size="n.font"
+                :fill="isData ? '#fff' : (n.key === activeKey ? '#0052d9' : '#4e5969')" :text-anchor="labelAnchor(n)"
                 :font-weight="isData || n.key === activeKey ? 600 : 400">{{ n.label }}</text>
         </g>
       </g>
@@ -57,6 +59,8 @@ const props = defineProps({
   height: { type: Number, default: 340 },
   /** default = 小圆点本体图；data = 数据图谱大圆点（内嵌标签 + 有向边） */
   variant: { type: String, default: 'default' },
+  /** force = 力导向；tree = 按继承边做放射分层（根在中心，子类逐层外扩） */
+  layout: { type: String, default: 'force' },
   palette: { type: Array, default: () => ['#0052d9', '#2ba471', '#e37318', '#7b61ff', '#e34d59', '#0f9b8e', '#c9a227'] }
 })
 defineEmits(['pick'])
@@ -67,8 +71,8 @@ const markerHiId = 'onx-arrow-hi-' + markerSuffix
 const markerGrayId = 'onx-arrow-gray-' + markerSuffix
 const nodeShadowId = 'onx-node-sh-' + markerSuffix
 
-const W = 820
-const H = 460
+const W = 1180
+const H = 430
 const scale = ref(1)
 const pan = ref({ x: 0, y: 0 })
 const layout = ref({})
@@ -150,7 +154,8 @@ const drawnNodes = computed(() => drawnList.value.map(n => {
   const key = nodeKey(n)
   const color = props.palette[idx]
   if (!isData.value) {
-    return { key, label: raw.slice(0, 14), color, r: key === activeKey.value ? 8 : 6, font: 9.5, node: n }
+    const maxLen = props.layout === 'tree' ? 12 : 14
+    return { key, label: raw.length > maxLen ? raw.slice(0, maxLen - 1) + '…' : raw, full: raw, color, r: key === activeKey.value ? 8 : 6, font: 9.5, node: n }
   }
   const depth = hopMap.value.get(key)
   const selected = key === activeKey.value
@@ -185,6 +190,7 @@ const drawnEdges = computed(() => {
       width: isData.value ? (hl ? 2.4 : 1.2) : (hl ? 1.8 : 1),
       opacity: isData.value ? (hl ? .95 : (activeKey.value ? .22 : .5)) : (hl ? .95 : .45),
       arrow: isData.value,
+      dash: !isData.value && e.kind === 'inherit',
       label: e.type || e.rel || e.rel_type || ''
     })
     if (out.length >= 400) break
@@ -194,7 +200,9 @@ const drawnEdges = computed(() => {
 
 const drawnEdgeLabels = computed(() => {
   if (isData.value) return []
-  return drawnEdges.value.length <= 14 ? drawnEdges.value.filter(e => e.label) : []
+  const all = drawnEdges.value.filter(e => e.label && !e.dash)
+  if (all.length <= 14) return all
+  return all.filter(e => e.hl)
 })
 
 function hash(s) {
@@ -206,7 +214,83 @@ function hash(s) {
 function computeLayout() {
   const ns = drawnNodes.value
   if (!ns.length) { layout.value = {}; return }
-  layout.value = isData.value ? radialLayout(ns) : forceLayout(ns)
+  layout.value = isData.value
+    ? radialLayout(ns)
+    : (props.layout === 'tree' ? treeLayout(ns) : forceLayout(ns))
+}
+
+/** 本体概念图谱：按「继承」边（子类 → 父类）做放射分层，所有类连成一棵树 */
+function treeLayout(ns) {
+  const keys = new Set(ns.map(n => n.key))
+  const parentOf = new Map()
+  const children = new Map()
+  const hasParent = (k) => parentOf.has(k)
+  const reachable = (from, target) => {
+    let cur = from
+    const guard = new Set()
+    while (cur && !guard.has(cur)) {
+      if (cur === target) return true
+      guard.add(cur)
+      cur = parentOf.get(cur)
+    }
+    return false
+  }
+  props.edges.forEach(e => {
+    if (e.kind !== 'inherit') return
+    const child = edgeFrom(e), parent = edgeTo(e)
+    if (!keys.has(child) || !keys.has(parent) || child === parent) return
+    if (hasParent(child) || reachable(parent, child)) return
+    parentOf.set(child, parent)
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent).push(child)
+  })
+
+  const size = new Map()
+  const counting = new Set()
+  function countSubtree(k) {
+    if (size.has(k)) return size.get(k)
+    if (counting.has(k)) return 1
+    counting.add(k)
+    let total = 1
+    ;(children.get(k) || []).forEach(c => { total += countSubtree(c) })
+    counting.delete(k)
+    size.set(k, total)
+    return total
+  }
+
+  let roots = [...keys].filter(k => !parentOf.has(k))
+  if (!roots.length) roots = [[...keys][0]]
+  roots.forEach(countSubtree)
+
+  const rings = [{ rx: 0, ry: 0 }, { rx: 180, ry: 74 }, { rx: 320, ry: 120 }, { rx: 440, ry: 160 }, { rx: 515, ry: 190 }]
+  const ringAt = (level) => rings[Math.min(level, rings.length - 1)]
+  const pos = {}
+
+  function place(k, a0, a1, level) {
+    const mid = (a0 + a1) / 2
+    const ring = ringAt(level)
+    pos[k] = level === 0
+      ? { x: W / 2, y: H / 2 }
+      : { x: W / 2 + Math.cos(mid) * ring.rx, y: H / 2 + Math.sin(mid) * ring.ry }
+    const kids = (children.get(k) || []).filter(c => keys.has(c))
+    if (!kids.length) return
+    const total = kids.reduce((s, c) => s + (size.get(c) || 1), 0)
+    let start = a0
+    kids.forEach(c => {
+      const span = (a1 - a0) * ((size.get(c) || 1) / total)
+      place(c, start, start + span, level + 1)
+      start += span
+    })
+  }
+
+  const rootTotal = roots.reduce((s, r) => s + (size.get(r) || 1), 0) || 1
+  let angle = -Math.PI / 2
+  roots.forEach(r => {
+    const span = Math.PI * 2 * ((size.get(r) || 1) / rootTotal)
+    place(r, angle, angle + span, 0)
+    angle += span
+  })
+  return pos
 }
 
 /** 数据图谱：以选中节点为圆心的放射状分层布局（中心 → 一跳邻居环 → 其余节点外环） */
@@ -334,6 +418,23 @@ function forceLayout(ns) {
 watch(() => [props.nodes, props.edges, props.activeId], computeLayout, { immediate: true, deep: false })
 
 function pos(key) { return layout.value[key] || { x: W / 2, y: H / 2 } }
+
+/** 径向树把标签放到节点外侧，避免相邻节点文字叠在一起 */
+function treeLabelSide(n) {
+  if (isData.value || props.layout !== 'tree') return 'middle'
+  const dx = pos(n.key).x - W / 2
+  return dx > 22 ? 'start' : (dx < -22 ? 'end' : 'middle')
+}
+function labelAnchor(n) { return treeLabelSide(n) }
+function labelX(n) {
+  if (isData.value) return pos(n.key).x
+  const side = treeLabelSide(n)
+  return side === 'start' ? pos(n.key).x + 9 : (side === 'end' ? pos(n.key).x - 9 : pos(n.key).x)
+}
+function labelY(n) {
+  if (isData.value) return pos(n.key).y + 3
+  return treeLabelSide(n) === 'middle' ? pos(n.key).y - 11 : pos(n.key).y + 3
+}
 
 function zoomBy(f) { scale.value = Math.max(0.5, Math.min(2.4, scale.value * f)) }
 function reset() { scale.value = 1; pan.value = { x: 0, y: 0 } }

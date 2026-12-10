@@ -1,6 +1,14 @@
 <template>
-  <div class="onx-graph" :class="{ 'onx-graph-data': isData }" :style="{ height: height + 'px' }">
+  <div class="onx-graph" :class="{ 'onx-graph-data': isData, 'onx-graph-full': fullscreen }" :style="{ height: height + 'px' }">
+    <div v-if="legendItems.length" class="onx-graph-legend">
+      <div class="onx-graph-legend-h">顶层实体类</div>
+      <div v-for="g in legendItems" :key="g.name" class="onx-graph-legend-i">
+        <span class="dot" :style="{ background: g.color }"></span>
+        <span class="nm">{{ g.name }}</span><em>{{ g.count }}</em>
+      </div>
+    </div>
     <div class="onx-graph-zoom">
+      <button :title="fullscreen ? '退出全屏' : '全屏查看'" @click="toggleFullscreen">{{ fullscreen ? '✕' : '⛶' }}</button>
       <button title="放大" @click="zoomBy(1.2)">＋</button>
       <button title="缩小" @click="zoomBy(1 / 1.2)">－</button>
       <button title="复位" @click="reset">↺</button>
@@ -48,7 +56,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 
 const props = defineProps({
   nodes: { type: Array, default: () => [] },
@@ -61,7 +69,9 @@ const props = defineProps({
   variant: { type: String, default: 'default' },
   /** force = 力导向；tree = 按继承边做放射分层（根在中心，子类逐层外扩） */
   layout: { type: String, default: 'force' },
-  palette: { type: Array, default: () => ['#0052d9', '#2ba471', '#e37318', '#7b61ff', '#e34d59', '#0f9b8e', '#c9a227'] }
+  /** 是否在图左上角展示「顶层实体类」颜色图例 */
+  legend: { type: Boolean, default: false },
+  palette: { type: Array, default: () => ['#0052d9', '#2ba471', '#e37318', '#7b61ff', '#e34d59', '#0f9b8e', '#c9a227', '#eb2f96', '#5a7d00', '#8c6d46'] }
 })
 defineEmits(['pick'])
 
@@ -72,10 +82,55 @@ const markerGrayId = 'onx-arrow-gray-' + markerSuffix
 const nodeShadowId = 'onx-node-sh-' + markerSuffix
 
 const W = 1180
-const H = 430
+const H = ref(430)
 const scale = ref(1)
 const pan = ref({ x: 0, y: 0 })
 const layout = ref({})
+const fullscreen = ref(false)
+
+/** 顶层实体类（按 n.group 归并）→ 颜色图例，颜色与节点保持一致 */
+const groupOrder = computed(() => {
+  const m = new Map()
+  props.nodes.forEach(n => {
+    const g = String(n.group || n.type || '未分组')
+    if (!m.has(g)) m.set(g, m.size)
+  })
+  return m
+})
+const groupColor = (name) => props.palette[(groupOrder.value.get(name) ?? 0) % props.palette.length]
+
+const legendItems = computed(() => {
+  if (!props.legend || isData.value) return []
+  const map = new Map()
+  props.nodes.forEach(n => {
+    const name = String(n.group || n.type || '未分组')
+    if (!map.has(name)) map.set(name, { name, color: groupColor(name), count: 0 })
+    map.get(name).count += 1
+  })
+  return [...map.values()].sort((a, b) => b.count - a.count)
+})
+
+function toggleFullscreen() {
+  fullscreen.value = !fullscreen.value
+  if (fullscreen.value) {
+    const vw = Math.max(1, window.innerWidth)
+    H.value = Math.max(430, Math.min(1400, Math.round(window.innerHeight * W / vw)))
+    window.addEventListener('keydown', onFullscreenKey)
+  } else {
+    H.value = 430
+    window.removeEventListener('keydown', onFullscreenKey)
+  }
+  reset()
+}
+function onFullscreenKey(e) {
+  if (e.key === 'Escape') {
+    fullscreen.value = false
+    H.value = 430
+    reset()
+    window.removeEventListener('keydown', onFullscreenKey)
+  }
+}
+onBeforeUnmount(() => window.removeEventListener('keydown', onFullscreenKey))
 
 const norm = (v) => String(v === undefined || v === null ? '' : v)
 const nodeKey = (n) => norm(n.id !== undefined ? n.id : (n.node_id !== undefined ? n.node_id : n.name))
@@ -148,11 +203,10 @@ const drawnList = computed(() => {
 })
 
 const drawnNodes = computed(() => drawnList.value.map(n => {
-  const type = n.type || n.kind || '节点'
-  const idx = Math.abs(hash(String(type))) % props.palette.length
+  const type = n.group || n.type || n.kind || '节点'
   const raw = String(n.name || n.label || nodeKey(n))
   const key = nodeKey(n)
-  const color = props.palette[idx]
+  const color = groupColor(String(type))
   if (!isData.value) {
     const maxLen = props.layout === 'tree' ? 12 : 14
     return { key, label: raw.length > maxLen ? raw.slice(0, maxLen - 1) + '…' : raw, full: raw, color, r: key === activeKey.value ? 8 : 6, font: 9.5, node: n }
@@ -204,12 +258,6 @@ const drawnEdgeLabels = computed(() => {
   if (all.length <= 14) return all
   return all.filter(e => e.hl)
 })
-
-function hash(s) {
-  let h = 0
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0
-  return h
-}
 
 function computeLayout() {
   const ns = drawnNodes.value
@@ -263,15 +311,20 @@ function treeLayout(ns) {
   roots.forEach(countSubtree)
 
   const rings = [{ rx: 0, ry: 0 }, { rx: 180, ry: 74 }, { rx: 320, ry: 120 }, { rx: 440, ry: 160 }, { rx: 515, ry: 190 }]
-  const ringAt = (level) => rings[Math.min(level, rings.length - 1)]
+  /* 全屏时画布更高，纵向半径等比拉伸，充分利用屏幕高度 */
+  const vScale = H.value / 430
+  const ringAt = (level) => {
+    const r = rings[Math.min(level, rings.length - 1)]
+    return { rx: r.rx, ry: r.ry * vScale }
+  }
   const pos = {}
 
   function place(k, a0, a1, level) {
     const mid = (a0 + a1) / 2
     const ring = ringAt(level)
     pos[k] = level === 0
-      ? { x: W / 2, y: H / 2 }
-      : { x: W / 2 + Math.cos(mid) * ring.rx, y: H / 2 + Math.sin(mid) * ring.ry }
+      ? { x: W / 2, y: H.value / 2 }
+      : { x: W / 2 + Math.cos(mid) * ring.rx, y: H.value / 2 + Math.sin(mid) * ring.ry }
     const kids = (children.get(k) || []).filter(c => keys.has(c))
     if (!kids.length) return
     const total = kids.reduce((s, c) => s + (size.get(c) || 1), 0)
@@ -295,7 +348,7 @@ function treeLayout(ns) {
 
 /** 数据图谱：以选中节点为圆心的放射状分层布局（中心 → 一跳邻居环 → 其余节点外环） */
 function radialLayout(ns) {
-  const cx = W / 2, cy = H / 2
+  const cx = W / 2, cy = H.value / 2
   const pos = {}
   const keys = ns.map(n => n.key)
   const center = keys.includes(activeKey.value) ? activeKey.value : ''
@@ -367,11 +420,11 @@ function placeRing(pos, keys, ring, cx, cy, offset) {
 
 /** 轻量力导向布局（本体图）：斥力 + 边引力 + 向心 */
 function forceLayout(ns) {
-  const cx = W / 2, cy = H / 2
+  const cx = W / 2, cy = H.value / 2
   const pos = {}
   ns.forEach((n, i) => {
     const a = (i / ns.length) * Math.PI * 2
-    const r = Math.min(W, H) * 0.32
+    const r = Math.min(W, H.value) * 0.32
     pos[n.key] = { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r }
   })
   const links = drawnEdges.value
@@ -409,15 +462,15 @@ function forceLayout(ns) {
       p.x += (cx - p.x) * 0.012
       p.y += (cy - p.y) * 0.012
       p.x = Math.max(28, Math.min(W - 28, p.x))
-      p.y = Math.max(24, Math.min(H - 24, p.y))
+      p.y = Math.max(24, Math.min(H.value - 24, p.y))
     })
   }
   return pos
 }
 
-watch(() => [props.nodes, props.edges, props.activeId], computeLayout, { immediate: true, deep: false })
+watch(() => [props.nodes, props.edges, props.activeId, H.value], computeLayout, { immediate: true, deep: false })
 
-function pos(key) { return layout.value[key] || { x: W / 2, y: H / 2 } }
+function pos(key) { return layout.value[key] || { x: W / 2, y: H.value / 2 } }
 
 /** 径向树把标签放到节点外侧，避免相邻节点文字叠在一起 */
 function treeLabelSide(n) {

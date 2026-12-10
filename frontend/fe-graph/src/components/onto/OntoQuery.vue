@@ -58,6 +58,12 @@
           <span v-if="searched" class="onx-qbar-meta">
             共 {{ hits.length }} 条<span v-if="result?.latencyMs"> · {{ result.latencyMs }} ms</span>
           </span>
+          <select v-model.number="hops" class="onx-select sm" title="关系跳数">
+            <option v-for="d in hopOptions" :key="d" :value="d">{{ d }} 跳</option>
+          </select>
+          <select v-model.number="nodeCap" class="onx-select sm" title="局部子图节点上限">
+            <option v-for="c in nodeCapOptions" :key="c" :value="c">{{ c ? '≤ ' + c + ' 节点' : '不限节点' }}</option>
+          </select>
           <span class="onx-faint">输出</span>
           <select v-model="outView" class="onx-select sm" title="输出形态">
             <option v-for="o in outViews" :key="o.key" :value="o.key">{{ o.label }}</option>
@@ -94,10 +100,15 @@
             </div>
             <div class="onx-q-param">
               <span class="lbl">关系跳数</span>
-              <select v-model.number="hops" class="onx-select sm" title="命中对象沿对象关系向外扩展的层级，1 跳=直接关联">
-                <option :value="1">1 跳（直接关联）</option>
-                <option :value="2">2 跳</option>
-                <option :value="3">3 跳</option>
+              <select v-model.number="hops" class="onx-select sm" title="命中对象沿对象关系与继承向外扩展的层级，1 跳=直接关联">
+                <option v-for="d in hopOptions" :key="d" :value="d">{{ d }} 跳{{ d === 1 ? '（直接关联）' : '' }}</option>
+              </select>
+              <span class="onx-hint">跳数越多，上下游对象召回越广</span>
+            </div>
+            <div class="onx-q-param">
+              <span class="lbl">节点上限</span>
+              <select v-model.number="nodeCap" class="onx-select sm" title="局部子图节点数量上限，0 表示不限">
+                <option v-for="c in nodeCapOptions" :key="c" :value="c">{{ c ? '≤ ' + c + ' 节点' : '不限节点' }}</option>
               </select>
             </div>
             <div class="onx-q-param">
@@ -177,6 +188,18 @@
             </div>
           </div>
           <button class="onx-hero-go" :disabled="searching" @click="runSearch()">检索</button>
+        </div>
+
+        <div class="onx-hero-depth">
+          <span class="lbl">关系跳数</span>
+          <select v-model.number="hops" class="onx-select sm" title="命中对象沿对象关系与继承向外扩展的层级，跳数越多检索上下文越广">
+            <option v-for="d in hopOptions" :key="d" :value="d">{{ d }} 跳{{ d === 1 ? '（直接关联）' : '' }}</option>
+          </select>
+          <span class="lbl">节点上限</span>
+          <select v-model.number="nodeCap" class="onx-select sm" title="局部子图最多展示多少个实体类节点，0 表示不限">
+            <option v-for="c in nodeCapOptions" :key="c" :value="c">{{ c ? '≤ ' + c + ' 节点' : '不限节点' }}</option>
+          </select>
+          <span class="onx-hint">多跳多节点：跳数决定上下游扩展层级，节点上限控制子图规模</span>
         </div>
 
         <div class="onx-hero-sample">
@@ -335,7 +358,7 @@
 
             <!-- 局部命中子图 -->
             <div v-if="subGraph.nodes.length >= 2" class="onx-card">
-              <div class="onx-card-h"><span>命中要素局部子图</span><i>{{ subGraph.nodes.length }} 节点 · {{ subGraph.edges.length }} 关联 · {{ hops }} 跳</i></div>
+              <div class="onx-card-h"><span>命中要素局部子图</span><i>{{ subGraph.nodes.length }} 节点 · {{ subGraph.edges.length }} 关联 · {{ hops }} 跳 · 上限 {{ nodeCap || '不限' }}</i></div>
               <div class="onx-card-b">
                 <OntoGraph :nodes="subGraph.nodes" :edges="subGraph.edges" :height="260" @pick="onSubPick" />
               </div>
@@ -989,6 +1012,8 @@ function onScopeChange(v) {
 function resetFilters() {
   selTypes.value = []
   topK.value = 10
+  hops.value = 1
+  nodeCap.value = 200
   minScore.value = 0
   rerankOn.value = true
   linkChains.value = true
@@ -1046,8 +1071,12 @@ const mode = ref('rag')
 /** 当前检索方式的说明（仅在鼠标悬浮/聚焦下拉时以浮层展示） */
 const modeMeta = computed(() => modeDefs.find(m => m.key === mode.value) || modeDefs[0])
 const topK = ref(10)
-/** 命中要素局部子图沿对象关系外扩的跳数（1~3） */
+/** 命中要素局部子图沿对象关系与继承外扩的跳数（1~5） */
 const hops = ref(1)
+/** 局部子图节点上限：0 表示不限 */
+const nodeCap = ref(200)
+const hopOptions = [1, 2, 3, 4, 5]
+const nodeCapOptions = [20, 50, 100, 200, 500, 0]
 const minScore = ref(0)
 const rerankOn = ref(true)
 const linkChains = ref(true)
@@ -1072,6 +1101,7 @@ const activeFilterCount = computed(() => {
   let n = selTypes.value.length
   if (topK.value !== 10) n += 1
   if (hops.value !== 1) n += 1
+  if (nodeCap.value !== 200) n += 1
   if (Number(minScore.value || 0) > 0) n += 1
   if (!rerankOn.value) n += 1
   if (!linkChains.value) n += 1
@@ -1528,8 +1558,12 @@ async function sendApi() {
 const subGraph = computed(() => {
   const nodes = new Map()
   const edges = []
+  const cap = Math.max(0, Number(nodeCap.value) || 0)
+  const full = () => cap > 0 && nodes.size >= cap
   const add = (name) => {
-    if (name && !nodes.has(name)) nodes.set(name, { id: name, name, type: '对象' })
+    if (!name || nodes.has(name) || full()) return false
+    nodes.set(name, { id: name, name, type: '对象' })
+    return true
   }
   hits.value.forEach(h => {
     if (h.type === 'class') add(h.title)
@@ -1542,7 +1576,7 @@ const subGraph = computed(() => {
     }
   })
 
-  // 以命中对象为起点，沿对象关系按跳数向外扩展
+  // 以命中对象为起点，沿对象关系与继承关系按跳数向外扩展
   const adj = new Map()
   const link = (a, b) => {
     if (!a || !b) return
@@ -1550,15 +1584,24 @@ const subGraph = computed(() => {
     adj.get(a).push(b)
   }
   rels.value.forEach(r => { link(r.subj_class, r.obj_class); link(r.obj_class, r.subj_class) })
-  const depth = Math.max(1, Math.min(3, Number(hops.value) || 1))
+  classes.value.forEach(c => {
+    if (!c.parent_name) return
+    link(c.name, c.parent_name)
+    link(c.parent_name, c.name)
+  })
+  const depth = Math.max(1, Math.min(5, Number(hops.value) || 1))
   const seen = new Set(nodes.keys())
   let frontier = [...seen]
-  for (let d = 1; d <= depth && frontier.length; d++) {
+  for (let d = 1; d <= depth && frontier.length && !full(); d++) {
     const next = []
-    frontier.forEach(k => (adj.get(k) || []).forEach(nb => {
-      add(nb)
-      if (!seen.has(nb)) { seen.add(nb); next.push(nb) }
-    }))
+    for (const k of frontier) {
+      const neighbors = adj.get(k) || []
+      for (const nb of neighbors) {
+        if (full()) break
+        if (add(nb)) { seen.add(nb); next.push(nb) }
+      }
+      if (full()) break
+    }
     frontier = next
   }
 
@@ -1571,6 +1614,15 @@ const subGraph = computed(() => {
     if (seenEdge.has(key)) return
     seenEdge.add(key)
     edges.push({ source: a, target: b, type: r.name || '关联' })
+  })
+  // 继承边：子类 → 父类，虚线展示
+  classes.value.forEach(c => {
+    const p = c.parent_name
+    if (!p || !nodes.has(c.name) || !nodes.has(p)) return
+    const key = c.name + '>' + p
+    if (seenEdge.has(key)) return
+    seenEdge.add(key)
+    edges.push({ source: c.name, target: p, type: '继承', kind: 'inherit' })
   })
   return { nodes: [...nodes.values()], edges }
 })

@@ -441,7 +441,7 @@
           </button>
         </div>
         <div class="onx-card-b">
-          <OntoGraph :nodes="graphNodes" :edges="graphEdges" layout="tree" :active-id="selectedName" :height="400" @pick="onGraphPick" />
+          <OntoGraph :nodes="graphNodes" :edges="graphEdges" layout="tree" legend :active-id="selectedName" :height="400" @pick="onGraphPick" />
         </div>
       </div>
     </template>
@@ -1850,7 +1850,21 @@ function resetBlueprint() {
 /* ---------- 图谱 ---------- */
 const graphScope = ref('all')
 const graphNodes = computed(() => {
-  const list = classes.value.map(c => ({ id: c.name, name: c.name, type: c.parent_name || '根对象' }))
+  const parentOf = new Map()
+  classes.value.forEach(c => { if (c.parent_name) parentOf.set(c.name, c.parent_name) })
+  /* 顶层实体类：沿父类链上溯到根的下一层，用作颜色分组与图例 */
+  const topGroup = (name) => {
+    const chain = [name]
+    let cur = name
+    while (parentOf.has(cur) && chain.length < 64) {
+      cur = parentOf.get(cur)
+      chain.push(cur)
+    }
+    return chain.length >= 2 ? chain[chain.length - 2] : chain[chain.length - 1]
+  }
+  const list = classes.value.map(c => ({
+    id: c.name, name: c.name, type: c.parent_name || '根对象', group: topGroup(c.name)
+  }))
   if (graphScope.value === 'focus' && selectedName.value) {
     const keep = new Set([selectedName.value])
     rels.value.forEach(r => {

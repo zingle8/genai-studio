@@ -325,6 +325,19 @@
   background: rgba(255, 255, 255, .85); padding: 2px 6px; border-radius: 5px;
 }
 .onx-graph-zoom { position: absolute; right: 8px; top: 8px; display: flex; gap: 4px; }
+.onx-graph-legend {
+  position: absolute; left: 10px; top: 10px; z-index: 2; max-width: 176px; max-height: calc(100% - 24px);
+  overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 7px 9px;
+  background: rgba(255, 255, 255, .94); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(29, 33, 41, .06); font-size: 11px; color: var(--muted);
+}
+.onx-graph-legend-h { font-size: 11px; font-weight: 600; color: #1d2129; }
+.onx-graph-legend-i { display: flex; align-items: center; gap: 6px; line-height: 1.25; }
+.onx-graph-legend-i .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.onx-graph-legend-i .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.onx-graph-legend-i em { font-style: normal; color: var(--faint); }
+.onx-graph-full { position: fixed; inset: 0; z-index: 5000; width: 100vw; height: 100vh !important; border: 0; border-radius: 0; }
+.onx-graph-full .onx-graph-hint { font-size: 12px; }
 .onx-graph-zoom button {
   width: 24px; height: 24px; border: 1px solid var(--line); background: #fff; border-radius: 6px;
   cursor: pointer; color: var(--muted); font-size: 13px; line-height: 1;
@@ -496,6 +509,12 @@
 .onx-mode-tip-t { margin: 0 0 7px; font-size: 11.5px; line-height: 1.7; color: var(--muted); }
 .onx-mode-tip-b { margin: 0; padding-top: 7px; border-top: 1px solid var(--line2); font-size: 11px; line-height: 1.6; color: var(--faint); }
 .onx-mode-tip-b b { margin-right: 6px; font-weight: 600; color: var(--green); }
+.onx-hero-depth {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 8px; margin-top: 10px; font-size: 11.5px; color: var(--muted);
+}
+.onx-hero-depth .lbl { color: var(--faint); }
+.onx-hero-depth .onx-hint { margin-left: 4px; }
 .onx-hero-sample {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
   gap: 8px; font-size: 11.5px; color: var(--faint);

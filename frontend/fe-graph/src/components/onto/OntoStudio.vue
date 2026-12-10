@@ -1960,7 +1960,7 @@ const graphNodes = computed(() => {
     return chain.length >= 2 ? chain[chain.length - 2] : chain[chain.length - 1]
   }
   const list = classes.value.map(c => ({
-    id: c.name, name: c.name, type: c.parent_name || '根对象', group: topGroup(c.name)
+    id: c.name, name: c.name, alias: c.alias || '', type: c.parent_name || '根对象', group: topGroup(c.name)
   }))
   if (graphScope.value === 'focus' && selectedName.value) {
     const keep = new Set([selectedName.value])

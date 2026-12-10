@@ -229,6 +229,8 @@ class OntoQueryIn(BaseModel):
     rerank: bool = True
     min_score: float = 0.0
     link_chains: bool = True
+    hops: int = 1                 # 命中对象沿对象关系/继承向外扩展的跳数（1~5）
+    max_nodes: int = 200          # 参与扩展与分析的实体类上限，0 表示不限
     report: bool = False
     embed_model: str = ""
     rerank_model: str = ""

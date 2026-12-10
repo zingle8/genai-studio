@@ -187,19 +187,14 @@
               <p class="onx-mode-tip-b"><b>适用</b>{{ modeMeta.best }}</p>
             </div>
           </div>
+          <span class="onx-hero-div"></span>
+          <select v-model.number="hops" class="onx-hero-mode" title="关系跳数：命中对象沿对象关系与继承向外扩展的层级，跳数越多分析上下文越广">
+            <option v-for="d in hopOptions" :key="d" :value="d">{{ d }} 跳</option>
+          </select>
+          <select v-model.number="nodeCap" class="onx-hero-mode" title="节点上限：参与扩展与分析的实体类最多多少个，0 表示不限">
+            <option v-for="c in nodeCapOptions" :key="c" :value="c">{{ c ? '≤' + c + ' 节点' : '不限节点' }}</option>
+          </select>
           <button class="onx-hero-go" :disabled="searching" @click="runSearch()">检索</button>
-        </div>
-
-        <div class="onx-hero-depth">
-          <span class="lbl">关系跳数</span>
-          <select v-model.number="hops" class="onx-select sm" title="命中对象沿对象关系与继承向外扩展的层级，跳数越多检索上下文越广">
-            <option v-for="d in hopOptions" :key="d" :value="d">{{ d }} 跳{{ d === 1 ? '（直接关联）' : '' }}</option>
-          </select>
-          <span class="lbl">节点上限</span>
-          <select v-model.number="nodeCap" class="onx-select sm" title="局部子图最多展示多少个实体类节点，0 表示不限">
-            <option v-for="c in nodeCapOptions" :key="c" :value="c">{{ c ? '≤ ' + c + ' 节点' : '不限节点' }}</option>
-          </select>
-          <span class="onx-hint">多跳多节点：跳数决定上下游扩展层级，节点上限控制子图规模</span>
         </div>
 
         <div class="onx-hero-sample">
@@ -360,7 +355,7 @@
             <div v-if="subGraph.nodes.length >= 2" class="onx-card">
               <div class="onx-card-h"><span>命中要素局部子图</span><i>{{ subGraph.nodes.length }} 节点 · {{ subGraph.edges.length }} 关联 · {{ hops }} 跳 · 上限 {{ nodeCap || '不限' }}</i></div>
               <div class="onx-card-b">
-                <OntoGraph :nodes="subGraph.nodes" :edges="subGraph.edges" :height="260" @pick="onSubPick" />
+                <OntoGraph :nodes="subGraph.nodes" :edges="subGraph.edges" layout="tree" :height="hops > 1 ? 340 : 260" @pick="onSubPick" />
               </div>
             </div>
           </template>
@@ -1293,6 +1288,8 @@ function buildPayload(forceReport = false) {
     q: q.value,
     mode: mode.value,
     top_k: topK.value,
+    hops: hops.value,
+    max_nodes: nodeCap.value,
     source_mode: sourceMode.value,
     element_types: selTypes.value,
     files: sourceMode.value === 'file' ? files.value.map(f => ({ name: f.name, text: f.text })) : [],
@@ -1560,9 +1557,10 @@ const subGraph = computed(() => {
   const edges = []
   const cap = Math.max(0, Number(nodeCap.value) || 0)
   const full = () => cap > 0 && nodes.size >= cap
+  const aliasOf = new Map(classes.value.map(c => [c.name, c.alias || '']))
   const add = (name) => {
     if (!name || nodes.has(name) || full()) return false
-    nodes.set(name, { id: name, name, type: '对象' })
+    nodes.set(name, { id: name, name, alias: aliasOf.get(name) || '', type: '对象' })
     return true
   }
   hits.value.forEach(h => {

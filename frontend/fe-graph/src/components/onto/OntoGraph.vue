@@ -204,11 +204,13 @@ const drawnList = computed(() => {
 
 const drawnNodes = computed(() => drawnList.value.map(n => {
   const type = n.group || n.type || n.kind || '节点'
-  const raw = String(n.name || n.label || nodeKey(n))
+  const en = String(n.name || n.label || nodeKey(n))
+  const cn = String(n.alias || '')
+  const raw = cn ? `${cn} / ${en}` : en
   const key = nodeKey(n)
   const color = groupColor(String(type))
   if (!isData.value) {
-    const maxLen = props.layout === 'tree' ? 12 : 14
+    const maxLen = props.layout === 'tree' ? 40 : 26
     return { key, label: raw.length > maxLen ? raw.slice(0, maxLen - 1) + '…' : raw, full: raw, color, r: key === activeKey.value ? 8 : 6, font: 9.5, node: n }
   }
   const depth = hopMap.value.get(key)
@@ -220,7 +222,7 @@ const drawnNodes = computed(() => drawnList.value.map(n => {
   const maxGlyphs = selected ? 4 : (r >= 20 ? 4 : 3)
   return {
     key,
-    label: raw.length > maxGlyphs ? raw.slice(0, maxGlyphs - 1) + '…' : raw,
+    label: en.length > maxGlyphs ? en.slice(0, maxGlyphs - 1) + '…' : en,
     color,
     r,
     font,

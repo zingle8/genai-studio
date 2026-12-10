@@ -629,7 +629,54 @@ async def _rerank_hits(cli, q, hits, top_k, model):
         return hits[:top_k], False, "精排服务不可达，已降级：%s" % str(e)[:100]
 
 
-def _chains(corpus, hits, limit=6):
+def _expand_names(corpus, hits, hops=1, cap=200):
+    """按对象关系与继承关系把命中对象向外扩展 N 跳，供多跳分析使用。"""
+    classes = {it["title"] for it in corpus if it["type"] == "class"}
+    adj = {}
+
+    def link(a, b):
+        if not a or not b or a == b or a not in classes or b not in classes:
+            return
+        adj.setdefault(a, set()).add(b)
+        adj.setdefault(b, set()).add(a)
+
+    for it in corpus:
+        raw = it.get("raw") or {}
+        if it["type"] == "rel":
+            link(_s(raw.get("subj_class")), _s(raw.get("obj_class")))
+        elif it["type"] == "class":
+            link(it["title"], _s(raw.get("parent_name")))
+
+    seeds = []
+    for h in hits:
+        raw = h.get("raw") or {}
+        if h["type"] == "rel":
+            for n in (_s(raw.get("subj_class")), _s(raw.get("obj_class"))):
+                if n in classes and n not in seeds:
+                    seeds.append(n)
+        else:
+            n = h["title"] if h["type"] == "class" else _s(raw.get("class_name"))
+            if n in classes and n not in seeds:
+                seeds.append(n)
+
+    out = list(seeds)
+    frontier = list(seeds)
+    for _ in range(max(0, hops - 1)):
+        nxt = []
+        for k in frontier:
+            for nb in adj.get(k, ()):
+                if nb not in out:
+                    out.append(nb)
+                    nxt.append(nb)
+                    if len(out) >= cap:
+                        return out
+        frontier = nxt
+        if not frontier:
+            break
+    return out
+
+
+def _chains(corpus, hits, limit=6, extra_names=None):
     """按命中对象串联：字段 → 出入关系 → 状态机 → 约束 → 规则 → 事件 → 映射。"""
     classes = {it["title"]: it for it in corpus if it["type"] == "class"}
     names = []
@@ -645,6 +692,9 @@ def _chains(corpus, hits, limit=6):
             for n in (_s((h.get("raw") or {}).get("subj_class")), _s((h.get("raw") or {}).get("obj_class"))):
                 if n in classes and n not in names:
                     names.append(n)
+    for n in (extra_names or []):
+        if n in classes and n not in names:
+            names.append(n)
     out = []
     for name in names[:limit]:
         props = [it for it in corpus if it["type"] == "prop" and _s((it["raw"] or {}).get("class_name")) == name]
@@ -795,7 +845,7 @@ def _plain_math(s):
     return re.sub(r"[ \t]{2,}", " ", s)
 
 
-async def _llm_answer(q, hits, chains, api_key, model, mode):
+async def _llm_answer(q, hits, chains, api_key, model, mode, max_chains=3):
     if not llm_client.enabled(api_key, model):
         return "", "未选择大模型或缺少 API Key，已输出规则摘要（可选择模型后重试）"
     system = (
@@ -813,7 +863,8 @@ async def _llm_answer(q, hits, chains, api_key, model, mode):
             "- %s（%s）：%s" % (h["title"], h.get("subtitle") or "图谱节点", (h.get("content") or "")[:400])
             for h in inst[:3])
     user = "问题：%s%s\n\n命中要素：\n%s\n\n影响链（结构化）：\n%s" % (
-        q, inst_block, _context_block(hits), json.dumps(chains[:3], ensure_ascii=False)[:3000])
+        q, inst_block, _context_block(hits),
+        json.dumps(chains[:max_chains], ensure_ascii=False)[:3000 if max_chains <= 3 else 6000])
     try:
         text = await asyncio.to_thread(
             llm_client.chat,
@@ -930,6 +981,9 @@ async def search(body, api_key="", llm_model=""):
     if not q and source_mode == "onto":
         raise HTTPException(400, "查询词不能为空")
     top_k = max(1, min(50, int(body.top_k or 10)))
+    hops = max(1, min(5, int(getattr(body, "hops", 1) or 1)))
+    max_nodes = int(getattr(body, "max_nodes", 200) or 0)
+    max_nodes = 500 if max_nodes <= 0 else max(1, min(500, max_nodes))
     types = [t for t in (body.element_types or []) if t in ELEMENTS]
     terms = _terms(q)
     min_score = max(0.0, min(1.0, float(body.min_score or 0.0)))
@@ -1042,9 +1096,14 @@ async def search(body, api_key="", llm_model=""):
     # ---------- 阶段 4：拓扑与规则链路 ----------
     t3 = time.perf_counter()
     want_chain = body.link_chains is not False and (mode in ("rag", "ai_analyze") or body.report)
-    chains = _chains(corpus, hits) if want_chain else []
+    expanded = _expand_names(corpus, hits, hops, max_nodes) if (want_chain and hops > 1) else []
+    chain_limit = max(6, min(max_nodes, 24)) if hops > 1 else 6
+    chains = _chains(corpus, hits, limit=chain_limit, extra_names=expanded) if want_chain else []
     stage("link", "done" if want_chain else "skip", (time.perf_counter() - t3) * 1000,
-          ("串联 %d 个对象的字段/关系/约束/规则" % len(chains)) if chains
+          ("串联 %d 个对象%s" % (
+              len(chains),
+              ("（%d 跳扩展 %d 个对象）" % (hops, len(expanded))) if hops > 1 else ""
+          )) if chains
           else ("未命中可串联对象" if want_chain else "已关闭链路串联"))
 
     # ---------- 阶段 5：AI 综述 / 报告 ----------
@@ -1052,7 +1111,8 @@ async def search(body, api_key="", llm_model=""):
     answer, answer_error, llm_used = "", "", False
     if mode in ("rag", "ai_analyze"):
         answer, answer_error = await _llm_answer(
-            q or "请对上传文件的核心要素、结构与风险点做完整解读", hits, chains, api_key, llm_model, mode)
+            q or "请对上传文件的核心要素、结构与风险点做完整解读", hits, chains, api_key, llm_model, mode,
+            max_chains=(min(6, len(chains)) if hops > 1 else 3))
         llm_used = bool(answer)
         if not answer:
             answer = _fallback_answer(q, hits, chains)
@@ -1099,6 +1159,8 @@ async def search(body, api_key="", llm_model=""):
         "sourceMode": source_mode,
         "query": q,
         "topK": top_k,
+        "hops": hops,
+        "maxNodes": max_nodes,
         "degraded": degraded,
         "degradeNote": degrade_note,
         "reranked": reranked,

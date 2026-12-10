@@ -522,12 +522,6 @@
 .onx-mode-tip-t { margin: 0 0 7px; font-size: 11.5px; line-height: 1.7; color: var(--muted); }
 .onx-mode-tip-b { margin: 0; padding-top: 7px; border-top: 1px solid var(--line2); font-size: 11px; line-height: 1.6; color: var(--faint); }
 .onx-mode-tip-b b { margin-right: 6px; font-weight: 600; color: var(--green); }
-.onx-hero-depth {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
-  gap: 8px; margin-top: 10px; font-size: 11.5px; color: var(--muted);
-}
-.onx-hero-depth .lbl { color: var(--faint); }
-.onx-hero-depth .onx-hint { margin-left: 4px; }
 .onx-hero-sample {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
   gap: 8px; font-size: 11.5px; color: var(--faint);

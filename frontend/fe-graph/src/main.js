@@ -25,6 +25,13 @@ const router = createRouter({
   ]
 })
 
+// 页面标题：本体图谱与知识图谱共用同一子应用，按路由区分（qiankun 内由主应用管标题）
+if (!window.proxy) {
+  router.afterEach((to) => {
+    document.title = to.path.startsWith('/graph') ? '知识图谱' : '本体图谱'
+  })
+}
+
 function renderApp(props = {}) {
   instance = createApp(App)
   instance.use(router)

@@ -232,13 +232,17 @@ def _as_list(v):
 
 
 def _norm_entity_mapping(v):
-    """步骤实体映射：[{entity, role, props:[...]}]，兼容字符串写法。"""
+    """步骤实体映射：[{entity, role, kind, source, props:[...]}]，兼容字符串写法。
+
+    kind（v1.1）：participant=步骤参与者，resource=被处理/引用的要素；缺省时由消费方推断。
+    source：actor / entity / mapping，标记角色绑定的证据来源。
+    """
     out = []
     for e in _as_list(v):
         if isinstance(e, str):
             name = e.strip()
             if name:
-                out.append({"entity": name, "role": "", "props": []})
+                out.append({"entity": name, "role": "", "kind": "", "source": "", "props": []})
             continue
         if not isinstance(e, dict):
             continue
@@ -248,6 +252,8 @@ def _norm_entity_mapping(v):
         out.append({
             "entity": name,
             "role": str(e.get("role") or ""),
+            "kind": str(e.get("kind") or "").strip().lower(),
+            "source": str(e.get("source") or "").strip().lower(),
             "props": [str(x).strip() for x in _as_list(e.get("props")) if str(x).strip()],
         })
     return out

@@ -433,9 +433,12 @@
 
       <div v-if="classes.length" class="onx-card onx-graph-wide">
         <div class="onx-card-h wrap">
-          <span>实时概念图谱</span><i>{{ classes.length }} 类 · {{ graphEdges.length }} 条关联</i>
+          <span>实时概念图谱</span><i>{{ classes.length }} 类 · {{ relationCount }} 关联 · {{ participationList.length }} 参与</i>
           <span class="onx-grow"></span>
-          <span class="onx-hint">实线=对象关系，虚线=分类继承；拖拽平移，点击节点查看详情</span>
+          <span class="onx-hint">实线=对象关系，虚线=分类继承，点划线=流程参与<span v-if="unboundActors.length" style="color:#c26a00"> · {{ unboundActors.length }} 个 actor 未绑定</span></span>
+          <button class="onx-btn xs" @click="showParticipation = !showParticipation">
+            {{ showParticipation ? '隐藏参与关系' : '显示参与关系' }}
+          </button>
           <button class="onx-btn xs" @click="graphScope = graphScope === 'all' ? 'focus' : 'all'">
             {{ graphScope === 'all' ? '仅看选中邻域' : '查看全部节点' }}
           </button>
@@ -1399,6 +1402,7 @@
             <span class="onx-chip">出向关系 {{ metaOutRels.length }}</span>
             <span class="onx-chip">入向关系 {{ metaInRels.length }}</span>
             <span class="onx-chip">子类 {{ metaChildren.length }}</span>
+            <span v-if="metaParticipations.length" class="onx-chip green">流程参与 {{ metaParticipations.length }}</span>
             <span class="onx-chip">约束 {{ metaConstraints.length }}</span>
             <span class="onx-chip">规则 {{ metaRules.length }}</span>
           </div>
@@ -1450,6 +1454,23 @@
               <span v-for="c in metaChildren" :key="c.id" class="onx-chip">{{ c.name }}</span>
             </div>
             <div v-else class="onx-hint">无子类</div>
+          </div>
+
+          <div v-if="metaParticipations.length" class="onx-meta-sec">
+            <div class="onx-meta-h">流程参与<i>{{ metaParticipations.length }}</i></div>
+            <div class="onx-list">
+              <div v-for="(p, i) in metaParticipations" :key="'p' + i" class="onx-item">
+                <div class="onx-item-main">
+                  <div class="onx-item-t">
+                    STEP{{ p.target.stepNo }} {{ p.target.stepName }}
+                    <span class="onx-chip green">{{ p.role || '参与者' }}</span>
+                    <span class="onx-chip">{{ confText(p.confidence) }}</span>
+                  </div>
+                  <div class="onx-item-s">{{ p.target.processName }} · {{ evidenceText(p) }}</div>
+                </div>
+              </div>
+            </div>
+            <div class="onx-hint">参与关系由流程步骤的角色绑定派生，删除步骤或变更角色后自动消失</div>
           </div>
 
           <div class="onx-meta-sec">
@@ -1512,7 +1533,7 @@ import OntoGraph from './OntoGraph.vue'
 import OnxIcon from './OnxIcon.vue'
 import {
   oid, ontos, loading, classes, rels, props, states, eventDefs, constraints, rules,
-  mappings, versions, defs, events, timeline, checkIssues, stages, activeOnto, processFlows,
+  mappings, versions, defs, events, timeline, checkIssues, stages, activeOnto, processFlows, participations,
   propsByClass, statesByClass, relsByClass, classTree, classNames,
   selectOnto, loadBundle, toast,
   addClass, updateClass, deleteClass, addRel, updateRel, deleteRel, addProp, updateProp, deleteProp,
@@ -1946,6 +1967,20 @@ function resetBlueprint() {
 
 /* ---------- 图谱 ---------- */
 const graphScope = ref('all')
+const showParticipation = ref(true)
+const participationList = computed(() => {
+  const d = participations.value || {}
+  return Array.isArray(d.participations) ? d.participations : []
+})
+const unboundActors = computed(() => {
+  const d = participations.value || {}
+  return Array.isArray(d.unbound) ? d.unbound : []
+})
+const participationCount = computed(() => {
+  const m = new Map()
+  participationList.value.forEach(p => m.set(p.className, (m.get(p.className) || 0) + 1))
+  return m
+})
 const graphNodes = computed(() => {
   const parentOf = new Map()
   classes.value.forEach(c => { if (c.parent_name) parentOf.set(c.name, c.parent_name) })
@@ -1960,7 +1995,8 @@ const graphNodes = computed(() => {
     return chain.length >= 2 ? chain[chain.length - 2] : chain[chain.length - 1]
   }
   const list = classes.value.map(c => ({
-    id: c.name, name: c.name, alias: c.alias || '', type: c.parent_name || '根对象', group: topGroup(c.name)
+    id: c.name, name: c.name, alias: c.alias || '', type: c.parent_name || '根对象', group: topGroup(c.name),
+    participations: participationCount.value.get(c.name) || 0
   }))
   if (graphScope.value === 'focus' && selectedName.value) {
     const keep = new Set([selectedName.value])
@@ -1972,6 +2008,11 @@ const graphNodes = computed(() => {
     const self = classes.value.find(c => c.name === selectedName.value)
     if (self?.parent_name) keep.add(self.parent_name)
     classes.value.forEach(c => { if (c.parent_name === selectedName.value) keep.add(c.name) })
+    // 参与边两端同时保留：选中参与者看它的步骤，选中步骤看它的参与者
+    participationList.value.forEach(p => {
+      if (p.className === selectedName.value && p.target?.className) keep.add(p.target.className)
+      if (p.target?.className === selectedName.value && p.className) keep.add(p.className)
+    })
     return list.filter(n => keep.has(n.name))
   }
   return list
@@ -1991,8 +2032,21 @@ const graphEdges = computed(() => {
     seen.add(key)
     edges.push({ source: c.name, target: p, type: '继承', kind: 'inherit' })
   })
+  /* 参与边：参与者（实体类）→ 流程步骤，由步骤角色绑定派生，与继承/对象关系分色 */
+  if (showParticipation.value) {
+    participationList.value.forEach(p => {
+      const src = p.className
+      const tgt = p.target && p.target.className
+      if (!src || !tgt || !names.has(src) || !names.has(tgt)) return
+      edges.push({
+        source: src, target: tgt, type: p.role || '参与', kind: 'participate',
+        confidence: p.confidence, role: p.role || '', stepNo: p.target.stepNo
+      })
+    })
+  }
   return edges
 })
+const relationCount = computed(() => graphEdges.value.filter(e => e.kind !== 'participate').length)
 
 /** 点击图谱节点弹出的实体类元数据 */
 const metaClass = ref(null)
@@ -2008,6 +2062,15 @@ const metaRules = computed(() => {
   const n = metaClass.value?.name
   return n ? rules.value.filter(r => (r.swrl || '').includes(n) || (r.name || '').includes(n)) : []
 })
+const metaParticipations = computed(() => {
+  const n = metaClass.value?.name
+  return n ? participationList.value.filter(p => p.className === n) : []
+})
+const confText = (c) => ({ high: '高置信', medium: '中置信', low: '低置信' }[c] || c || '推断')
+function evidenceText(p) {
+  const src = (p.sources || []).map(s => ({ entity_map: '实体映射', actor: '执行主体', mapping: '属性映射' }[s] || s))
+  return `${src.length ? '来源 ' + src.join('+') : ''}${p.evidence ? ' · ' + p.evidence : ''}`
+}
 function editFromMeta() {
   metaClass.value = null
   emit('step', 2)

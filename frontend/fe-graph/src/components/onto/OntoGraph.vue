@@ -24,6 +24,9 @@
         <marker :id="markerGrayId" markerWidth="7" markerHeight="7" refX="6.6" refY="3.5" orient="auto">
           <path d="M0 0L7 3.5L0 7z" fill="#b8c0cc" />
         </marker>
+        <marker :id="markerPartId" markerWidth="8" markerHeight="8" refX="7.6" refY="4" orient="auto">
+          <path d="M0 0L8 4L0 8z" fill="#0f9b8e" />
+        </marker>
       </defs>
       <g :transform="`translate(${pan.x} ${pan.y}) scale(${scale})`">
         <!-- 边 -->
@@ -31,27 +34,33 @@
           <line v-for="e in drawnEdges" :key="e.key"
                 :x1="pos(e.from).x" :y1="pos(e.from).y" :x2="pos(e.to).x" :y2="pos(e.to).y"
                 :stroke="e.color" :stroke-width="e.width" :opacity="e.opacity"
-                :stroke-dasharray="e.dash ? '5 3' : null"
-                :marker-end="`url(#${e.hl ? markerHiId : markerGrayId})`" />
+                :stroke-dasharray="e.dashArray"
+                :marker-end="`url(#${e.hl ? markerHiId : (e.kind === 'participate' ? markerPartId : markerGrayId)})`" />
           <text v-for="e in drawnEdgeLabels" :key="e.key + '-t'"
                 :x="(pos(e.from).x + pos(e.to).x) / 2" :y="(pos(e.from).y + pos(e.to).y) / 2 - 3"
-                font-size="8.5" fill="#86909c" text-anchor="middle">{{ e.label }}</text>
+                font-size="8.5" :fill="e.kind === 'participate' ? '#0f9b8e' : '#86909c'"
+                :font-weight="e.kind === 'participate' ? 600 : 400" text-anchor="middle">{{ e.label }}</text>
         </g>
         <!-- 节点：数据图谱用「大圆点 + 圆内标签」，其余视图保持小圆点 -->
         <g v-for="n in drawnNodes" :key="n.key" class="onx-graph-node"
            :class="{ dim: isData && activeNeighbors && !activeNeighbors.has(n.key) }"
            style="cursor:pointer" @click.stop="$emit('pick', n.node)">
-          <title>{{ n.full || n.label }}</title>
+          <title>{{ n.full || n.label }}{{ !isData && n.node && n.node.participations ? ' · 参与 ' + n.node.participations + ' 步' : '' }}</title>
           <circle :cx="pos(n.key).x" :cy="pos(n.key).y" :r="n.r" :filter="`url(#${nodeShadowId})`"
                   :fill="n.color" :stroke="n.key === activeKey ? '#0052d9' : '#fff'"
                   :stroke-width="n.key === activeKey ? 3 : 2" />
           <text :x="labelX(n)" :y="labelY(n)" :font-size="n.font"
                 :fill="isData ? '#fff' : (n.key === activeKey ? '#0052d9' : '#4e5969')" :text-anchor="labelAnchor(n)"
                 :font-weight="isData || n.key === activeKey ? 600 : 400">{{ n.label }}</text>
+          <g v-if="!isData && n.node && n.node.participations"
+             :transform="`translate(${pos(n.key).x} ${pos(n.key).y - 11})`">
+            <circle r="6" fill="#0f9b8e" stroke="#fff" stroke-width="1.2" />
+            <text y="2.4" font-size="7.5" fill="#fff" text-anchor="middle" font-weight="600">{{ n.node.participations }}</text>
+          </g>
         </g>
       </g>
     </svg>
-    <div class="onx-graph-hint">{{ drawnNodes.length }}{{ drawnNodes.length < nodes.length ? ' / ' + nodes.length : '' }} 节点 · {{ drawnEdges.length }} 连线 · {{ isData ? '点击节点即以它为中心放射展开，下方列表可分页查看全部' : '拖拽平移，点击节点查看详情' }}</div>
+    <div class="onx-graph-hint">{{ drawnNodes.length }}{{ drawnNodes.length < nodes.length ? ' / ' + nodes.length : '' }} 节点 · {{ drawnEdges.length }} 连线 · {{ isData ? '点击节点即以它为中心放射展开，下方列表可分页查看全部' : '实线=对象关系，虚线=继承，点划线=流程参与；拖拽平移，点击节点查看详情' }}</div>
   </div>
 </template>
 
@@ -79,6 +88,7 @@ const isData = computed(() => props.variant === 'data')
 const markerSuffix = Math.random().toString(36).slice(2, 8)
 const markerHiId = 'onx-arrow-hi-' + markerSuffix
 const markerGrayId = 'onx-arrow-gray-' + markerSuffix
+const markerPartId = 'onx-arrow-part-' + markerSuffix
 const nodeShadowId = 'onx-node-sh-' + markerSuffix
 
 const W = 1180
@@ -240,13 +250,16 @@ const drawnEdges = computed(() => {
     const key = from + '>' + to + ':' + (e.type || e.rel || e.rel_type || '')
     const hl = norm(props.activeId) === from || norm(props.activeId) === to ||
       (props.activeEdge && props.activeEdge === key)
+    const kind = e.kind || ''
+    const part = !isData.value && kind === 'participate'
     out.push({
-      key, from, to, hl,
-      color: hl ? '#0052d9' : '#c9cdd4',
-      width: isData.value ? (hl ? 2.4 : 1.2) : (hl ? 1.8 : 1),
-      opacity: isData.value ? (hl ? .95 : (activeKey.value ? .22 : .5)) : (hl ? .95 : .45),
-      arrow: isData.value,
-      dash: !isData.value && e.kind === 'inherit',
+      key, from, to, hl, kind,
+      color: hl ? '#0052d9' : (part ? '#0f9b8e' : '#c9cdd4'),
+      width: isData.value ? (hl ? 2.4 : 1.2) : (hl ? 1.8 : (part ? 1.4 : 1)),
+      opacity: isData.value ? (hl ? .95 : (activeKey.value ? .22 : .5)) : (hl ? .95 : (part ? .9 : .45)),
+      arrow: isData.value || part,
+      dash: !isData.value && kind === 'inherit',
+      dashArray: isData.value ? null : (kind === 'participate' ? '7 3 2 3' : (kind === 'inherit' ? '5 3' : null)),
       label: e.type || e.rel || e.rel_type || ''
     })
     if (out.length >= 400) break
@@ -257,8 +270,10 @@ const drawnEdges = computed(() => {
 const drawnEdgeLabels = computed(() => {
   if (isData.value) return []
   const all = drawnEdges.value.filter(e => e.label && !e.dash)
-  if (all.length <= 14) return all
-  return all.filter(e => e.hl)
+  const part = all.filter(e => e.kind === 'participate')
+  const rest = all.filter(e => e.kind !== 'participate')
+  if (part.length + rest.length <= 14) return [...part, ...rest]
+  return [...part, ...rest.filter(e => e.hl)]
 })
 
 function computeLayout() {

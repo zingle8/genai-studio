@@ -485,6 +485,12 @@ def create_routers(service) -> APIRouter:
         """业务流程及其步骤（YAML 导入的 Process / ProcessStep）。"""
         return {"code": 0, "data": service.onto_processes(oid)}
 
+    @router.get("/api/onto/{oid}/participation")
+    async def participation(oid: int):
+        """流程参与关系：参与者实体类 → 步骤（由步骤角色绑定派生，非类继承）。"""
+        from app.service import onto_participation_service
+        return {"code": 0, "data": onto_participation_service.build(oid)}
+
     @router.get("/api/onto/{oid}/timeline")
     async def timeline(oid: int, limit: int = 500):
         return {"code": 0, "data": service.timeline(oid, limit)}

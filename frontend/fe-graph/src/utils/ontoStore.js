@@ -98,6 +98,7 @@ export const rules = ref([])
 export const events = ref([])
 export const individuals = ref([])
 export const processFlows = ref([])
+export const participations = ref({ participations: [], unbound: [], totals: {} })
 export const timeline = ref([])
 export const versions = ref([])
 export const stages = ref([])
@@ -181,13 +182,14 @@ export async function loadBundle(id = oid.value) {
     constraints.value = []; rules.value = []; events.value = []
     individuals.value = []; timeline.value = []; versions.value = []
     processFlows.value = []
+    participations.value = { participations: [], unbound: [], totals: {} }
     stages.value = []; defs.value = []; checkIssues.value = []
   }
   if (!id) return
   loading.value = true
   const safe = (p) => p.catch(() => null)
   try {
-    const [f, pr, st, ed, cs, rs, ev, iv, tl, vs, sg, df, ck, pf] = await Promise.all([
+    const [f, pr, st, ed, cs, rs, ev, iv, tl, vs, sg, df, ck, pf, pt] = await Promise.all([
       safe(ontoReq(`/api/onto/v2/${id}/full`)),
       safe(ontoReq(`/api/onto/v2/${id}/props`)),
       safe(ontoReq(`/api/onto/v2/${id}/state-transitions`)),
@@ -201,7 +203,8 @@ export async function loadBundle(id = oid.value) {
       safe(ontoReq(`/api/onto/v2/${id}/stages/overview`)),
       safe(ontoReq(`/api/onto/v2/${id}/defs`)),
       safe(ontoReq(`/api/onto/v2/${id}/check`)),
-      safe(ontoReq(`/api/onto/v2/${id}/processes`))
+      safe(ontoReq(`/api/onto/v2/${id}/processes`)),
+      safe(ontoReq(`/api/onto/v2/${id}/participation`))
     ])
     full.value = f || { ontology: null, classes: [], rels: [], mappings: [], totals: {} }
     props.value = pr || []
@@ -217,6 +220,7 @@ export async function loadBundle(id = oid.value) {
     defs.value = df || []
     checkIssues.value = ck || []
     processFlows.value = pf || []
+    participations.value = pt || { participations: [], unbound: [], totals: {} }
   } finally {
     loading.value = false
   }

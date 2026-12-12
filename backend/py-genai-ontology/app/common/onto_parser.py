@@ -223,6 +223,38 @@ def _is_owl_yaml_doc(doc):
     return isinstance(doc, dict) and isinstance(doc.get("classes"), dict)
 
 
+def _section_map(doc, key):
+    """取「键 → 定义」映射段；写成列表等非映射结构时给出可读错误，避免 .items() 崩溃。"""
+    v = doc.get(key)
+    if not v:
+        return {}
+    if not isinstance(v, dict):
+        kind = "列表" if isinstance(v, (list, tuple)) else type(v).__name__
+        raise ValueError("%s 需为「键 → 定义」映射（mapping），当前为%s；请按提示词 schema 输出" % (key, kind))
+    return v
+
+
+_FENCE_HEAD = re.compile(r"```[A-Za-z0-9_+-]*")
+
+
+def strip_yaml_fence(text):
+    """剥离 ``` / ```yaml 围栏，返回纯 YAML。
+
+    兼容三种残缺写法：成对围栏、只有开头围栏、只有结尾围栏
+    （小模型常漏掉开头围栏只回一个结尾 ```，不能把它当 YAML 正文）。
+    """
+    s = (text or "").strip()
+    if s.startswith("```"):
+        nl = s.find("\n")
+        if nl < 0:
+            return ""
+        if _FENCE_HEAD.fullmatch(s[:nl].strip()):
+            s = s[nl + 1:]
+    while s.rstrip().endswith("```"):
+        s = s.rstrip()[:-3]
+    return s.strip()
+
+
 def _as_list(v):
     if v is None:
         return []
@@ -280,7 +312,7 @@ def _norm_refs(v):
 def _parse_enums(doc):
     """枚举个体（accountTypeEnums 等）：{名称: {type, label}} → ABox 个体。"""
     out = []
-    for key, x in (doc.get("accountTypeEnums") or {}).items():
+    for key, x in _section_map(doc, "accountTypeEnums").items():
         x = x if isinstance(x, dict) else {}
         out.append({
             "iri": str(key).strip(),
@@ -294,13 +326,13 @@ def _parse_enums(doc):
 def _parse_rules(doc):
     """解析规则：优先 dataRules / flowRules（合并 *RuleMappings），回退旧 rules 写法。"""
     out, executable, mapped = [], 0, 0
-    groups = (
-        ("data", doc.get("dataRules") or {}, doc.get("dataRuleMappings") or {}),
-        ("flow", doc.get("flowRules") or {}, doc.get("flowRuleMappings") or {}),
-    )
-    for category, group, maps in groups:
+    for category in ("data", "flow"):
+        group = _section_map(doc, category + "Rules")
+        maps = _section_map(doc, category + "RuleMappings")
         if not isinstance(group, dict):
             continue
+        if not isinstance(maps, dict):
+            maps = {}
         for code, r in group.items():
             r = r if isinstance(r, dict) else {}
             body = str(r.get("body") or "").strip()
@@ -508,7 +540,7 @@ def parse_owl_yaml(text):
         })
 
     props = []
-    for name, p in (doc.get("datatypeProperties") or {}).items():
+    for name, p in _section_map(doc, "datatypeProperties").items():
         p = p if isinstance(p, dict) else {}
         props.append({
             "class": str(p.get("domain") or "").strip(),
@@ -520,7 +552,7 @@ def parse_owl_yaml(text):
 
     rels, rel_skipped = [], []
     class_names = {c["name"] for c in classes}
-    for name, p in (doc.get("objectProperties") or {}).items():
+    for name, p in _section_map(doc, "objectProperties").items():
         p = p if isinstance(p, dict) else {}
         subj, obj = str(p.get("domain") or "").strip(), str(p.get("range") or "").strip()
         if not subj:
@@ -538,7 +570,7 @@ def parse_owl_yaml(text):
     rules, executable, rule_mappings = _parse_rules(doc)
 
     individuals = []
-    for iri, x in (doc.get("individuals") or {}).items():
+    for iri, x in _section_map(doc, "individuals").items():
         x = x if isinstance(x, dict) else {}
         individuals.append({
             "iri": str(iri).strip(),

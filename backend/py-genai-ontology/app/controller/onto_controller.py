@@ -5,7 +5,8 @@
 """
 from fastapi import APIRouter, HTTPException, Request
 
-from app.dto.onto_dto import (AiAnalyzeIn, AiAssembleIn, AiBlueprintIn, AiCommandIn, ClassIn,
+from app.dto.onto_dto import (AiAnalyzeIn, AiAssembleIn, AiBlueprintIn, AiCommandIn, AiDocAnalyzeIn,
+                              ClassIn,
                               ConstraintIn, DefsIn, EventDefIn, EventIn, ExecuteIn, ImportIn,
                               IndividualIn, MapIn, OntoIn, OntoQueryIn, PropIn, ReasonIn, RelIn,
                               RuleIn, SpaceIn, StagesIn, StateTransitionIn, TimelineIn,
@@ -263,6 +264,19 @@ def create_routers(service) -> APIRouter:
     @router.post("/api/onto/ai-command")
     def ai_command(body: AiCommandIn, request: Request):
         return {"code": 0, "data": service.ai_command(
+            body,
+            api_key=request.headers.get("x-genai-api-key", ""),
+            llm_model=request.headers.get("x-genai-llm-model", ""),
+        )}
+
+    # ========== 文本分析（建模流水线步骤 0）：文档 → 本体 YAML ==========
+    @router.get("/api/onto/doc-prompt")
+    def get_doc_prompt():
+        return {"code": 0, "data": service.get_doc_prompt()}
+
+    @router.post("/api/onto/ai-doc-analyze")
+    def ai_doc_analyze(body: AiDocAnalyzeIn, request: Request):
+        return {"code": 0, "data": service.ai_doc_analyze(
             body,
             api_key=request.headers.get("x-genai-api-key", ""),
             llm_model=request.headers.get("x-genai-llm-model", ""),

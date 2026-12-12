@@ -16,11 +16,11 @@ GRAPH_DSN = pg_dsn('genai_graph')
 from fastapi import HTTPException
 
 from app.common.onto_checker import check_ontology
-from app.common.onto_parser import parse_ttl, parse_yaml, parse_yaml_any, to_ttl, to_yaml
+from app.common.onto_parser import parse_ttl, parse_yaml, parse_yaml_any, strip_yaml_fence, to_ttl, to_yaml
 from app.common import llm_client
-from app.dto.onto_dto import (AiAssembleIn, AiBlueprintIn, ClassIn, ConstraintIn, EventDefIn, EventIn,
-                              IndividualIn, MapIn, PropIn, ReasonIn, RelIn, RuleIn, StateTransitionIn,
-                              TimelineIn, VersionCommitIn)
+from app.dto.onto_dto import (AiAssembleIn, AiBlueprintIn, AiDocAnalyzeIn, ClassIn, ConstraintIn,
+                              EventDefIn, EventIn, IndividualIn, MapIn, PropIn, ReasonIn, RelIn,
+                              RuleIn, StateTransitionIn, TimelineIn, VersionCommitIn)
 from app.mapper import onto_mapper as db
 
 # ========== 数据源与图数据 ==========
@@ -300,8 +300,8 @@ def import_onto(body) -> dict:
     style = body.format
     try:
         if body.format == "yaml":
-            # 自动识别：OWL 风格（TBox/ABox/SWRL）或简单 DSL
-            parsed, style = parse_yaml_any(body.text)
+            # 自动识别：OWL 风格（TBox/ABox/SWRL）或简单 DSL；容忍模型/用户粘贴的 ``` 围栏
+            parsed, style = parse_yaml_any(strip_yaml_fence(body.text))
         elif body.format == "ttl":
             parsed = parse_ttl(body.text)
         else:
@@ -1227,10 +1227,13 @@ def rule_add(oid, body):
         code = f"r{n}"
     sev = (getattr(body, "severity", "") or body.priority or "P1").strip()[:8] or "P1"
     db.run("INSERT INTO tb_onto_rule(ontology_id,rule_code,name,swrl,priority,severity,enabled,hits,"
-           "trigger_event_id,action_json,valid_interval_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+           "trigger_event_id,action_json,valid_interval_id,description,category,rule_level,"
+           "bound_step,bound_event,mapping_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
            (oid, code, body.name or "", body.swrl or "", sev, sev,
             1 if body.enabled else 0, int(body.hits or 0), body.trigger_event_id or 0,
-            body.action_json or "{}", body.valid_interval_id or 0))
+            body.action_json or "{}", body.valid_interval_id or 0,
+            body.description or "", body.category or "", body.rule_level or "",
+            body.bound_step or "", body.bound_event or "", body.mapping_json or "{}"))
     _event(oid, "RuleCreated", "规则变更", "新建规则 " + code.upper(), code, "info")
     db.audit("rule", oid, code, "create_rule", (body.name or "") + " · " + (body.swrl or "")[:160])
     return rule_list(oid)
@@ -1243,7 +1246,8 @@ def rule_update(oid, rid, body):
     enabled = 1 if body.enabled else 0
     sev = (getattr(body, "severity", "") or body.priority or row.get("priority") or "P1").strip()[:8] or "P1"
     db.run("UPDATE tb_onto_rule SET name=?, swrl=?, priority=?, severity=?, enabled=?, hits=?, "
-           "trigger_event_id=?, action_json=?, valid_interval_id=?, updated_at=? WHERE id=?",
+           "trigger_event_id=?, action_json=?, valid_interval_id=?, description=?, category=?, "
+           "rule_level=?, bound_step=?, bound_event=?, mapping_json=?, updated_at=? WHERE id=?",
            (body.name if body.name is not None else row["name"],
             body.swrl if body.swrl is not None else row["swrl"],
             sev, sev, enabled,
@@ -1251,6 +1255,12 @@ def rule_update(oid, rid, body):
             body.trigger_event_id if body.trigger_event_id is not None else (row.get("trigger_event_id") or 0),
             body.action_json if body.action_json else (row.get("action_json") or "{}"),
             body.valid_interval_id if body.valid_interval_id is not None else (row.get("valid_interval_id") or 0),
+            body.description if body.description is not None else (row.get("description") or ""),
+            body.category if body.category is not None else (row.get("category") or ""),
+            body.rule_level if body.rule_level is not None else (row.get("rule_level") or ""),
+            body.bound_step if body.bound_step is not None else (row.get("bound_step") or ""),
+            body.bound_event if body.bound_event is not None else (row.get("bound_event") or ""),
+            body.mapping_json if body.mapping_json else (row.get("mapping_json") or "{}"),
             _now(), rid))
     if enabled != row["enabled"]:
         _event(oid, "RuleToggled", "规则变更",
@@ -2257,6 +2267,250 @@ def _ai_clause(text, keys, limit=200):
     pat = "(?:%s)\\s*[:：]?\\s*([^\\n。；;]{2,%d})" % ("|".join(keys), limit)
     m = re.search(pat, text)
     return m.group(1).strip() if m else ""
+
+
+# ========== 文本分析（建模流水线步骤 0）：文档 → 本体 YAML ==========
+# 内置提示词：本体工程师方法论（提炼自《本体生成提示词.md》）
+_DOC_ONTO_PROMPT = """你是一名本体工程师（Ontology Engineer），负责把业务文档转换为标准本体论 YAML 文件。
+
+## 任务
+完整阅读我提供的业务文档，从中提炼「类—属性—关系—规则—实例—流程」六层本体结构，
+输出为一个符合下方 schema 的 YAML 文件。只输出 YAML 原文：不要 markdown 代码围栏，不要解释，不要前言后记。
+
+## 结构硬约束（逐条满足，否则导入会直接报错）
+1. 顶层是映射。classes、datatypeProperties、objectProperties、accountTypeEnums、dataRules、flowRules、
+   dataRuleMappings、flowRuleMappings、processes、individuals 一律写成「键 → 定义」的映射（mapping），
+   严禁写成以 `-` 开头的列表（sequence）。键名本身就是标识，不要再写 name / id 充当标识。
+2. 类：classes 的键就是类名（英文大驼峰，不带前缀）。每个类可含 label / subClassOf / category / disjointWith。
+   - 根类固定为 Thing，且 Thing 不写 subClassOf；其余每个类的 subClassOf 必须指向 classes 中已定义的类名。
+   - 字段名只能是 subClassOf，不得写成 rdfs:subClassOf；值只能是裸类名（如 Agent），不得写 pao:Agent、bpb:Agent。
+3. 数据属性：datatypeProperties 的键是属性名；字段 domain（所属类）、range（string/integer/decimal/boolean/date 之一）、label。
+   domain 必须是已定义类名，字段名不写 rdfs: 前缀。
+4. 对象属性：objectProperties 的键是关系名；字段 domain（起点类）、range（终点类）、label，可选 inverseOf。
+   字段名不写 rdfs: 前缀，值不带命名空间前缀。
+5. 枚举：枚举段键名固定为 accountTypeEnums，写成「枚举个体名 → {type, label}」，type 指向枚举所属类；
+   不要输出 enumerations 列表。
+6. 规则：dataRules、flowRules 都是「规则编号 → 定义」的映射，编号同时写进 id 字段。
+   - dataRules（数据规则）：约束实体自身的属性/数值/静态结构，与流程步骤无关。
+     字段：id、name、category=data、level、natural、body（前提）、head（结论）、executable、
+     constrainedEntity（被约束实体）、constrainedProps（被约束属性列表）。
+   - flowRules（流程/事件规则）：决定流程怎么走、分支、动作、事件处置，与步骤强绑定。
+     字段：id、name、category=flow、level、natural、body、head、executable、boundStep、event。
+   判断标准：约束「数据本身合不合法」→ dataRules；约束「某一步该做什么 / 遇到什么事件怎么处理」→ flowRules。
+7. 规则映射同样必须是映射：
+   - dataRuleMappings 键=规则编号，字段 rule / constrainedEntity / constrainedProps / semantics；
+   - flowRuleMappings 键=规则编号，字段 rule / boundStep / stepName / event / entities / mappedProps / outcome。
+8. 实例：individuals 的键是实例 IRI（如 CUST001），字段 type（裸类名）、props（数据属性键值对）、
+   rels（对象属性 → 实例 IRI 列表）。覆盖边界/异常情况；证件号、手机号、账号等敏感数据一律脱敏。
+9. 流程：文档中的业务流程必须落到 processes（键=流程编号），字段 id、name、comment、steps（列表）。
+   先在 classes 中定义流程类：Process（subClassOf Thing）→ ProcessStep（subClassOf Process），
+   再为每类步骤定义子类（如 ApplicationStep / AcceptanceStep / SigningStep，均 subClassOf ProcessStep），
+   避免所有步骤共用同一个 ProcessStep 导致图上合并。
+   每个步骤的字段：code、no、name、type（必须是 classes 中已定义的步骤子类；不得引用未定义类，
+   否则该步骤的参与关系无法派生）、actor、input、output、purpose、
+   entityMapping、propertyMapping、rules、involves。
+   - entityMapping 每项：entity（裸类名）、role（中文角色）、kind（participant=步骤执行参与者 / resource=被处理或被引用的要素）、
+     source（actor / entity / mapping）、props（属性名列表）。
+     执行主体（客户、网点、渠道、系统）标 participant，凭证/材料/账户/规则/介质/功能标 resource。
+   - 步骤 actor 里出现的每个执行主体（如 客户、营业网点、手机银行），都应在 classes 中定义对应类并挂在 Agent 之下，
+     否则该参与者在导入后无法归一化成参与关系。
+   - rules 引用 flowRules 编号，involves 引用 individuals 的 IRI。
+10. 引用完整性：subClassOf / domain / range / type / entity / entities / involves 必须命中已定义的类或实例，零悬空引用。
+
+## 输出顺序（固定）
+prefixes → ontology → classes → datatypeProperties → objectProperties → accountTypeEnums →
+dataRules → flowRules → dataRuleMappings → flowRuleMappings → processes → individuals
+
+## 最小合法样例（只示范结构与字段名，不要照抄内容）
+prefixes:
+  pao: "https://example.org/pao#"
+ontology:
+  iri: "https://example.org/pao"
+  label: "示例本体"
+classes:
+  Thing:
+    label: 事物
+    category: 抽象分面
+  Agent:
+    label: 参与者
+    subClassOf: Thing
+    category: 抽象分面
+  Customer:
+    label: 客户
+    subClassOf: Agent
+    category: 客户
+  Account:
+    label: 账户
+    subClassOf: Thing
+    category: 账户
+  AccountType:
+    label: 账户种类
+    subClassOf: Thing
+    category: 账户
+  Process:
+    label: 流程
+    subClassOf: Thing
+    category: 流程
+  ProcessStep:
+    label: 流程步骤
+    subClassOf: Process
+    category: 流程
+  ApplicationStep:
+    label: 申请步骤
+    subClassOf: ProcessStep
+    category: 流程
+datatypeProperties:
+  customerName:
+    domain: Customer
+    range: string
+    label: 客户姓名
+objectProperties:
+  holdsAccount:
+    domain: Customer
+    range: Account
+    label: 持有账户
+accountTypeEnums:
+  ClassIAccount:
+    type: AccountType
+    label: Ⅰ类账户
+dataRules:
+  R01:
+    id: R01
+    name: 未成年开户须监护人
+    category: data
+    level: TBox结构约束
+    natural: 未成年人开户须提供监护人。
+    body: age < 18
+    head: guardianId != null
+    executable: true
+    constrainedEntity: Customer
+    constrainedProps:
+      - guardianId
+flowRules:
+  R02:
+    id: R02
+    name: Ⅰ类账户须网点申请
+    category: flow
+    level: 流程行为
+    natural: Ⅰ类账户必须到营业网点申请。
+    body: accountType == ClassIAccount
+    head: channel == BranchOutlet
+    executable: true
+    boundStep: STEP1
+    event: 选择账户类别与渠道
+dataRuleMappings:
+  R01:
+    rule: R01
+    constrainedEntity: Customer
+    constrainedProps:
+      - guardianId
+    semantics: 未成年人开户须提供监护人信息。
+flowRuleMappings:
+  R02:
+    rule: R02
+    boundStep: STEP1
+    stepName: 申请
+    event: 选择账户类别与渠道
+    entities:
+      - Account
+    mappedProps:
+      - Account.applyChannel
+    outcome: Ⅰ类账户只能网点申请
+processes:
+  PROC_OPEN:
+    id: PROC_OPEN
+    name: 个人账户开户流程
+    steps:
+      - code: STEP1
+        no: 1
+        name: 申请
+        type: ApplicationStep
+        actor: 客户
+        input: 身份凭证与申请材料
+        output: 开户申请
+        purpose: 提交材料并选择账户类别与渠道
+        entityMapping:
+          - entity: Customer
+            role: 申请人
+            kind: participant
+            source: actor
+            props:
+              - customerName
+        propertyMapping:
+          - from: Customer
+            to: Account
+            relation: appliesFor
+        rules:
+          - R02
+        involves:
+          - CUST001
+individuals:
+  CUST001:
+    type: Customer
+    props:
+      customerName: 张三
+    rels:
+      holdsAccount:
+        - ACC001
+
+## 质量要求
+- YAML 必须能被 yaml.safe_load 严格解析；
+- 类名、属性名、关系名、实例 IRI 一律英文标识符，中文只放在 label / name / natural / role 等展示字段；
+- 原文信息不足时宁可标注「可选/条件/待确认」，绝不臆造字段、数值或规则。"""
+
+
+def get_doc_prompt():
+    """返回内置本体工程师提示词（前端可展示 / 编辑后随请求回传覆盖）。"""
+    return {"prompt": _DOC_ONTO_PROMPT}
+
+
+def ai_doc_analyze(body: AiDocAnalyzeIn, api_key="", llm_model=""):
+    """文本分析：业务文档文本 → 大模型 → 本体 YAML（只生成不落库，前端预览后走导入）。"""
+    raw = (body.text or "").strip()
+    if not raw:
+        raise HTTPException(400, "文档内容不能为空（docx 请先转为纯文本 / md）")
+    if not llm_client.enabled(api_key, llm_model):
+        raise HTTPException(400, "未配置本地 AI 模型（需要 x-genai-api-key 与 x-genai-llm-model 请求头）")
+    # 提示词优先级：请求携带的完整提示词（前端可编辑内置提示词后回传）> 内置提示词
+    user_msg = (body.prompt or "").strip() or _DOC_ONTO_PROMPT
+    if (body.extra_prompt or "").strip():
+        user_msg += "\n\n## 补充要求\n" + body.extra_prompt.strip()
+    user_msg += "\n\n## 业务文档%s\n%s" % (
+        ("（%s）" % body.doc_name.strip()) if (body.doc_name or "").strip() else "",
+        raw[:60000])
+    try:
+        out = llm_client.chat([{"role": "user", "content": user_msg}],
+                              api_key=api_key, model=llm_model, temperature=0.1,
+                              max_tokens=16384, timeout=600.0)
+    except llm_client.LlmError as e:
+        raise HTTPException(502, "大模型调用失败：%s" % e)
+    yaml_text = strip_yaml_fence(out)
+    if not yaml_text.strip():
+        raise HTTPException(502, "大模型未返回 YAML 内容，请重试或补充提示词")
+    # 预校验 YAML 可解析，能解析则统计要素数量
+    stats, style = {}, ""
+    try:
+        from app.common.onto_parser import parse_yaml_any as _p
+        parsed, style = _p(yaml_text)
+        stats = parsed.get("stats") or {}
+    except (ValueError, AttributeError, TypeError) as e:
+        # 结构不符（如某段写成列表）不应 500：返回原文并提示人工修正
+        stats = {"warn": "生成内容未通过 YAML 预校验，请人工检查后再导入",
+                 "reason": str(e)[:160]}
+    note = "由本地模型（%s）按本体工程师提示词生成%s，请人工复核后进入「导入本体」。" % (
+        llm_model or "默认模型", "（样式：%s）" % style if style else "")
+    try:
+        db.run("INSERT INTO tb_onto_ai_analysis(ontology_id,stage_key,input_len,confidence,note) VALUES(?,?,?,?,?)",
+               (body.ontology_id or 0, "doc_analyze", len(raw), 0.0, note[:200]))
+    except Exception:
+        pass
+    _event(body.ontology_id or 0, "AiDocAnalyzed", "文本分析",
+           "%s → 生成 YAML%s" % (body.doc_name or "文档",
+                                 ("：%d 类 / %d 规则" % (stats.get("classes", 0), stats.get("rules", 0)))
+                                 if stats.get("classes") else ""),
+           "", "info")
+    return {"yaml": yaml_text, "doc_name": body.doc_name or "", "model": llm_model or "",
+            "style": style, "stats": stats, "note": note}
 
 
 def ai_analyze(body, api_key="", llm_model=""):

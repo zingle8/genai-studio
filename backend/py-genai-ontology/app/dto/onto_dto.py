@@ -80,6 +80,12 @@ class RuleIn(BaseModel):
     trigger_event_id: int = 0
     action_json: str = "{}"
     valid_interval_id: int = 0
+    description: str = ""          # 自然语言规则（文档 YAML 的 natural）
+    category: str = ""             # data=数据规则 / flow=流程规则
+    rule_level: str = ""           # 规则层级（如 L1 / L2）
+    bound_step: str = ""           # 流程规则绑定的步骤
+    bound_event: str = ""          # 流程规则绑定的触发事件
+    mapping_json: str = "{}"       # 规则映射 JSON（含 constrainedEntity / constrainedProps 等）
 
 
 class VersionCommitIn(BaseModel):
@@ -194,6 +200,15 @@ class AiAnalyzeIn(BaseModel):
     text: str                      # 领域描述 / 需求文本
     ontology_id: int = 0           # 可选，仅用于分析日志上下文
     mode: str = "onto"             # onto / graph
+
+
+class AiDocAnalyzeIn(BaseModel):
+    """文本分析（流水线步骤 0）：上传业务文档文本 → 大模型生成本体 YAML。"""
+    doc_name: str = ""             # 文件名（仅用于提示与日志）
+    text: str                      # 文档内容（docx 请先转为纯文本 / md）
+    prompt: str = ""               # 完整提示词；非空时覆盖内置本体工程师提示词
+    extra_prompt: str = ""         # 追加在提示词之后的补充要求
+    ontology_id: int = 0           # 可选，仅用于分析日志上下文
 
 
 class ExecuteIn(BaseModel):

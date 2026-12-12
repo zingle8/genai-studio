@@ -11,9 +11,15 @@
                  :placeholder="sourceMode === 'file' ? '在这批文件里找什么？如：大额交易上报要求' : '输入业务问题或概念，如：跨境大额交易触发哪些规则？'"
                  @keydown.enter="runSearch()" />
           <span class="onx-qbar-div"></span>
+          <select class="onx-qbar-scope" style="max-width:130px" :value="String(spaceId)"
+                  title="按本体空间过滤" @change="spaceId = Number($event.target.value)">
+            <option value="0">全部空间</option>
+            <option v-for="s in spaces" :key="s.id" :value="String(s.id)">{{ s.name }}</option>
+          </select>
+          <span class="onx-qbar-div"></span>
           <select class="onx-qbar-scope" :value="sourceMode === 'file' ? '__file__' : String(oid)"
                   title="检索范围" @change="onScopeChange($event.target.value)">
-            <option v-for="o in ontos" :key="o.id" :value="String(o.id)">{{ o.name }}</option>
+            <option v-for="o in spaceOntos" :key="o.id" :value="String(o.id)">{{ o.name }}</option>
             <option value="__file__">上传文件</option>
           </select>
           <span class="onx-qbar-div"></span>
@@ -151,6 +157,14 @@
                 <span class="onx-picker-arrow">▾</span>
               </button>
               <div v-if="ontoPickOpen" class="onx-picker-pop">
+                <div style="display:flex;gap:6px;align-items:center;padding:0 10px 8px">
+                  <span class="onx-faint" style="font-size:12px;white-space:nowrap">空间</span>
+                  <select class="onx-qbar-mode" style="flex:1" :value="String(spaceId)"
+                          title="按本体空间过滤" @change="spaceId = Number($event.target.value)">
+                    <option value="0">全部空间</option>
+                    <option v-for="s in spaces" :key="s.id" :value="String(s.id)">{{ s.name }}</option>
+                  </select>
+                </div>
                 <input ref="ontoInput" v-model="ontoKw" class="onx-picker-input"
                        placeholder="输入名称筛选本体…"
                        @keydown.esc.stop="closeOntoPick"
@@ -162,7 +176,7 @@
                           :class="{ on: o.id === oid, hi: i === ontoHi }"
                           @mouseenter="ontoHi = i" @click="chooseOnto(o)">
                     <span class="onx-picker-onm">{{ o.name }}</span>
-                    <span class="onx-picker-ver">{{ o.version ? '已发布' : '未发布' }}</span>
+                    <span class="onx-picker-ver">{{ o.version ? '已发布' : '未发布' }} · {{ spaceName(o.space_id) }}</span>
                   </button>
                   <div v-if="!ontoFiltered.length" class="onx-picker-empty">没有匹配「{{ ontoKw }}」的本体</div>
                 </div>
@@ -540,6 +554,7 @@
             </div>
             <OntoGraph v-else variant="data" :nodes="graphListNodes" :edges="graphListEdges"
                        :active-id="pickedNode?.id" :active-edge="pickedEdge"
+                       :rules-of="nodeRulesOf"
                        :height="420" @pick="onPickNode" />
           </div>
         </div>
@@ -943,7 +958,7 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } 
 import OntoGraph from './OntoGraph.vue'
 import OnxIcon from './OnxIcon.vue'
 import {
-  oid, ontos, activeOnto, spaces, classes, rels, props, states, eventDefs, timeline, constraints, rules, mappings, individuals,
+  oid, ontos, activeOnto, spaces, spaceName, classes, rels, props, states, eventDefs, timeline, constraints, rules, mappings, individuals,
   classNames, datasources, selectOnto, toast,
   propsByClass, statesByClass, relsByClass, versions, fmtShortTime,
   ontoQuery, ontoQueryDebug, ONTO_QUERY_PATH, ontoApiOrigin,
@@ -1112,8 +1127,10 @@ const ontoBox = ref(null)
 
 const ontoFiltered = computed(() => {
   const k = ontoKw.value.trim().toLowerCase()
-  const list = ontos.value || []
-  return k ? list.filter(o => String(o.name || '').toLowerCase().includes(k)) : list
+  const base = spaceId.value
+    ? (ontos.value || []).filter(o => Number(o.space_id || 0) === Number(spaceId.value))
+    : (ontos.value || [])
+  return k ? base.filter(o => String(o.name || '').toLowerCase().includes(k)) : base
 })
 
 function openOntoPick() {
@@ -1719,8 +1736,11 @@ async function autoPickDs() {
 }
 
 function reloadGraph() { loadGraph(true, false) }
-/** 应用实体类型/关键词筛选：重置分页并重新取数（筛选态不自动跳数据源） */
-function applyGraphFilter() { graphLimit.value = 260; loadGraph(false) }
+/** 应用实体类型/关键词筛选：命中集应当全量展示，带筛选时直接取满后端窗口上限（筛选态不自动跳数据源） */
+function applyGraphFilter() {
+  graphLimit.value = (graphType.value || graphQ.value) ? 5000 : 260
+  loadGraph(false)
+}
 /** 关系类型在已载入边上过滤：稀有类型可能落在窗口外，指定类型时先把边全量取回，避免误报 0 条 */
 function onRelFilter() {
   pickedEdge.value = ''
@@ -1771,6 +1791,25 @@ function nodeLabelOf(key) {
   const k = String(key ?? '')
   const n = graph.value.nodes.find(x => nodeKeyOf(x) === k)
   return (n && (n.name || n.label)) || k
+}
+
+/** 数据图谱节点悬浮卡：按物理映射把节点实体类型关联回本体类，取其推导规则与防呆约束 */
+function nodeRulesOf(node) {
+  const type = String(node?.type || node?.group || '')
+  if (!type) return { classes: [], rules: [], constraints: [] }
+  const ontoTypes = new Set([type])
+  ;(mappings.value || []).forEach(m => {
+    if ((m.kind || 'node') !== 'edge' && (m.physical_type === type || m.onto_type === type)) {
+      if (m.onto_type) ontoTypes.add(m.onto_type)
+    }
+  })
+  const hit = (t) => {
+    const s = String(t || '').toLowerCase()
+    return [...ontoTypes].some(c => c && s.includes(c.toLowerCase()))
+  }
+  const rs = (rules.value || []).filter(r => hit(r.swrl) || hit(r.name) || hit(r.rule_code))
+  const cs = (constraints.value || []).filter(c => hit(c.expr) || hit(c.name))
+  return { classes: [...ontoTypes], rules: rs, constraints: cs }
 }
 
 const graphListNodes = computed(() => {

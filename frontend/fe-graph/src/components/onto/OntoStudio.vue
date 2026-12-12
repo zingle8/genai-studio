@@ -4,9 +4,15 @@
     <div class="onx-card">
       <div class="onx-card-b">
         <div class="onx-studio-top">
-          <span class="onx-faint">当前本体</span>
+          <span class="onx-faint">本体空间</span>
+          <select class="onx-select" style="max-width:170px" :value="String(pickSpaceId)"
+                  title="按本体空间过滤" @change="onPickSpace($event.target.value)">
+            <option value="0">全部空间</option>
+            <option v-for="s in spaces" :key="s.id" :value="String(s.id)">{{ s.name }}</option>
+          </select>
+          <span class="onx-faint">本体</span>
           <select class="onx-select" :value="oid" @change="pickOnto($event.target.value)">
-            <option v-for="o in ontos" :key="o.id" :value="o.id">{{ o.name }}{{ o.version ? ' · 已发布' : '' }}</option>
+            <option v-for="o in pickOntos" :key="o.id" :value="o.id">{{ o.name }}{{ o.version ? ' · 已发布' : '' }}</option>
           </select>
           <span class="onx-faint onx-mono" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ activeOnto?.namespace || '—' }}</span>
           <span v-if="classes.length" class="onx-chip green">
@@ -27,7 +33,7 @@
         <div ref="stepsRef" class="onx-steps" style="margin-top:10px">
           <button v-for="(s, i) in steps" :key="s.key" class="onx-step"
                   :class="{ on: step === i, done: !stepLocked(i) && stepDone(i), locked: stepLocked(i) }"
-                  :title="stepLocked(i) ? '装载 AI 配置后解锁' : s.desc" @click="goStep(i)">
+                  :title="stepLocked(i) ? '先完成「导入本体」装配后解锁' : s.desc" @click="goStep(i)">
             <span class="onx-step-n"><OnxIcon v-if="stepLocked(i)" name="lock" :size="12" style="margin:0" /><template v-else>{{ stepDone(i) ? '✓' : i + 1 }}</template></span>
             <span class="onx-step-t">
               <b>{{ s.title }}</b>
@@ -55,73 +61,8 @@
       </div>
     </div>
 
-    <!-- ================= 态 A：领域分析起盘舱（零空白） ================= -->
-    <div v-if="state === 'A'" class="onx-card onx-cabin onx-fillable">
-      <div class="onx-card-h wrap">
-        <span><OnxIcon name="compass" :size="14" />领域分析 · AI 需求解读与流程装配</span>
-        <i>尚未装载任何业务对象，先描述领域与建模诉求</i>
-        <span class="onx-grow"></span>
-      </div>
-      <div class="onx-card-b">
-        <div class="onx-toolbar">
-          <div class="onx-seg sm">
-            <button :class="{ on: cabinSource === 'text' }" @click="cabinSource = 'text'">业务描述文本</button>
-            <button :class="{ on: cabinSource === 'file' }" @click="cabinSource = 'file'">上传 YAML 本体定义</button>
-          </div>
-          <span class="onx-grow"></span>
-          <span class="onx-faint">所属行业</span>
-          <input v-model.trim="aiIndustry" class="onx-input sm" style="width:140px" placeholder="如：金融信贷风控" />
-          <span class="onx-faint">快捷示例</span>
-          <button v-for="s in industrySamples" :key="s.label" class="onx-btn xs" @click="useIndustry(s)">{{ s.label }}</button>
-        </div>
-
-        <div v-if="cabinSource === 'text'" class="onx-cabin-text" style="margin-top:10px">
-          <textarea v-model.trim="aiText" class="onx-textarea" rows="5"
-                    placeholder="描述业务里的核心事物、它们之间的关系、需要什么校验与自动推导。例如：包含个人/企业借款人、授信申请、放款账户、还款计划；授信金额必须大于 0，逾期超过 30 天标记高风险…"></textarea>
-        </div>
-        <div v-else style="margin-top:10px">
-          <label class="onx-cabin-drop">
-            <input type="file" multiple accept=".yaml,.yml" style="display:none" @change="onCabinFiles" />
-            <b><OnxIcon name="box" :size="14" />点击选择或拖拽文件</b>
-            <span>仅支持 .yaml / .yml：可解析 TBox（类/属性/约束）+ ABox（实例）+ SWRL 规则并一键导入，也可作为 AI 分析依据</span>
-          </label>
-          <div v-if="cabinFiles.length" class="onx-toolbar" style="margin-top:8px">
-            <span v-for="f in cabinFiles" :key="f.name" class="onx-chip green">{{ f.name }} · {{ f.size }} 字</span>
-            <button v-if="cabinDsl" class="onx-btn xs primary" :disabled="importing" @click="importCabinDsl">
-              {{ importing ? '导入中…' : '解析并导入 YAML 定义' }}
-            </button>
-            <button class="onx-btn xs" @click="cabinFiles = []">清空</button>
-          </div>
-        </div>
-
-        <div class="onx-toolbar" style="margin-top:12px">
-          <span class="onx-faint">装载方式</span>
-          <label class="onx-check-inline"><input type="radio" value="manual" v-model="bpMode" /> 生成配置草案后手动审阅装载</label>
-          <label class="onx-check-inline"><input type="radio" value="auto" v-model="bpMode" /> AI 分析完成后自动装载并展开工作台</label>
-        </div>
-
-        <div v-if="bpRunning" class="onx-bp-steps" style="margin-top:12px">
-          <span v-for="(s, i) in bpStepDefs" :key="s.key" class="onx-bp-step"
-                :class="{ done: i < bpStepIndex, doing: i === bpStepIndex }">
-            <i>{{ i < bpStepIndex ? '✓' : (i === bpStepIndex ? '●' : '○') }}</i>{{ s.label }}
-          </span>
-        </div>
-
-        <div v-if="aiError" class="onx-check err" style="margin-top:10px"><span class="ic">!</span><span>{{ aiError }}</span></div>
-
-        <div class="onx-actions" style="margin-top:14px">
-          <button class="onx-btn primary" :disabled="busy || bpRunning" @click="generateBlueprint">
-            <OnxIcon name="spark" :size="14" />{{ bpRunning ? 'AI 分析中…' : '开始 AI 分析与生成配置' }}
-          </button>
-          <button v-if="state === 'A'" class="onx-btn" :disabled="busy" @click="skipAi">跳过 AI，手工新建第 1 个对象</button>
-          <span class="onx-grow"></span>
-          <span class="onx-hint">未装载时下方不展示空对象树、空表单与空图谱</span>
-        </div>
-      </div>
-    </div>
-
     <!-- ================= 态 B：AI 建模配置审阅与装载 ================= -->
-    <template v-else-if="state === 'B'">
+    <template v-if="state === 'B'">
       <div class="onx-card">
         <div class="onx-card-h wrap">
           <span><OnxIcon name="spark" :size="14" />AI 领域分析配置已就绪</span>
@@ -203,69 +144,106 @@
       </div>
     </template>
 
-    <!-- ================= Step 1 领域分析 ================= -->
-    <template v-if="state === 'C' && step === 0">
+    <!-- ================= Step 0 文本分析（空本体也直接展示，YAML 自动转「导入本体」） ================= -->
+    <template v-if="state !== 'B' && step === 0">
       <div class="onx-guide">
         <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
         <span>
-          用一段话描述<b>所属领域 / 行业</b>与建模诉求（核心事物、关系、校验、自动推导），AI 会给出领域解读与
-          对象/字段/关系/约束/规则/映射建议，并<b>自动装配到后续 4 个步骤</b>；装配后仍可在各步骤手工增补与微调。
+          上传业务文档（<b>.md / .txt</b>，docx 请先另存为纯文本）或直接粘贴内容，内置<b>本体工程师提示词</b>会从文档中提炼
+          「类—属性—关系—规则—实例」五层结构并生成标准本体 YAML；生成后自动进入下一步「导入本体」。
+          若上传的是 <b>.yaml / .yml</b> 本体定义文件，会直接跳到「导入本体」按文件解析导入。
+          可在补充提示词中加入业务特有要求。
+        </span>
+      </div>
+
+      <div class="onx-card onx-ai-panel">
+        <div class="onx-card-h wrap">
+          <span><OnxIcon name="compass" :size="14" />文本分析 · AI 生成本体 YAML</span>
+          <i>{{ docGenerated ? '已生成 YAML，可在「导入本体」中确认导入' : '使用本地 AI 模型（右上角模型选择）' }}</i>
+        </div>
+        <div class="onx-card-b">
+          <div class="onx-toolbar">
+            <label class="onx-btn xs" style="cursor:pointer">
+              ＋ 上传业务文档
+              <input type="file" multiple accept=".md,.markdown,.txt,.yaml,.yml"
+                     style="display:none" @change="onDocFiles" />
+            </label>
+            <span v-for="f in docFiles" :key="f.name" class="onx-chip green">{{ f.name }} · {{ f.size }} 字</span>
+            <button v-if="docFiles.length" class="onx-btn xs" @click="clearDoc">清空</button>
+            <span v-if="!docFiles.length" class="onx-hint">支持 .md / .txt；上传 .yaml 会自动转到「导入本体」</span>
+          </div>
+
+          <div class="onx-toolbar" style="margin-top:10px">
+            <span class="onx-faint">本体工程师提示词</span>
+            <button class="onx-btn xs" @click="promptOpen = !promptOpen">{{ promptOpen ? '收起' : '展开编辑' }}</button>
+            <button class="onx-btn xs" :disabled="!docPromptTouched" @click="resetDocPrompt">恢复内置</button>
+            <span class="onx-hint">{{ docPromptTouched ? '提示词已人工修改，本次生成按编辑后的执行' : '内置提示词（可展开人工编辑）' }}</span>
+          </div>
+
+          <textarea v-show="promptOpen" v-model="docPrompt" class="onx-textarea mono" :rows="16" style="margin-top:8px"
+                    placeholder="加载中…"
+                    @input="docPromptTouched = true"></textarea>
+
+          <textarea v-model="docText" class="onx-textarea" :rows="10" style="margin-top:10px"
+                    placeholder="粘贴业务文档内容，或通过上方按钮上传 .md / .txt 文件…"></textarea>
+
+          <div class="onx-actions" style="margin-top:14px">
+            <button class="onx-btn primary" :disabled="busy || docBusy" @click="docAnalyze">
+              <OnxIcon name="spark" :size="14" />{{ docBusy ? 'AI 分析中…（长文档可能需要 1-3 分钟）' : 'AI 分析并生成本体 YAML' }}
+            </button>
+            <span class="onx-grow"></span>
+            <button class="onx-btn" @click="emit('step', 1)">跳过，直接导入 YAML →</button>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ================= Step 1 导入本体 ================= -->
+    <template v-if="state !== 'B' && step === 1">
+      <div class="onx-guide">
+        <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
+        <span>
+          <b>AI 生成</b>或<b>上传 YAML</b>的内容会自动填入下方内容区；确认后点「装配到本体」，
+          按 YAML 重建 TBox + ABox + SWRL + 流程要素。装配后仍可在各步骤手工增补与微调。
         </span>
       </div>
 
       <div class="onx-card onx-ai-panel" :class="{ 'onx-fillable': !classes.length }">
         <div class="onx-card-h wrap">
-          <span><OnxIcon name="compass" :size="14" />领域分析 · AI 需求解读与流程装配</span>
-          <i>{{ classes.length ? '在现有本体上增量扩充' : '从零生成配置' }}</i>
+          <span><OnxIcon name="compass" :size="14" />导入本体 · YAML 装配</span>
+          <i>{{ aiText.trim() ? '确认内容后装配' : '等待 AI 生成或上传 YAML' }}</i>
           <span class="onx-grow"></span>
           <span v-if="classes.length" class="onx-chip green">已装载 {{ classes.length }} 对象</span>
           <span v-if="processFlows.length" class="onx-chip green">{{ processFlows.length }} 个业务流程</span>
         </div>
         <div class="onx-card-b">
           <div class="onx-toolbar">
-            <span class="onx-faint">所属领域 / 行业</span>
-            <input v-model.trim="aiIndustry" class="onx-input" style="width:200px" placeholder="如：金融反洗钱" />
-            <span class="onx-faint">快捷示例</span>
-            <button v-for="s in industrySamples" :key="s.label" class="onx-btn xs" @click="useIndustry(s)">{{ s.label }}</button>
-          </div>
-
-          <div class="onx-toolbar" style="margin-top:8px">
             <label class="onx-btn xs" style="cursor:pointer">
               ＋ 上传 YAML 本体定义
               <input type="file" multiple accept=".yaml,.yml"
                      style="display:none" @change="onCabinFiles" />
             </label>
-            <span v-for="f in cabinFiles" :key="f.name" class="onx-chip green">{{ f.name }} · {{ f.size }} 字</span>
-            <button v-if="cabinDsl" class="onx-btn xs primary" :disabled="importing" @click="importCabinDsl">
-              {{ importing ? '导入中…' : '解析并导入 YAML 定义' }}
+            <button v-for="f in cabinFiles" :key="f.name" class="onx-chip green"
+                    :class="{ active: activeCabinName === f.name }" @click="showCabinFile(f)">
+              {{ f.name }} · {{ f.size }} 字
             </button>
-            <span v-if="!cabinFiles.length" class="onx-hint">仅支持 .yaml / .yml：按文件内容重建本体（TBox + ABox + SWRL + 流程），不做增量合并</span>
+            <span class="onx-grow"></span>
+            <span class="onx-hint">{{ aiText.trim() ? '以内容区为准，可直接编辑后装配' : '仅支持 .yaml / .yml' }}</span>
           </div>
 
-          <textarea v-model.trim="aiText" class="onx-textarea" :class="{ compact: classes.length }" :rows="classes.length ? 3 : 6" style="margin-top:10px"
-                    placeholder="描述领域与建模要求。例如：面向跨境支付反洗钱，包含个人/企业客户、账户、交易、设备与 IP；交易必须关联收付款账户，金额必须大于 0，单笔超过 5 万美元或 24 小时累计超过 20 万美元触发可疑交易预警，新设备大额转账自动告警…"></textarea>
-
-          <div class="onx-toolbar" style="margin-top:10px">
-            <span class="onx-faint">装配方式</span>
-            <label class="onx-check-inline"><input type="radio" value="auto" v-model="bpMode" /> AI 分析后自动装配到后续步骤</label>
-            <label class="onx-check-inline"><input type="radio" value="manual" v-model="bpMode" /> 先生成配置草案，人工审阅后再装配</label>
-          </div>
-
-          <div v-if="bpRunning" class="onx-bp-steps" style="margin-top:12px">
-            <span v-for="(s, i) in bpStepDefs" :key="s.key" class="onx-bp-step"
-                  :class="{ done: i < bpStepIndex, doing: i === bpStepIndex }">
-              <i>{{ i < bpStepIndex ? '✓' : (i === bpStepIndex ? '●' : '○') }}</i>{{ s.label }}
-            </span>
-          </div>
+          <textarea v-model="aiText" class="onx-textarea mono" :rows="16" style="margin-top:10px"
+                    placeholder="AI 生成的本体 YAML 或上传的 YAML 文件内容会显示在这里，可直接编辑"></textarea>
 
           <div v-if="aiError" class="onx-check err" style="margin-top:10px"><span class="ic">!</span><span>{{ aiError }}</span></div>
 
           <div class="onx-actions" style="margin-top:14px">
-            <button class="onx-btn primary" :disabled="busy || bpRunning" @click="generateBlueprint">
-              <OnxIcon name="spark" :size="14" />{{ bpRunning ? 'AI 分析中…' : (classes.length ? 'AI 增量扩充建模' : 'AI 分析并生成配置') }}
+            <button class="onx-btn primary" :disabled="!aiText.trim() || importing" @click="importCabinDsl">
+              <OnxIcon name="box" :size="14" />{{ importing ? '装配中…' : '装配到本体' }}
             </button>
             <span class="onx-grow"></span>
-            <span class="onx-hint">装配完成后可在步骤 2–5 手工增补对象、字段、关系与规则</span>
+            <button v-if="state === 'A' && !aiText.trim()" class="onx-btn" @click="emit('step', 0)">
+              去「文本分析」用 AI 生成 →
+            </button>
           </div>
         </div>
       </div>
@@ -332,7 +310,7 @@
     </template>
 
     <!-- ================= Step 2 定业务对象 ================= -->
-    <template v-else-if="state === 'C' && step === 1">
+    <template v-else-if="state === 'C' && step === 2">
       <div class="onx-guide">
         <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
         <span>
@@ -371,7 +349,7 @@
             <button v-if="editingClassId" class="onx-btn xs" :disabled="suggestBusy" @click="aiSuggestClass">
               <OnxIcon name="spark" :size="13" />{{ suggestBusy ? '推荐中…' : 'AI 推荐子分类与描述' }}
             </button>
-            <button v-if="selectedName" class="onx-btn xs" @click="$emit('step', 2)">去配它的属性 →</button>
+            <button v-if="selectedName" class="onx-btn xs" @click="$emit('step', 3)">去配它的属性 →</button>
           </div>
           <div class="onx-card-b">
             <div class="onx-form">
@@ -410,10 +388,10 @@
 
             <div v-if="selectedName" class="onx-toolbar" style="margin-top:10px">
               <span class="onx-hint">已挂载：</span>
-              <button class="onx-q-echip" @click="$emit('step', 2)">字段 {{ curProps.length }}</button>
-              <button class="onx-q-echip" @click="$emit('step', 2)">关系 {{ curRels.length }}</button>
-              <button class="onx-q-echip" @click="$emit('step', 4)">约束 {{ relatedConstraintCount }}</button>
-              <button class="onx-q-echip" @click="$emit('step', 4)">规则 {{ relatedRuleCount }}</button>
+              <button class="onx-q-echip" @click="$emit('step', 3)">字段 {{ curProps.length }}</button>
+              <button class="onx-q-echip" @click="$emit('step', 3)">关系 {{ curRels.length }}</button>
+              <button class="onx-q-echip" @click="$emit('step', 6)">约束 {{ relatedConstraintCount }}</button>
+              <button class="onx-q-echip" @click="$emit('step', 6)">规则 {{ relatedRuleCount }}</button>
               <span v-if="curClass?.category" class="onx-chip">{{ curClass.category }}</span>
               <span v-if="curClass?.pkHint || curClass?.pk_hint" class="onx-chip">主键 {{ curClass.pkHint || curClass.pk_hint }}</span>
             </div>
@@ -449,8 +427,8 @@
       </div>
     </template>
 
-    <!-- ================= Step 3 配属性与关系 ================= -->
-    <template v-else-if="state === 'C' && step === 2">
+    <!-- ================= Step 3 属性与关系 ================= -->
+    <template v-else-if="state === 'C' && step === 3">
       <div class="onx-guide">
         <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
         <span><b>左侧选一个对象</b>，右侧为它添加「自身字段」「与其他对象的关联」，必要时再配「状态流转」。字段与关系都支持行内编辑。</span>
@@ -697,8 +675,9 @@
       </div>
     </template>
 
-    <!-- ================= 设校验与规则 ================= -->
-    <template v-if="state === 'C' && step === 4">
+    <!-- ================= 事件规则校验 ================= -->
+    <!-- ================= Step 6 事件规则校验 ================= -->
+    <template v-if="state === 'C' && step === 6">
       <div class="onx-guide">
         <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
         <span>
@@ -976,8 +955,116 @@
       </div>
     </template>
 
+    <!-- ================= Step 4 属性关系校验 ================= -->
+    <template v-if="state === 'C' && step === 4">
+      <div class="onx-guide">
+        <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
+        <span>
+          <b>数据规则</b>：约束实体自身的属性取值与静态结构（与流程步骤无关，实体一旦成立即恒定）。
+          每条规则包含 自然语言描述（natural）、前提（body）→ 结论（head）、被约束实体与属性。
+          流程/事件类规则请在「事件与流程」与「事件规则校验」维护。
+        </span>
+      </div>
+
+      <div class="onx-card">
+        <div class="onx-card-h">
+          <span><OnxIcon name="shield" :size="14" />数据规则（dataRules）</span><i>{{ dataRules.length }}</i>
+          <span class="onx-grow"></span>
+          <button class="onx-btn xs" @click="openDataRuleForm()">{{ drOpen ? '收起' : '＋ 新增数据规则' }}</button>
+        </div>
+        <div class="onx-card-b" :class="{ 'onx-form-first': drOpen }">
+          <div v-if="!dataRules.length" class="onx-empty">
+            <b>还没有数据规则</b>
+            <span>可在此手工新增；通过「导入本体」导入的文档式 YAML 会把 dataRules 自动落在这里</span>
+          </div>
+          <div v-else class="onx-list">
+            <div v-for="r in dataRules" :key="r.id" class="onx-item">
+              <div class="onx-item-main">
+                <div class="onx-item-t">
+                  {{ r.rule_code || ('R' + r.id) }}
+                  <span class="onx-chip" :class="ruleLevel(r) === 'P0' ? 'red' : (ruleLevel(r) === 'P1' ? 'orange' : '')">{{ ruleLevel(r) }}</span>
+                  <span class="onx-chip" :class="r.enabled ? 'green' : ''">{{ r.enabled ? '已启用' : '已停用' }}</span>
+                  {{ r.name }}
+                </div>
+                <div v-if="r.description" class="onx-hint" style="margin-top:4px">{{ r.description }}</div>
+                <div class="onx-code" style="margin-top:4px">{{ r.swrl }}</div>
+                <div v-if="ruleMap(r).constrainedEntity" class="onx-hint" style="margin-top:2px">
+                  约束 {{ ruleMap(r).constrainedEntity }}<template v-if="(ruleMap(r).constrainedProps || []).length"> · {{ ruleMap(r).constrainedProps.join('、') }}</template>
+                </div>
+                <div v-if="ruleTests[r.id]" class="onx-check" :class="ruleTests[r.id].ok ? 'ok' : 'warn'" style="margin-top:6px">
+                  <span class="ic">{{ ruleTests[r.id].ok ? '✓' : '!' }}</span>
+                  <span>{{ ruleTests[r.id].message || ('命中 ' + (ruleTests[r.id].hits || 0) + ' 条') }}</span>
+                </div>
+              </div>
+              <div class="onx-item-acts">
+                <button class="onx-link" @click="openDataRuleForm(r)">编辑</button>
+                <button class="onx-link" @click="runRuleTest(r)">▶ 试跑</button>
+                <button class="onx-link" @click="toggleRule(r)">{{ r.enabled ? '停用' : '启用' }}</button>
+                <button class="onx-link danger" @click="removeDataRule(r)">删除</button>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="drOpen" class="onx-form onx-form-float" style="margin-top:10px">
+            <div class="onx-field">
+              <label>规则编号</label>
+              <input v-model.trim="drForm.rule_code" class="onx-input" placeholder="留空自动生成" />
+            </div>
+            <div class="onx-field">
+              <label>优先级</label>
+              <select v-model="drForm.priority" class="onx-select">
+                <option value="P0">P0 最高</option>
+                <option value="P1">P1 高</option>
+                <option value="P2">P2 普通</option>
+              </select>
+            </div>
+            <div class="onx-field full">
+              <label>规则名称<em>*</em></label>
+              <input v-model.trim="drForm.name" class="onx-input" placeholder="如：账户类别与客户类型必须匹配" />
+            </div>
+            <div class="onx-field full">
+              <label>自然语言描述（natural）</label>
+              <textarea v-model.trim="drForm.natural" class="onx-textarea" rows="2"
+                        placeholder="如：Ⅰ类户必须由柜台核验身份后开立，且不得绑定非绑定账户使用"></textarea>
+            </div>
+            <div class="onx-field">
+              <label>前提（body）</label>
+              <textarea v-model.trim="drForm.body" class="onx-textarea mono" rows="2"
+                        placeholder="Account(?a) ∧ category(?a,Ⅰ类户) ∧ unverified(?a)"></textarea>
+            </div>
+            <div class="onx-field">
+              <label>结论（head）</label>
+              <textarea v-model.trim="drForm.head" class="onx-textarea mono" rows="2"
+                        placeholder="Invalid(?a)"></textarea>
+            </div>
+            <div class="onx-field">
+              <label>被约束实体</label>
+              <select v-model="drForm.constrainedEntity" class="onx-select">
+                <option value="">（选择对象，可选）</option>
+                <option v-for="c in classNames" :key="c" :value="c">{{ c }}</option>
+              </select>
+            </div>
+            <div class="onx-field">
+              <label>被约束属性</label>
+              <input v-model.trim="drForm.constrainedProps" class="onx-input"
+                     placeholder="多个用顿号分隔，如：category、bindStatus" />
+            </div>
+            <div class="onx-field full">
+              <div class="onx-actions">
+                <button class="onx-btn primary sm" :disabled="busy" @click="saveDataRule">
+                  {{ editingDrId ? '保存修改' : '保存数据规则' }}
+                </button>
+                <button v-if="editingDrId" class="onx-btn sm" @click="drOpen = false; resetDrForm()">取消编辑</button>
+                <span class="onx-hint">前提与结论都填写时生成「前提 -&gt; 结论」表达式；只填其一则以该部分作为规则表达式</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
     <!-- ================= 事件与流程 · 事件定义 ================= -->
-    <template v-if="state === 'C' && step === 3">
+    <template v-if="state === 'C' && step === 5">
       <div class="onx-guide">
         <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
         <span>
@@ -1064,7 +1151,7 @@
                   <button v-for="pn in eventPropOptions" :key="pn" class="onx-q-echip"
                           :class="{ on: eventForm.triggerProps.includes(pn) }" @click="toggleEventProp(pn)">{{ pn }}</button>
                   <span v-if="!eventPropOptions.length" class="onx-hint">
-                    {{ eventForm.className ? '该对象还没有字段，可在「配属性与关系」补字段' : '先选择关联对象' }}
+                    {{ eventForm.className ? '该对象还没有字段，可在「属性与关系」补字段' : '先选择关联对象' }}
                   </span>
                 </div>
               </div>
@@ -1173,7 +1260,7 @@
     </template>
 
     <!-- ================= 事件与流程 · 映射与体检 ================= -->
-    <template v-if="state === 'C' && step === 3">
+    <template v-if="state === 'C' && step === 5">
       <div class="onx-guide">
         <span><OnxIcon name="spark" :size="13" style="margin:0" /></span>
         <span>把本体要素绑定到真实图谱数据，并跑完<b>上线前体检</b>；体检问题可直接定位到对应步骤修复。事件定义与版本发布在后续步骤完成。</span>
@@ -1279,7 +1366,7 @@
                 <div v-if="owl" class="onx-check" :class="owl.consistent ? 'ok' : 'err'">
                   <span class="ic">{{ owl.consistent ? '✓' : '×' }}</span>
                   <span>架构规范（{{ owl.profile }}）：{{ owl.consistent ? '0 错误' : '存在架构问题' }}</span>
-                  <button v-if="!owl.consistent" class="onx-link" @click="$emit('step', 2)">定位修复 →</button>
+                  <button v-if="!owl.consistent" class="onx-link" @click="$emit('step', 3)">定位修复 →</button>
                 </div>
                 <div v-if="foundry" class="onx-check" :class="foundry.consistent ? 'ok' : 'warn'">
                   <span class="ic">{{ foundry.consistent ? '✓' : '!' }}</span>
@@ -1287,7 +1374,7 @@
                     元模型完备度：{{ foundry.totals?.objectTypes || 0 }} 对象类型 · {{ foundry.totals?.linkTypes || 0 }} 关系类型 ·
                     {{ foundry.errors || 0 }} 错误 / {{ foundry.warnings || 0 }} 提醒
                   </span>
-                  <button v-if="(foundry.errors || 0) + (foundry.warnings || 0)" class="onx-link" @click="$emit('step', 3)">定位修复 →</button>
+                  <button v-if="(foundry.errors || 0) + (foundry.warnings || 0)" class="onx-link" @click="$emit('step', 5)">定位修复 →</button>
                 </div>
               </div>
             </div>
@@ -1297,7 +1384,7 @@
     </template>
 
     <!-- ================= 版本与发布 ================= -->
-    <template v-if="state === 'C' && step === 5">
+    <template v-if="state === 'C' && step === 7">
       <div class="onx-guide">
         <span><OnxIcon name="shield" :size="13" style="margin:0" /></span>
         <span>
@@ -1320,7 +1407,7 @@
                 <span style="flex:1">
                   物理映射：{{ mappings.length }} 项已绑定{{ pendingMaps.length ? ' · ' + pendingMaps.length + ' 项待对齐' : ' · 全部对齐' }}
                 </span>
-                <button v-if="pendingMaps.length" class="onx-link" @click="$emit('step', 3)">去绑定 →</button>
+                <button v-if="pendingMaps.length" class="onx-link" @click="$emit('step', 5)">去绑定 →</button>
               </div>
               <div class="onx-check" :class="checkIssues.some(i => i.level === 'error') ? 'err' : 'ok'">
                 <span class="ic">{{ checkIssues.some(i => i.level === 'error') ? '×' : '✓' }}</span>
@@ -1328,7 +1415,7 @@
                   上线前体检：{{ checkIssues.filter(i => i.level === 'error').length }} 错误 ·
                   {{ checkIssues.filter(i => i.level === 'warn').length }} 提醒
                 </span>
-                <button class="onx-link" @click="$emit('step', 3)">去体检 →</button>
+                <button class="onx-link" @click="$emit('step', 5)">去体检 →</button>
               </div>
               <div class="onx-check" :class="releasedVersion ? 'ok' : 'warn'">
                 <span class="ic">{{ releasedVersion ? '✓' : '!' }}</span>
@@ -1492,7 +1579,7 @@
         </div>
         <div class="onx-modal-f">
           <button class="onx-btn sm" @click="metaClass = null">关闭</button>
-          <button class="onx-btn sm primary" @click="editFromMeta">去配属性与关系 →</button>
+          <button class="onx-btn sm primary" @click="editFromMeta">去属性与关系 →</button>
         </div>
       </div>
     </div>
@@ -1522,6 +1609,24 @@
         <div class="onx-modal-f"><button class="onx-btn" @click="diffData = null">关闭</button></div>
       </div>
     </div>
+
+    <!-- 应用内确认框：内置浏览器会静默拒绝 window.confirm，改用页面弹框 -->
+    <div v-if="confirmBox" class="onx-mask" @click.self="resolveConfirm(false)">
+      <div class="onx-modal" style="max-width:460px">
+        <div class="onx-modal-h">
+          <OnxIcon name="shield" :size="14" />
+          <span>{{ confirmBox.title }}</span>
+          <button class="x" @click="resolveConfirm(false)">×</button>
+        </div>
+        <div class="onx-modal-b">
+          <div v-for="(line, i) in confirmBox.lines" :key="i" class="onx-confirm-line">{{ line }}</div>
+        </div>
+        <div class="onx-modal-f">
+          <button class="onx-btn" @click="resolveConfirm(false)">取消</button>
+          <button class="onx-btn primary" @click="resolveConfirm(true)">{{ confirmBox.okText }}</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -1532,6 +1637,7 @@ import OnxIcon from './OnxIcon.vue'
 import {
   oid, ontos, loading, classes, rels, props, states, eventDefs, constraints, rules,
   mappings, versions, defs, events, timeline, checkIssues, stages, activeOnto, processFlows, participations,
+  spaces,
   propsByClass, statesByClass, relsByClass, classTree, classNames,
   selectOnto, loadBundle, toast,
   addClass, updateClass, deleteClass, addRel, updateRel, deleteRel, addProp, updateProp, deleteProp,
@@ -1539,7 +1645,7 @@ import {
   validateConstraints, addRule, updateRule, deleteRule, testRule, addMapping, addMappingQuiet, deleteMapping,
   releaseVersion, diffVersion, aiBlueprint, aiAssemble,
   aiCommand, aiClassSuggest, aiClassFields, owlCheck, foundryCheck, consistencyCheck, fmtShortTime,
-  resetOnto, importOnto
+  resetOnto, importOnto, aiDocAnalyze, docPromptGet
 } from '../../utils/ontoStore'
 
 const p = defineProps({ step: { type: Number, default: 0 } })
@@ -1582,11 +1688,13 @@ function ruleMap(r) {
 }
 
 const steps = [
-  { key: 'domain', title: '领域分析', desc: 'AI 解读需求 + 流程配置' },
-  { key: 'objects', title: '定业务对象', desc: 'AI 蓝图 + 实体类' },
-  { key: 'attrs', title: '配属性与关系', desc: '字段 · 关联 · 状态流转' },
+  { key: 'doc', title: '文本分析', desc: '上传文档 · AI 生成本体 YAML' },
+  { key: 'import', title: '导入本体', desc: 'YAML 内容装配 · TBox + ABox + 流程' },
+  { key: 'objects', title: '业务对象', desc: 'AI 蓝图 + 实体类' },
+  { key: 'attrs', title: '属性与关系', desc: '字段 · 关联 · 状态流转' },
+  { key: 'dataRules', title: '属性关系校验', desc: '数据规则 · 约束实体与属性' },
   { key: 'flow', title: '事件与流程', desc: '事件 · 流程 · 映射 · 体检' },
-  { key: 'rules', title: '设校验与规则', desc: '防呆约束 + 推导规则' },
+  { key: 'rules', title: '事件规则校验', desc: '防呆约束 + 推导规则' },
   { key: 'publish', title: '版本与发布', desc: '发布 · 上线状态' }
 ]
 
@@ -1594,7 +1702,6 @@ const busy = ref(false)
 const showSpec = ref(false)
 const classQ = ref('')
 const selectedName = ref('')
-const manualMode = ref(false)
 
 const classCategories = ['核心实体', '主数据', '业务单据', '枚举字典']
 
@@ -1602,7 +1709,6 @@ const classCategories = ['核心实体', '主数据', '业务单据', '枚举字
 const state = computed(() => {
   if (blueprint.value) return 'B'
   if (classes.value.length) return 'C'
-  if (manualMode.value) return 'C'
   return 'A'
 })
 
@@ -1614,13 +1720,18 @@ const treeFiltered = computed(() => {
 })
 
 function stepLocked(i) {
-  return state.value !== 'C' && i > 0
+  if (i === 0) return false
+  const st = state.value
+  if (st === 'C') return false
+  /* 空本体时也允许进入「导入本体」：上传 YAML 直接解析，是文本分析之外的另一条起盘路径 */
+  if (st === 'A') return i > 1
+  return true
 }
 
 function goStep(i) {
   if (stepLocked(i)) {
     toast(state.value === 'A'
-      ? '先完成领域分析并装载 AI 配置，后续步骤才会解锁'
+      ? '先完成文本分析或导入本体并装载配置，后续步骤才会解锁'
       : '请先在配置草案中确认装载，后续步骤才会解锁', 'warn')
     return
   }
@@ -1628,12 +1739,14 @@ function goStep(i) {
 }
 
 function stepDone(i) {
-  if (i === 0) return !!aiText.value.trim() || classes.value.length > 0
+  if (i === 0) return docGenerated.value || !!aiText.value.trim() || classes.value.length > 0
   if (i === 1) return classes.value.length > 0
-  if (i === 2) return props.value.length + rels.value.length > 0
-  if (i === 3) return eventDefs.value.length > 0 || processFlows.value.length > 0 ||
+  if (i === 2) return classes.value.length > 0
+  if (i === 3) return props.value.length + rels.value.length > 0
+  if (i === 4) return dataRules.value.length > 0
+  if (i === 5) return eventDefs.value.length > 0 || processFlows.value.length > 0 ||
     mappings.value.length > 0 || eventSkipped.value
-  if (i === 4) return constraints.value.length + rules.value.length > 0
+  if (i === 6) return constraints.value.length + rules.value.length > 0
   return !!releasedVersion.value
 }
 
@@ -1645,31 +1758,67 @@ const configuredTotal = computed(() => classes.value.length + props.value.length
   states.value.length + constraints.value.length + rules.value.length + eventDefs.value.length + mappings.value.length)
 
 const domainSummary = computed(() => [
-  { key: 'objects', step: 1, label: '业务对象', count: classes.value.length, hint: '对象分层 · 别名 · 业务定义' },
-  { key: 'attrs', step: 2, label: '字段与关系', count: props.value.length + rels.value.length + states.value.length, hint: '字段 · 关联 · 状态流转' },
-  { key: 'flow', step: 3, label: '事件与流程', count: eventDefs.value.length + processFlows.value.length + mappings.value.length, hint: '事件 · 流程 · 映射 · 体检' },
-  { key: 'rules', step: 4, label: '约束与规则', count: constraints.value.length + rules.value.length, hint: '防呆约束 · 推导规则' },
-  { key: 'publish', step: 5, label: '版本与发布', count: versions.value.length, hint: '发布 · 上线状态' }
+  { key: 'objects', step: 2, label: '业务对象', count: classes.value.length, hint: '对象分层 · 别名 · 业务定义' },
+  { key: 'attrs', step: 3, label: '字段与关系', count: props.value.length + rels.value.length + states.value.length, hint: '字段 · 关联 · 状态流转' },
+  { key: 'dataRules', step: 4, label: '数据规则', count: dataRules.value.length, hint: '约束实体与属性的规则' },
+  { key: 'flow', step: 5, label: '事件与流程', count: eventDefs.value.length + processFlows.value.length + mappings.value.length, hint: '事件 · 流程 · 映射 · 体检' },
+  { key: 'rules', step: 6, label: '约束与规则', count: constraints.value.length + rules.value.length, hint: '防呆约束 · 推导规则' },
+  { key: 'publish', step: 7, label: '版本与发布', count: versions.value.length, hint: '发布 · 上线状态' }
 ])
 
 const domainGaps = computed(() => {
   const g = []
-  if (!props.value.length) g.push('还没有字段属性，可在「配属性与关系」为对象补字段')
+  if (!props.value.length) g.push('还没有字段属性，可在「属性与关系」为对象补字段')
   if (!rels.value.length) g.push('还没有对象关系，建议至少建立 1 条关联')
-  if (!constraints.value.length && !rules.value.length) g.push('还没有约束或规则，可在「设校验与规则」补防呆与推导')
+  if (!constraints.value.length && !rules.value.length) g.push('还没有约束或规则，可在「事件规则校验」补防呆与推导')
   if (!mappings.value.length) g.push('还没有物理映射，发布前需在「事件与流程」绑定')
   return g.slice(0, 3)
 })
 
 async function pickOnto(id) { await selectOnto(Number(id)) }
+
+/* ---------- 本体空间 / 本体 两级选择 ---------- */
+/** 默认跟随当前本体所属空间；切空间后当前本体不在该空间时自动切到空间内第一个 */
+const pickSpaceId = ref(Number(activeOnto.value?.space_id || 0))
+const pickOntos = computed(() => (pickSpaceId.value
+  ? ontos.value.filter(o => Number(o.space_id || 0) === pickSpaceId.value)
+  : ontos.value))
+async function onPickSpace(v) {
+  pickSpaceId.value = Number(v || 0)
+  if (!pickSpaceId.value) return
+  if (pickOntos.value.some(o => o.id === oid.value)) return
+  if (pickOntos.value[0]) await pickOnto(String(pickOntos.value[0].id))
+}
+/* 本体从其它入口切换时，空间过滤跟着当前本体走 */
+watch(activeOnto, (o) => {
+  const sp = Number(o?.space_id || 0)
+  if (pickSpaceId.value && sp && sp !== pickSpaceId.value) pickSpaceId.value = sp
+})
 async function refresh() { await loadBundle(oid.value); toast('要素已刷新') }
 
 /* ---------- 清空要素、重新开始 ---------- */
 const resetting = ref(false)
+/* ---------- 应用内确认框：IDE 内置浏览器会静默拒绝 window.confirm ---------- */
+const confirmBox = ref(null)
+function askConfirm(message, opts = {}) {
+  return new Promise(resolve => {
+    confirmBox.value = {
+      title: opts.title || '请确认',
+      lines: String(message || '').split('\n').filter(s => s.trim()),
+      okText: opts.okText || '确认',
+      resolve
+    }
+  })
+}
+function resolveConfirm(ok) {
+  const box = confirmBox.value
+  confirmBox.value = null
+  if (box) box.resolve(ok)
+}
 async function resetAll() {
   if (!oid.value) return
   const n = classes.value.length
-  if (!window.confirm(`确认清空「${activeOnto?.name || '当前本体'}」的全部要素？\n将删除 ${n} 个业务对象及其属性、关系、约束、规则、事件与映射，本体与已发布版本保留。`)) return
+  if (!(await askConfirm(`确认清空「${activeOnto?.name || '当前本体'}」的全部要素？\n将删除 ${n} 个业务对象及其属性、关系、约束、规则、事件与映射，本体与已发布版本保留。`, { title: '清空要素', okText: '确认清空' }))) return
   resetting.value = true
   try {
     await resetOnto(oid.value)
@@ -1688,22 +1837,18 @@ async function resetAll() {
 }
 
 /* ---------- 起盘舱 ---------- */
-const cabinSource = ref('text')
 const cabinFiles = ref([])
-const bpMode = ref('auto')
-const industrySamples = [
-  { label: '金融反洗钱', industry: '金融反洗钱', text: '包含个人/企业客户、账户、跨境交易、大额与拆分交易监控；交易金额必须大于 0，单笔超过 5 万美元或 24 小时内累计超过 20 万美元需上报可疑交易，命中黑名单或新设备大额转账自动预警。' },
-  { label: '信贷审批', industry: '金融信贷风控', text: '包含个人/企业借款人、授信申请、放款账户、还款计划；授信申请需记录申请额度、期限与审批流，放款账户绑定收款与还款扣划，逾期超过 30 天标记高风险并触发催收事件。' },
-  { label: '电商供应链', industry: '电商供应链', text: '包含供应商、采购订单、仓库、物流单、结算单；采购订单必须关联供应商与仓库，结算金额不得超过订单金额，发货后自动进入运输中状态，超时未签收触发异常事件。' }
-]
-function useIndustry(s) {
-  aiIndustry.value = s.industry
-  aiText.value = s.text
-  cabinSource.value = 'text'
+const activeCabinName = ref('')
+/* 把某个文件/AI 结果填入唯一的内容区，装配时以内容区为准 */
+function showCabinFile(f) {
+  if (!f) return
+  aiText.value = f.text || ''
+  activeCabinName.value = f.name || ''
+  aiYamlDraft.value = !!f.fromAi
 }
 async function onCabinFiles(e) {
   const list = Array.from(e.target.files || [])
-  let merged = ''
+  let last = null
   for (const f of list) {
     if (!/\.ya?ml$/i.test(f.name)) {
       toast(`仅支持 YAML 文件（.yaml / .yml）：${f.name} 已跳过`, 'warn')
@@ -1711,45 +1856,139 @@ async function onCabinFiles(e) {
     }
     try {
       const text = await f.text()
-      cabinFiles.value.push({ name: f.name, size: text.length, text, fmt: 'yaml' })
-      merged += `\n\n===== ${f.name} =====\n${text}`
+      const item = { name: f.name, size: text.length, text, fmt: 'yaml' }
+      const idx = cabinFiles.value.findIndex(x => x.name === f.name)
+      if (idx >= 0) cabinFiles.value[idx] = item
+      else cabinFiles.value.push(item)
+      last = item
     } catch (err) { toast(`读取 ${f.name} 失败`, 'err') }
   }
-  if (merged) {
-    aiText.value = (aiText.value + merged).slice(0, 200000)
-    // YAML 定义文件留在文件视图，便于直接点「解析并导入」
-    if (!cabinDsl.value) cabinSource.value = 'text'
-  }
+  if (last) showCabinFile(last)
   if (e.target) e.target.value = ''
 }
 
 /* ---------- YAML / TTL 定义文件：直接解析导入为本体要素 ---------- */
 const importing = ref(false)
-const cabinDsl = computed(() => cabinFiles.value.find(f => f.fmt) || null)
+/* 内容区里的 YAML 是否来自 AI 生成（用于标题/占位与导入后清理） */
+const aiYamlDraft = ref(false)
 async function importCabinDsl() {
-  const f = cabinDsl.value
-  if (!f || !oid.value) return
-  if (!window.confirm(`将以「${f.name}」为准重建本体的全部要素：\n· TBox 类 / 对象属性 / 数据属性 → 业务对象、字段与关系\n· 数据规则 / 流程规则（含实体属性映射）→ 校验与规则\n· ABox 实例 / Process 流程（目的 · 实体映射 · 属性映射）→ 个体与业务流程\n\n当前本体的已有要素会先清空（导入结果与文件完全一致，已发布版本不自动更新），继续？`)) return
+  if (!oid.value) return
+  const text = (aiText.value || '').trim()
+  if (!text) return toast('请先让 AI 生成或上传 YAML 定义', 'warn')
+  const name = activeCabinName.value || (aiYamlDraft.value ? 'AI 生成-本体.yaml' : '当前 YAML 内容')
+  if (!(await askConfirm(`将以「${name}」为准重建本体的全部要素：\n· TBox 类 / 对象属性 / 数据属性 → 业务对象、字段与关系\n· 数据规则 / 流程规则（含实体属性映射）→ 校验与规则\n· ABox 实例 / Process 流程（目的 · 实体映射 · 属性映射）→ 个体与业务流程\n\n当前本体的已有要素会先清空（导入结果与文件完全一致，已发布版本不自动更新），继续？`, { title: '装配 YAML 定义', okText: '确认装配' }))) return
   importing.value = true
   try {
-    await importOnto(oid.value, f.text, 'yaml', 'replace')
-    // 该文件已作为结构化定义导入，从 AI 分析文本里移除，避免重复分析
-    aiText.value = aiText.value.replace(`\n\n===== ${f.name} =====\n${f.text}`, '')
-    emit('step', 1)
+    await importOnto(oid.value, text, 'yaml', 'replace')
+    /* 解析不到业务对象时不要静默成功：后续步骤仍锁定，需提示检查结构 */
+    if (!classes.value.length) {
+      toast('装配完成但未解析出业务对象：请检查 YAML 的 classes / 类定义后重试', 'warn')
+      return
+    }
+    aiText.value = ''
+    aiYamlDraft.value = false
+    activeCabinName.value = ''
+    cabinFiles.value = []
+    emit('step', 2)
   } catch (err) {
     toast(err.message || 'YAML 导入失败', 'err')
   } finally {
     importing.value = false
   }
 }
-function skipAi() {
-  manualMode.value = true
-  newClass()
-  emit('step', 1)
+
+/* ---------- 文本分析（步骤 0）：业务文档 → AI 生成本体 YAML ---------- */
+const docFiles = ref([])
+const docText = ref('')
+const docPrompt = ref('')
+const docBusy = ref(false)
+/* 内置本体工程师提示词：可人工编辑，可一键恢复 */
+const builtinPrompt = ref('')
+const docPromptTouched = ref(false)
+const promptOpen = ref(false)
+function resetDocPrompt() {
+  docPrompt.value = builtinPrompt.value
+  docPromptTouched.value = false
 }
+async function onDocFiles(e) {
+  const list = Array.from(e.target.files || [])
+  let merged = ''
+  let yamlMoved = 0
+  let lastYaml = null
+  for (const f of list) {
+    /* 文本分析只处理文档；YAML 是结构化定义，转交「导入本体」直接解析 */
+    if (/\.ya?ml$/i.test(f.name)) {
+      try {
+        const text = await f.text()
+        const item = { name: f.name, size: text.length, text, fmt: 'yaml' }
+        const idx = cabinFiles.value.findIndex(x => x.name === f.name)
+        if (idx >= 0) cabinFiles.value[idx] = item
+        else cabinFiles.value.push(item)
+        yamlMoved += 1
+        lastYaml = item
+      } catch (err) { toast(`读取 ${f.name} 失败`, 'err') }
+      continue
+    }
+    if (!/\.(md|markdown|txt)$/i.test(f.name)) {
+      toast(`文本分析仅支持 Markdown / 文本文件（.md / .txt）：${f.name} 已跳过（docx 请先另存为纯文本）`, 'warn')
+      continue
+    }
+    try {
+      const text = await f.text()
+      docFiles.value.push({ name: f.name, size: text.length })
+      merged += `\n\n===== ${f.name} =====\n${text}`
+    } catch (err) { toast(`读取 ${f.name} 失败`, 'err') }
+  }
+  if (merged) docText.value = (docText.value + merged).slice(0, 200000)
+  if (yamlMoved) {
+    showCabinFile(lastYaml)
+    emit('step', 1)
+    toast(`已识别 ${yamlMoved} 个 YAML 文件，内容已填入「导入本体」，确认后装配`)
+  }
+  if (e.target) e.target.value = ''
+}
+function clearDoc() {
+  docFiles.value = []
+  docText.value = ''
+  resetDocPrompt()
+}
+async function docAnalyze() {
+  const text = docText.value.trim()
+  if (!text) return toast('请先上传文档或粘贴业务文档内容', 'warn')
+  const prompt = docPrompt.value.trim()
+  if (!prompt) return toast('提示词不能为空，可点「恢复内置」还原本体工程师提示词', 'warn')
+  docBusy.value = true
+  try {
+    const data = await aiDocAnalyze({
+      doc_name: docFiles.value.map(f => f.name).join('、'),
+      text,
+      prompt,
+      ontology_id: oid.value || 0
+    })
+    const yaml = data.yaml || ''
+    cabinFiles.value = [{
+      name: ((data.doc_name || 'AI 生成').replace(/\.(md|markdown|txt)$/i, '')) + '-本体.yaml',
+      size: yaml.length, text: yaml, fmt: 'yaml', fromAi: true
+    }]
+    /* 生成结果直接填入内容区，装配时以内容区为准 */
+    aiText.value = yaml
+    aiYamlDraft.value = true
+    activeCabinName.value = cabinFiles.value[0].name
+    const st = data.stats || {}
+    toast(`已生成本体 YAML${st.classes ? `（${st.classes} 类 · ${st.rules || 0} 规则）` : ''}，已填入 YAML 内容区，确认后装配`, 'ok')
+    // 编辑过的提示词为一次性使用：本次生成成功后恢复内置提示词，
+    // 下次（含新建/切换本体后）再从内置提示词重新编辑
+    resetDocPrompt()
+    emit('step', 1)
+  } catch (err) {
+    toast(err.message || 'AI 文本分析失败', 'err')
+  } finally {
+    docBusy.value = false
+  }
+}
+const docGenerated = computed(() => cabinFiles.value.some(f => f.fromAi))
 
 /* ---------- AI 蓝图：进度 / 审阅 / 装载 ---------- */
-const showAi = ref(false)
 const aiIndustry = ref('')
 const aiText = ref('')
 const aiError = ref('')
@@ -1907,15 +2146,12 @@ async function generateBlueprint() {
     })
     blueprint.value = data
     initBpSel()
-    if (bpMode.value === 'auto') {
-      const pc = data.precheck || {}
-      if (!(pc.errors || []).length && !(pc.conflicts || []).length) {
-        await assembleBlueprint(true)
-      } else {
-        toast('预检存在冲突，已转入手动审阅', 'warn')
-      }
+    /* 预检无冲突时自动装载；有冲突则留在审阅态人工确认 */
+    const pc = data.precheck || {}
+    if (!(pc.errors || []).length && !(pc.conflicts || []).length) {
+      await assembleBlueprint(true)
     } else {
-      toast('AI 建模配置已生成，请复核后装载')
+      toast('预检存在冲突，已转入手动审阅', 'warn')
     }
   } catch (e) {
     aiError.value = e.message || '生成失败'
@@ -1947,7 +2183,7 @@ async function assembleBlueprint(auto = false) {
     Object.keys(bpSel).forEach(k => delete bpSel[k])
     await loadBundle(oid.value)
     if (classes.value.length) pickClass(classes.value[0])
-    emit('step', 1)
+    emit('step', 2)
     toast(`已装配 ${count} 项配置到后续步骤，可继续手工增补`)
   } catch (e) {
     toast(e.message, 'err')
@@ -1983,17 +2219,22 @@ const graphNodes = computed(() => {
   const parentOf = new Map()
   classes.value.forEach(c => { if (c.parent_name) parentOf.set(c.name, c.parent_name) })
   /* 顶层实体类：沿父类链上溯到根的下一层，用作颜色分组与图例 */
-  const topGroup = (name) => {
+  const chainOf = (name) => {
     const chain = [name]
     let cur = name
     while (parentOf.has(cur) && chain.length < 64) {
       cur = parentOf.get(cur)
       chain.push(cur)
     }
+    return chain
+  }
+  const topGroup = (name) => {
+    const chain = chainOf(name)
     return chain.length >= 2 ? chain[chain.length - 2] : chain[chain.length - 1]
   }
   const list = classes.value.map(c => ({
     id: c.name, name: c.name, alias: c.alias || '', type: c.parent_name || '根对象', group: topGroup(c.name),
+    agent: chainOf(c.name).includes('Agent'),
     participations: participationCount.value.get(c.name) || 0
   }))
   if (graphScope.value === 'focus' && selectedName.value) {
@@ -2071,7 +2312,7 @@ function evidenceText(p) {
 }
 function editFromMeta() {
   metaClass.value = null
-  emit('step', 2)
+  emit('step', 3)
 }
 
 function onGraphPick(n) {
@@ -2137,7 +2378,7 @@ async function saveClass() {
 
 async function removeClass() {
   if (!editingClassId.value) return
-  if (!window.confirm(`确认删除对象「${classForm.name}」？`)) return
+  if (!(await askConfirm(`确认删除对象「${classForm.name}」？`, { title: '删除对象', okText: '删除' }))) return
   busy.value = true
   try { await deleteClass(editingClassId.value); newClass() }
   catch (e) { toast(e.message, 'err') } finally { busy.value = false }
@@ -2222,16 +2463,22 @@ function clearSeedIfUntouched() {
 }
 
 onMounted(async () => {
+  docPromptGet().then((d) => {
+    builtinPrompt.value = d.prompt || ''
+    if (!docPromptTouched.value) docPrompt.value = builtinPrompt.value
+  }).catch(() => { /* 提示词读取失败不阻塞流水线 */ })
   if (!oid.value) return
-  if (applyAiSeed()) emit('step', 0)
+  if (applyAiSeed()) emit('step', 1)
   restoreDraft()
 })
 
 /* 切换本体后同样尝试恢复草案，避免刷新/切换丢失 AI 生成结果 */
 watch(oid, () => {
   blueprint.value = null
+  // 切换 / 新建本体时还原内置提示词，可重新编辑（编辑版本一次性，不跨本体保留）
+  resetDocPrompt()
   // 新建本体后立即切换时，组件可能已挂载但不重新 onMounted，这里补读一次种子
-  if (applyAiSeed()) emit('step', 0)
+  if (applyAiSeed()) emit('step', 1)
   else clearSeedIfUntouched()
   restoreDraft()
 })
@@ -2383,14 +2630,14 @@ async function removeState(s) {
   try { await deleteState(s.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
 }
 
-/* 进入 Step 2 时自动聚焦首个已装载对象，避免 3 连空卡片 */
+/* 进入 Step 3 属性与关系时自动聚焦首个已装载对象，避免 3 连空卡片 */
 watch(() => p.step, (s) => {
-  if (s === 2 && classes.value.length && !classes.value.some(c => c.name === selectedName.value)) {
+  if (s === 3 && classes.value.length && !classes.value.some(c => c.name === selectedName.value)) {
     pickClass(classes.value[0])
   }
 })
 watch(() => classes.value.length, (n) => {
-  if (n && p.step === 2 && !selectedName.value) pickClass(classes.value[0])
+  if (n && p.step === 3 && !selectedName.value) pickClass(classes.value[0])
 })
 
 /* ---------- Step3：约束 / 规则 / 事件 ---------- */
@@ -2407,6 +2654,65 @@ const ruleTests = reactive({})
 
 const constraintForm = reactive({ name: '', ctype: 'Cardinality', expr: '', severity: 'Violation' })
 const ruleForm = reactive({ rule_code: '', name: '', swrl: '', severity: 'P1' })
+
+/* ---------- 属性关系校验（步骤 4）：数据规则 CRUD ---------- */
+const dataRules = computed(() => rules.value.filter(r => (r.category || 'data') === 'data'))
+const drOpen = ref(false)
+const editingDrId = ref(0)
+const drForm = reactive({ rule_code: '', name: '', natural: '', body: '', head: '',
+  constrainedEntity: '', constrainedProps: '', priority: 'P1' })
+function resetDrForm() {
+  editingDrId.value = 0
+  drForm.rule_code = ''; drForm.name = ''; drForm.natural = ''; drForm.body = ''; drForm.head = ''
+  drForm.constrainedEntity = ''; drForm.constrainedProps = ''; drForm.priority = 'P1'
+}
+function openDataRuleForm(r) {
+  if (!r) { resetDrForm(); drOpen.value = true; return }
+  editingDrId.value = r.id
+  const mp = ruleMap(r)
+  const swrl = r.swrl || ''
+  const idx = swrl.indexOf('->')
+  drForm.rule_code = r.rule_code || ''
+  drForm.name = r.name || ''
+  drForm.natural = r.description || ''
+  drForm.body = idx > 0 ? swrl.slice(0, idx).trim() : swrl
+  drForm.head = idx > 0 ? swrl.slice(idx + 2).trim() : ''
+  drForm.constrainedEntity = mp.constrainedEntity || ''
+  drForm.constrainedProps = (mp.constrainedProps || []).join('、')
+  drForm.priority = ruleLevel(r) || 'P1'
+  drOpen.value = true
+}
+async function saveDataRule() {
+  if (!drForm.name.trim()) return toast('请填写规则名称', 'warn')
+  const body = drForm.body.trim()
+  const head = drForm.head.trim()
+  const natural = drForm.natural.trim()
+  if (!body && !head && !natural) return toast('请填写前提 / 结论 / 自然语言描述至少一项', 'warn')
+  const swrl = body && head ? `${body} -> ${head}` : (body || head || natural)
+  const mapping = {}
+  if (drForm.constrainedEntity.trim() || drForm.constrainedProps.trim()) {
+    mapping.constrainedEntity = drForm.constrainedEntity.trim()
+    mapping.constrainedProps = drForm.constrainedProps.split(/[、,;；]/).map(s => s.trim()).filter(Boolean)
+  }
+  busy.value = true
+  try {
+    const payload = {
+      rule_code: drForm.rule_code, name: drForm.name, swrl,
+      priority: drForm.priority, severity: drForm.priority, enabled: true,
+      description: natural, category: 'data', rule_level: '',
+      mapping_json: JSON.stringify(mapping)
+    }
+    if (editingDrId.value) await updateRule(editingDrId.value, payload)
+    else await addRule(payload)
+    drOpen.value = false
+    resetDrForm()
+  } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
+async function removeDataRule(r) {
+  if (!(await askConfirm(`删除数据规则 ${r.rule_code || r.id}（${r.name || ''}）？`, { title: '删除数据规则', okText: '删除' }))) return
+  busy.value = true
+  try { await deleteRule(r.id) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
+}
 /** 事件定义表单：依托对象 + 对象字段 + 生效时间字段描述事件，可映射多个图节点 */
 const emptyNodeMap = () => ({ graphNode: '', entityName: '', props: [{ eventProp: '', entityProp: '' }] })
 const emptyEventForm = () => ({
@@ -2547,7 +2853,7 @@ function editEvent(e) {
 function skipEvents() {
   eventSkipped.value = true
   writeEventSkip(true)
-  emit('step', 4)
+  emit('step', 6)
 }
 const wiz = reactive({ object: '', target: '', op: 'minExclusive', value: '0', other: '' })
 
@@ -2848,10 +3154,10 @@ async function autoMatchMappings() {
 
 function issueStep(issue) {
   const m = String((issue && issue.message) || issue || '')
-  if (/映射|物理/.test(m)) return 3
-  if (/规则|约束|校验|SHACL|SWRL/.test(m)) return 4
-  if (/字段|属性|关系|状态/.test(m)) return 2
-  return 1
+  if (/映射|物理/.test(m)) return 5
+  if (/规则|约束|校验|SHACL|SWRL/.test(m)) return 6
+  if (/字段|属性|关系|状态/.test(m)) return 3
+  return 2
 }
 
 /** 体检问题定位：先跳到对应步骤，若能识别到具体规则则直接打开编辑弹层 */
@@ -2914,7 +3220,7 @@ async function runChecks() {
 }
 
 async function doPublish() {
-  if (!window.confirm('确认发布当前建模状态到生产环境？将覆盖唯一的已发布版本，不保留版本号。')) return
+  if (!(await askConfirm('确认发布当前建模状态到生产环境？将覆盖唯一的已发布版本，不保留版本号。', { title: '发布到生产环境', okText: '确认发布' }))) return
   busy.value = true
   try { await releaseVersion(0) } catch (e) { toast(e.message, 'err') } finally { busy.value = false }
 }
@@ -2931,7 +3237,6 @@ watch(oid, () => {
   foundry.value = null
   diffData.value = null
   blueprint.value = null
-  manualMode.value = false
 })
 
 onBeforeUnmount(() => { if (bpTimer) clearInterval(bpTimer) })

@@ -19,14 +19,14 @@
         <span class="onx-ovx-delta">{{ props.length }} 个字段属性 · {{ states.length }} 条状态流转</span>
       </div>
 
-      <div class="onx-ovx" @click="$emit('goto', { tab: 'studio', step: 3 })">
+      <div class="onx-ovx" @click="$emit('goto', { tab: 'studio', step: 6 })">
         <span class="onx-ovx-label">校验与规则覆盖<i class="onx-scope">当前本体</i></span>
         <b class="onx-ovx-value">{{ constraints.length + rules.length }}<em>条规则约束</em></b>
         <span class="onx-ovx-sub">{{ constraints.length }} 条防呆校验 · {{ rules.length }} 条推导规则</span>
         <span class="onx-ovx-delta">{{ eventDefs.length }} 个事件定义 · {{ timeline.length }} 个时间窗</span>
       </div>
 
-      <div class="onx-ovx" @click="$emit('goto', { tab: 'studio', step: 4 })">
+      <div class="onx-ovx" @click="$emit('goto', { tab: 'studio', step: 7 })">
         <span class="onx-ovx-label">数据映射与发布<i class="onx-scope">当前本体</i></span>
         <b class="onx-ovx-value">{{ mappings.length }}<em>条映射</em></b>
         <span class="onx-ovx-sub">{{ releasedCount ? '已发布上线' : '尚未发布' }} · 每个本体仅保留一个发布版本</span>

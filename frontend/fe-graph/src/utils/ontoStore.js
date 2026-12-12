@@ -517,6 +517,14 @@ export async function neighbors(id, ds = 1, nodeId = '', depth = 1, view = 0) {
 export async function aiCommand(intent) {
   return ontoReq('/api/onto/v2/ai-command', { method: 'POST', body: { intent, mode: 'onto' } })
 }
+/** 文本分析（流水线步骤 0）：业务文档文本 → AI 生成本体 YAML */
+export async function aiDocAnalyze(body) {
+  return ontoReq('/api/onto/ai-doc-analyze', { method: 'POST', body })
+}
+/** 读取内置本体工程师提示词（前端可编辑后随 aiDocAnalyze 回传覆盖） */
+export function docPromptGet() {
+  return ontoReq('/api/onto/doc-prompt')
+}
 /** 执行 ai-command 生成的受控 DSL（写操作需 confirmed=true），返回 {ok,message,data} */
 export async function executeCommand(command, confirmed = true, source = 'ai') {
   return ontoReq(`/api/onto/${oid.value}/execute`, { method: 'POST', body: { command, confirmed, source } })

@@ -1,10 +1,21 @@
 <template>
-  <div class="onx-graph" :class="{ 'onx-graph-data': isData, 'onx-graph-full': fullscreen }" :style="{ height: height + 'px' }">
-    <div v-if="legendItems.length" class="onx-graph-legend">
-      <div class="onx-graph-legend-h">顶层实体类</div>
-      <div v-for="g in legendItems" :key="g.name" class="onx-graph-legend-i">
-        <span class="dot" :style="{ background: g.color }"></span>
-        <span class="nm">{{ g.name }}</span><em>{{ g.count }}</em>
+  <!-- 全屏时 teleport 到 body：铺满整个页面的图层，不受任何祖先容器定位/裁剪影响 -->
+  <Teleport to="body" :disabled="!fullscreen">
+    <div ref="rootEl" class="onx-graph" :class="{ 'onx-graph-data': isData, 'onx-graph-full': fullscreen }" :style="{ height: fullscreen ? '100vh' : height + 'px' }">
+    <div v-if="!isData" class="onx-graph-legends">
+      <div v-if="legendItems.length" class="onx-graph-legend">
+        <div class="onx-graph-legend-h">顶层实体类</div>
+        <div v-for="g in legendItems" :key="g.name" class="onx-graph-legend-i">
+          <span class="dot" :style="{ background: g.color }"></span>
+          <span class="nm">{{ g.name }}</span><em>{{ g.count }}</em>
+        </div>
+      </div>
+      <div class="onx-graph-legend onx-edge-legend">
+        <div class="onx-graph-legend-h">连线图例</div>
+        <div class="onx-edge-row"><span class="ln solid"></span>对象关系</div>
+        <div class="onx-edge-row"><span class="ln dashed"></span>分类继承</div>
+        <div class="onx-edge-row"><span class="ln dotted"></span>流程参与（参与者 → 步骤）</div>
+        <div class="onx-edge-note">点划线 = 参与者 → 步骤，线上标注参与角色，线越粗置信度越高</div>
       </div>
     </div>
     <div class="onx-graph-zoom">
@@ -44,24 +55,56 @@
         <!-- 节点：数据图谱用「大圆点 + 圆内标签」，其余视图保持小圆点 -->
         <g v-for="n in drawnNodes" :key="n.key" class="onx-graph-node"
            :class="{ dim: isData && activeNeighbors && !activeNeighbors.has(n.key) }"
-           style="cursor:pointer" @click.stop="$emit('pick', n.node)">
-          <title>{{ n.full || n.label }}{{ !isData && n.node && n.node.participations ? ' · 参与 ' + n.node.participations + ' 步' : '' }}</title>
+           style="cursor:pointer" @click.stop="$emit('pick', n.node)"
+           @mouseenter="onNodeHover(n, $event)" @mousemove="onNodeHover(n, $event)"
+           @mouseleave="hoverNode = null">
+          <title v-if="!isData">{{ (n.full || n.label) }}{{ n.node && n.node.agent ? (n.node.participations ? ' · 参与 ' + n.node.participations + ' 步' : ' · 未参与流程') : '' }}</title>
           <circle :cx="pos(n.key).x" :cy="pos(n.key).y" :r="n.r" :filter="`url(#${nodeShadowId})`"
                   :fill="n.color" :stroke="n.key === activeKey ? '#0052d9' : '#fff'"
                   :stroke-width="n.key === activeKey ? 3 : 2" />
           <text :x="labelX(n)" :y="labelY(n)" :font-size="n.font"
                 :fill="isData ? '#fff' : (n.key === activeKey ? '#0052d9' : '#4e5969')" :text-anchor="labelAnchor(n)"
                 :font-weight="isData || n.key === activeKey ? 600 : 400">{{ n.label }}</text>
-          <g v-if="!isData && n.node && n.node.participations"
+          <g v-if="!isData && n.node && n.node.agent"
              :transform="`translate(${pos(n.key).x} ${pos(n.key).y - 11})`">
-            <circle r="6" fill="#0f9b8e" stroke="#fff" stroke-width="1.2" />
-            <text y="2.4" font-size="7.5" fill="#fff" text-anchor="middle" font-weight="600">{{ n.node.participations }}</text>
+            <circle r="6" :fill="n.node.participations ? '#0f9b8e' : '#c9cdd4'" stroke="#fff" stroke-width="1.2" />
+            <text y="2.4" font-size="7.5" fill="#fff" text-anchor="middle" font-weight="600">{{ n.node.participations || 0 }}</text>
           </g>
         </g>
       </g>
     </svg>
-    <div class="onx-graph-hint">{{ drawnNodes.length }}{{ drawnNodes.length < nodes.length ? ' / ' + nodes.length : '' }} 节点 · {{ drawnEdges.length }} 连线 · {{ isData ? '点击节点即以它为中心放射展开，下方列表可分页查看全部' : '实线=对象关系，虚线=继承，点划线=流程参与；拖拽平移，点击节点查看详情' }}</div>
-  </div>
+    <!-- 数据图谱节点悬浮卡：属性 / 关系 / 数据规则 -->
+    <div v-if="hoverNode && tipData" class="onx-graph-tip" :style="{ left: tipPos.x + 'px', top: tipPos.y + 'px' }">
+      <div class="tip-h"><b>{{ tipData.name }}</b><span>{{ tipData.type }}</span></div>
+      <div v-if="tipData.classes.length" class="tip-row"><i>映射类</i>{{ tipData.classes.join('、') }}</div>
+      <div v-if="tipData.propRows.length" class="tip-sec">
+        <div class="tip-t">属性（{{ tipData.propRows.length }}）</div>
+        <div v-for="p in tipData.propRows" :key="p.k" class="tip-row"><i>{{ p.k }}</i>{{ p.v }}</div>
+      </div>
+      <div v-if="tipData.rels.length" class="tip-sec">
+        <div class="tip-t">关系（{{ tipData.rels.length }}）</div>
+        <div v-for="(r, i) in tipData.rels" :key="'r' + i" class="tip-row">
+          <i>{{ r.label || '关联' }}</i>{{ r.dir }} {{ r.other }}
+        </div>
+      </div>
+      <div class="tip-sec">
+        <div class="tip-t">数据规则</div>
+        <template v-if="tipData.rules.length || tipData.constraints.length">
+          <div v-for="(r, i) in tipData.rules" :key="'ru' + i" class="tip-row"><i>规则</i>{{ r.rule_code || r.code || '' }} {{ r.name || '' }}</div>
+          <div v-for="(c, i) in tipData.constraints" :key="'c' + i" class="tip-row"><i>约束</i>{{ c.name || '' }}</div>
+        </template>
+        <div v-else class="tip-row none">该实体类暂无关联的推导规则与防呆约束</div>
+      </div>
+    </div>
+    <div class="onx-graph-hint">
+      {{ drawnNodes.length }}{{ drawnNodes.length < nodes.length ? ' / ' + nodes.length : '' }} 节点 · {{ drawnEdges.length }} 连线 · {{ isData ? '悬浮查看属性/关系/规则，点击节点即以它为中心放射展开' : '实线=对象关系，虚线=继承，点划线=流程参与；拖拽平移，点击节点查看详情' }}
+      <button v-if="isData && drawnNodes.length < nodes.length" class="onx-graph-more"
+              title="把更多已载入节点画进图里（分批渐进渲染）" @click="renderBudget += RENDER_STEP">
+        展示更多（还有 {{ nodes.length - drawnNodes.length }} 个节点）
+      </button>
+    </div>
+    </div>
+  </Teleport>
 </template>
 
 <script setup>
@@ -80,6 +123,8 @@ const props = defineProps({
   layout: { type: String, default: 'force' },
   /** 是否在图左上角展示「顶层实体类」颜色图例 */
   legend: { type: Boolean, default: false },
+  /** 数据图谱悬浮卡：node → { classes, rules, constraints }（按物理映射关联的本体规则，由调用方提供） */
+  rulesOf: { type: Function, default: null },
   palette: { type: Array, default: () => ['#0052d9', '#2ba471', '#e37318', '#7b61ff', '#e34d59', '#0f9b8e', '#c9a227', '#eb2f96', '#5a7d00', '#8c6d46'] }
 })
 defineEmits(['pick'])
@@ -123,14 +168,21 @@ const legendItems = computed(() => {
 function toggleFullscreen() {
   fullscreen.value = !fullscreen.value
   if (fullscreen.value) {
-    const vw = Math.max(1, window.innerWidth)
-    H.value = Math.max(430, Math.min(1400, Math.round(window.innerHeight * W / vw)))
+    fitFullscreen()
     window.addEventListener('keydown', onFullscreenKey)
+    window.addEventListener('resize', fitFullscreen)
   } else {
     H.value = 430
     window.removeEventListener('keydown', onFullscreenKey)
+    window.removeEventListener('resize', fitFullscreen)
   }
   reset()
+}
+/** 全屏图层铺满整个页面：画布比例贴合真实视口 */
+function fitFullscreen() {
+  const vw = Math.max(1, window.innerWidth)
+  const vh = Math.max(1, window.innerHeight)
+  H.value = Math.max(430, Math.min(2600, Math.round(vh * W / vw)))
 }
 function onFullscreenKey(e) {
   if (e.key === 'Escape') {
@@ -138,9 +190,13 @@ function onFullscreenKey(e) {
     H.value = 430
     reset()
     window.removeEventListener('keydown', onFullscreenKey)
+    window.removeEventListener('resize', fitFullscreen)
   }
 }
-onBeforeUnmount(() => window.removeEventListener('keydown', onFullscreenKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onFullscreenKey)
+  window.removeEventListener('resize', fitFullscreen)
+})
 
 const norm = (v) => String(v === undefined || v === null ? '' : v)
 const nodeKey = (n) => norm(n.id !== undefined ? n.id : (n.node_id !== undefined ? n.node_id : n.name))
@@ -153,8 +209,11 @@ const edgeTo = (e) => norm(e.target !== undefined ? e.target
 
 const activeKey = computed(() => norm(props.activeId))
 
-/** 渲染上限：数据图谱只画一屏，其余走下方列表；本体图保持轻量 */
-const renderCap = computed(() => (isData.value ? 45 : 140))
+/** 渲染预算：数据图谱分批渐进渲染（初始一批，点「展示更多」逐批增加），不设死上限；
+ *  预算跨「加载更多」累计（追加数据不重置）；本体概念图节点少，保持固定轻量上限 */
+const RENDER_STEP = 200
+const renderBudget = ref(RENDER_STEP)
+const renderCap = computed(() => (isData.value ? Math.min(renderBudget.value, props.nodes.length) : 140))
 
 /** 数据图谱：从选中节点出发的 BFS 跳数，用于分层布局与圆点尺寸 */
 const hopMap = computed(() => {
@@ -252,17 +311,21 @@ const drawnEdges = computed(() => {
       (props.activeEdge && props.activeEdge === key)
     const kind = e.kind || ''
     const part = !isData.value && kind === 'participate'
+    /* 参与边置信度可视化：高 > 中 > 低，线更粗、更实 */
+    const conf = String(e.confidence || '').toLowerCase()
+    const partW = conf === 'high' ? 1.9 : (conf === 'low' ? 1.2 : 1.5)
+    const partO = conf === 'high' ? .95 : (conf === 'low' ? .7 : .85)
     out.push({
       key, from, to, hl, kind,
       color: hl ? '#0052d9' : (part ? '#0f9b8e' : '#c9cdd4'),
-      width: isData.value ? (hl ? 2.4 : 1.2) : (hl ? 1.8 : (part ? 1.4 : 1)),
-      opacity: isData.value ? (hl ? .95 : (activeKey.value ? .22 : .5)) : (hl ? .95 : (part ? .9 : .45)),
+      width: isData.value ? (hl ? 2.4 : 1.2) : (hl ? 1.8 : (part ? partW : 1)),
+      opacity: isData.value ? (hl ? .95 : (activeKey.value ? .22 : .5)) : (hl ? .95 : (part ? partO : .45)),
       arrow: isData.value || part,
       dash: !isData.value && kind === 'inherit',
       dashArray: isData.value ? null : (kind === 'participate' ? '7 3 2 3' : (kind === 'inherit' ? '5 3' : null)),
       label: e.type || e.rel || e.rel_type || ''
     })
-    if (out.length >= 400) break
+    if (out.length >= Math.max(400, renderCap.value * 4)) break
   }
   return out
 })
@@ -509,6 +572,51 @@ function labelY(n) {
 function zoomBy(f) { scale.value = Math.max(0.5, Math.min(2.4, scale.value * f)) }
 function reset() { scale.value = 1; pan.value = { x: 0, y: 0 } }
 
+/* ---------- 数据图谱节点悬浮卡 ---------- */
+const hoverNode = ref(null)
+const tipPos = ref({ x: 0, y: 0 })
+const rootEl = ref(null)
+
+function onNodeHover(n, e) {
+  if (!isData.value) return
+  const rect = rootEl.value?.getBoundingClientRect()
+  if (!rect) return
+  const x = Math.max(4, Math.min(e.clientX - rect.left + 14, rect.width - 340))
+  const y = Math.max(4, Math.min(e.clientY - rect.top + 14, rect.height - 230))
+  tipPos.value = { x, y }
+  hoverNode.value = n
+}
+
+const tipData = computed(() => {
+  const n = hoverNode.value
+  if (!n) return null
+  const node = n.node || {}
+  let p = node.props || {}
+  if (typeof p === 'string') { try { p = JSON.parse(p) } catch { p = {} } }
+  if (!p || typeof p !== 'object' || Array.isArray(p)) p = {}
+  const propRows = Object.keys(p).slice(0, 12).map(k => ({ k, v: String(p[k]) }))
+  const byKey = new Map(props.nodes.map(x => [nodeKey(x), x]))
+  const rels = []
+  for (const e of props.edges) {
+    const f = edgeFrom(e), t = edgeTo(e)
+    let dir = '', other = ''
+    if (f === n.key) { dir = '→'; other = t }
+    else if (t === n.key) { dir = '←'; other = f }
+    else continue
+    rels.push({ label: String(e.type || e.rel || e.rel_type || '关联'), dir, other: byKey.get(other)?.name || other })
+    if (rels.length >= 14) break
+  }
+  const meta = props.rulesOf ? (props.rulesOf(node) || {}) : {}
+  return {
+    name: node.name || n.label || n.key,
+    type: String(node.type || node.group || ''),
+    propRows, rels,
+    classes: (meta.classes || []).slice(0, 4),
+    rules: (meta.rules || []).slice(0, 6),
+    constraints: (meta.constraints || []).slice(0, 4),
+  }
+})
+
 let drag = null
 function startPan(e) { drag = { x: e.clientX - pan.value.x, y: e.clientY - pan.value.y } }
 function onPan(e) {
@@ -519,7 +627,27 @@ function endPan() { drag = null }
 </script>
 
 <style scoped>
+.onx-graph { position: relative; }
 .onx-graph-node { transition: opacity .15s ease; }
 .onx-graph-node.dim { opacity: .3; }
 .onx-graph-data { background: #fff; }
+.onx-graph-tip {
+  position: absolute; z-index: 40; width: 320px; max-height: 300px; overflow: auto;
+  background: #fff; border: 1px solid #e5e6eb; border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(29, 33, 41, .18); padding: 10px 12px;
+  font-size: 12px; color: #1d2129; pointer-events: none; line-height: 1.5;
+}
+.onx-graph-tip .tip-h { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.onx-graph-tip .tip-h b { font-size: 13px; }
+.onx-graph-tip .tip-h span { color: #86909c; font-size: 11px; }
+.onx-graph-tip .tip-sec { border-top: 1px dashed #e5e6eb; margin-top: 6px; padding-top: 6px; }
+.onx-graph-tip .tip-t { font-weight: 600; color: #4e5969; margin-bottom: 3px; font-size: 11px; }
+.onx-graph-tip .tip-row { display: flex; gap: 6px; align-items: baseline; }
+.onx-graph-tip .tip-row i {
+  flex: none; font-style: normal; font-size: 10px; color: #0052d9;
+  background: #f2f3f5; border-radius: 3px; padding: 0 4px; max-width: 84px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.onx-graph-tip .tip-row.none { color: #86909c; }
+.onx-graph-tip .tip-row.none i { display: none; }
 </style>

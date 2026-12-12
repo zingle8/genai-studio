@@ -23,6 +23,7 @@ import json
 import os
 import re
 import time
+from collections import deque
 
 import httpx
 from fastapi import HTTPException
@@ -357,6 +358,63 @@ def _pick_instance_ds(oid, ds_hint=0):
     return (best or first_with_data or int(sources[0]["id"])), by_id
 
 
+def _edge_label(rel, direction, other, note=""):
+    """边两端视角的称呼：direction=out 表示 other 是边的终点（正向称呼），in 为反向。"""
+    label = (_REL_FWD if direction == "out" else _REL_INV).get(rel, rel)
+    # 夫妻 / 男女朋友按对方性别给称呼：妻子 / 丈夫、女朋友 / 男朋友
+    if rel in _GENDERED_REL:
+        female, male = _GENDERED_REL[rel]
+        gender = _s(_json_obj(other.get("props")).get("性别"))
+        if gender == "女":
+            label = female
+        elif gender == "男":
+            label = male
+    # 注意用前缀判断：「当前妻子」里也含「前妻」，不能用子串匹配
+    if rel == "夫妻" and note.startswith("前妻"):
+        label = "前妻"
+    elif rel == "夫妻" and note.startswith("前夫"):
+        label = "前夫"
+    return label
+
+
+# 节点属性里可能声明亲属/伴侣关系的键：属性关系与图边同样参与推理与检索
+_REL_PROP_KEYS = ("父亲", "母亲", "儿子", "女儿", "配偶", "丈夫", "妻子", "前妻", "前夫",
+                  "男女朋友", "女朋友", "男朋友", "兄弟姐妹", "哥哥", "弟弟", "姐姐", "妹妹",
+                  "爷爷", "奶奶", "外公", "外婆", "孙子", "孙女")
+
+
+def _virtual_prop_edges(by_nid, edges):
+    """把节点属性里声明的亲属/伴侣关系转成虚拟边，与图边同等参与多跳推理。
+
+    属性值可含多个姓名（、，/ 分隔）；指向图中真实人物且已有等价实边时跳过，
+    指向的人物不在图中时生成悬空虚拟边（target_id=None，_virtual_name 供渲染，
+    可作为路径终点，不可继续扩展）。
+    """
+    name_index = {}
+    for n in by_nid.values():
+        nm = _s(n.get("name"))
+        if nm and nm not in name_index:
+            name_index[nm] = n.get("id")
+    real_pairs = {(_s(e.get("source_id")), _s(e.get("target_id"))) for e in edges}
+    extra = []
+    for nid, n in by_nid.items():
+        props = _json_obj(n.get("props"))
+        for k in _REL_PROP_KEYS:
+            v = _s(props.get(k))
+            if not v:
+                continue
+            for one in re.split(r"[、,，;；/]", v):
+                one = one.strip()
+                if not one or one == _s(n.get("name")):
+                    continue
+                tid = name_index.get(one)
+                if tid is not None and (_s(nid), _s(tid)) in real_pairs:
+                    continue  # 已有实边覆盖，避免重复路径
+                extra.append({"rel_type": k, "source_id": nid, "target_id": tid,
+                              "props": "{}", "_virtual_name": one, "_virtual": True})
+    return extra
+
+
 def _instance_item(node, by_nid, edges, gid):
     """把图谱节点连同其一跳关系整理成一条检索条目（关系名按提问口径反转）"""
     name = _s(node.get("name")).strip()
@@ -372,22 +430,9 @@ def _instance_item(node, by_nid, edges, gid):
         other = by_nid.get(other_id)
         if not other or not _s(other.get("name")):
             continue
-        label = (_REL_FWD if direction == "out" else _REL_INV).get(rel, rel)
-        # 夫妻 / 男女朋友按对方性别给称呼：妻子 / 丈夫、女朋友 / 男朋友
-        if rel in _GENDERED_REL:
-            female, male = _GENDERED_REL[rel]
-            gender = _s(_json_obj(other.get("props")).get("性别"))
-            if gender == "女":
-                label = female
-            elif gender == "男":
-                label = male
         meta = _json_obj(e.get("props"))
         note = _s(meta.get("说明") or meta.get("状态"))
-        # 注意用前缀判断：「当前妻子」里也含「前妻」，不能用子串匹配
-        if rel == "夫妻" and note.startswith("前妻"):
-            label = "前妻"
-        elif rel == "夫妻" and note.startswith("前夫"):
-            label = "前夫"
+        label = _edge_label(rel, direction, other, note)
         if note == label:
             note = ""
         key = (label, _s(other.get("name")))
@@ -403,6 +448,17 @@ def _instance_item(node, by_nid, edges, gid):
     rels.sort(key=lambda r: (order.get(r["label"], 99), r["name"]))
 
     props = _json_obj(node.get("props"))
+    # 属性里声明、但没有对应图边的亲属关系，单独列出（虚拟关系，同样可被推理引用）
+    edge_names = {r["name"] for r in rels}
+    prop_rels = []
+    for k in _REL_PROP_KEYS:
+        v = _s(props.get(k))
+        if not v:
+            continue
+        for one in re.split(r"[、,，;；/]", v):
+            one = one.strip()
+            if one and one != name and one not in edge_names:
+                prop_rels.append("%s %s" % (k, one))
     px = "、".join("%s %s" % (k, props[k]) for k in list(props)[:4]) if props else ""
     subtitle = " · ".join(x for x in [_s(node.get("type")), px] if x) or "图谱节点"
     if rels:
@@ -410,18 +466,103 @@ def _instance_item(node, by_nid, edges, gid):
             "%s %s%s" % (r["label"], r["name"], ("（%s）" % r["note"]) if r["note"] else "") for r in rels)
     else:
         content = "该实例在图谱中暂无关联关系"
+    if prop_rels:
+        content += "。属性关系（图中无对应实体/边）：" + "；".join(prop_rels)
     if props:
         content += "。属性：" + json.dumps(props, ensure_ascii=False)
     item = _item("instance", node.get("id"), name, subtitle, content,
                  {"node_id": node.get("id"), "type": _s(node.get("type")),
                   "props": props, "relations": rels, "graph_id": gid},
-                 " ".join([r["label"] + r["name"] for r in rels]))
+                 " ".join([r["label"] + r["name"] for r in rels] +
+                          ["%s %s" % (k, props[k]) for k in props]))
     item["pin"] = True
     return item
 
 
-def instance_items(oid, ds_hint, q):
-    """按问题中出现的节点名称召回图谱实例，返回 (条目, 元信息)"""
+def _walk_instance_paths(seed_ids, by_nid, edges, hops, max_paths=300):
+    """从种子实例节点枚举 ≤hops 跳的简单关系路径（带称呼），供多跳问答与推理使用。
+
+    返回 [{"ids": [节点id…], "line": "万坤龙 —女儿→ 万某 —女朋友→ 张某"}]，
+    按（起点, 节点序列）去重；路径数达到 max_paths 即停，避免稠密图爆量。
+    「辈分」等属性型枢纽节点只作为路径终点，不向外扩展（否则会把整个家族串成噪音路径）。
+    """
+    adj = {}
+    for e in list(edges) + _virtual_prop_edges(by_nid, edges):
+        if e.get("_virtual"):
+            # 属性虚拟边只按声明方向注册：属性键本身就是主语视角的称呼（如 父亲/儿子/女朋友），
+            # 反向称呼无法可靠推导，注册反向会产生「父亲=儿子」式的颠倒路径并挤掉正确实边路径
+            s = _s(e.get("source_id"))
+            if s:
+                adj.setdefault(s, []).append((e, "out"))
+            continue
+        s, t = _s(e.get("source_id")), _s(e.get("target_id"))
+        if s and t and s != t:
+            adj.setdefault(s, []).append((e, "out"))
+            adj.setdefault(t, []).append((e, "in"))
+    hub = {k for k, n in by_nid.items()
+           if _s(n.get("type")) in ("辈分", "代际", "分组") or _s(n.get("name")).endswith("辈")}
+
+    def _other_of(e, raw_other):
+        """真实节点优先；悬空虚拟边的终点用属性值合成节点（只有姓名）。"""
+        real = by_nid.get(raw_other)
+        if real:
+            return real
+        if raw_other is None:
+            return {"name": _s(e.get("_virtual_name")), "props": "{}"}
+        return None
+
+    def render(start_name, chain):
+        line = start_name
+        for e, direction, other_id in chain:
+            other = _other_of(e, other_id) or {}
+            meta = _json_obj(e.get("props"))
+            note = _s(meta.get("说明") or meta.get("状态"))
+            label = _edge_label(_s(e.get("rel_type")), direction, other, note)
+            line += " —%s→ %s" % (label, _s(other.get("name")) or _s(e.get("_virtual_name")) or other_id)
+        return line
+
+    paths = []
+    queue = deque()
+    for sid in seed_ids:
+        root = by_nid.get(sid)
+        if not root or not _s(root.get("name")):
+            continue
+        start_name = _s(root.get("name"))
+        # BFS：短路径优先、实边（先注册）先于虚拟边被探索，避免配额被深分支吃光
+        queue.append((_s(sid), [], frozenset([_s(sid)]), [sid]))
+        while queue and len(paths) < max_paths:
+            cur, chain, seen, raw_ids = queue.popleft()
+            if chain:
+                paths.append({"ids": list(raw_ids), "line": render(start_name, chain)})
+            if len(chain) >= max(1, hops):
+                continue
+            for e, direction in adj.get(cur, ()):
+                raw_other = e.get("target_id") if direction == "out" else e.get("source_id")
+                other = _other_of(e, raw_other)
+                if direction == "out" and raw_other is None:
+                    other_key = "@" + _s(e.get("_virtual_name"))  # 悬空虚拟终点
+                else:
+                    other_key = _s(raw_other)
+                if not other_key or other_key in seen:
+                    continue
+                if not other or not _s(other.get("name")):
+                    continue
+                # 辈分等枢纽节点可作为终点收录，但不再从它向外扩展
+                if raw_ids[-1] in hub and len(chain) >= 1:
+                    continue
+                queue.append((other_key, chain + [(e, direction, raw_other)],
+                              seen | frozenset([other_key]), raw_ids + [raw_other]))
+    uniq, seen_key = [], set()
+    for p in paths:
+        k = tuple(p["ids"])
+        if k not in seen_key:
+            seen_key.add(k)
+            uniq.append(p)
+    return uniq[:max_paths]
+
+
+def instance_items(oid, ds_hint, q, hops=1):
+    """按问题中出现的节点名称召回图谱实例（hops>1 时枚举多跳关系路径），返回 (条目, 元信息)"""
     if not oid or not (q or "").strip():
         return [], {}
     ds, by_id = _pick_instance_ds(oid, ds_hint)
@@ -434,12 +575,69 @@ def instance_items(oid, ds_hint, q):
     matched = [r for r in _graph_node_names(gid)
                if len(_s(r.get("name")).strip()) >= 2 and _s(r.get("name")).strip().lower() in ql]
     if not matched:
+        # 属性值兜底：问题不含人名但含属性值（职业 / 状态 / 出生年等）时按属性召回，
+        # 否则属性永远进不了实例通道的关键词匹配（条目只有在命中节点后才生成）
+        terms = [t for t in _terms(q) if len(t) >= 2]
+        if terms:
+            nodes_full, _ = _load_graph(gid)  # 名称列表查询不带 props，属性匹配需整图
+            scored = []
+            for r in nodes_full:
+                pj = _json_obj(r.get("props"))
+                if not pj:
+                    continue
+                ptext = json.dumps(pj, ensure_ascii=False).lower()
+                sc = sum(1 for t in terms if t.lower() in ptext)
+                if sc:
+                    scored.append((sc, len(_s(r.get("name"))), r))
+            scored.sort(key=lambda x: (-x[0], -x[1]))
+            matched = [r for _, _, r in scored[:3]]
+            if matched:
+                meta["matchedBy"] = "props"
+    if not matched:
         return [], meta
     nodes, edges = _load_graph(gid)
     by_nid = {n.get("id"): n for n in nodes}
     matched.sort(key=lambda x: -len(_s(x.get("name"))))
-    items = [_instance_item(by_nid.get(m["id"]) or m, by_nid, edges, gid) for m in matched[:3]]
-    meta["matched"] = [it["title"] for it in items]
+    seeds = matched[:3]
+    items = [_instance_item(by_nid.get(m["id"]) or m, by_nid, edges, gid) for m in seeds]
+
+    # 多跳：从命中节点枚举 ≤hops 跳的关系路径，写进条目内容并展开途经节点
+    if hops > 1:
+        paths = []
+        try:
+            paths = _walk_instance_paths([m["id"] for m in seeds], by_nid, edges, hops)
+        except Exception:
+            paths = []
+        if paths:
+            per_seed = {m["id"]: [] for m in seeds}
+            for p in paths:
+                head = per_seed.get(p["ids"][0])
+                if head is not None:
+                    head.append(p)
+            for it in items:
+                # 先按跳数升序、再按路径文本稳定排序：短链优先进上下文，避免被 DFS 顺序挤出
+                mine = sorted(per_seed.get(it["id"]) or [], key=lambda x: (len(x["ids"]), x["line"]))[:24]
+                if mine:
+                    it["content"] = ("多跳路径（≤%d 跳）：%s。%s" % (
+                        hops, "；".join(p["line"] for p in mine), it["content"] or ""))
+                    it["raw"]["paths"] = [p["line"] for p in mine]
+            meta["paths"] = [p["line"] for p in paths[:40]]
+            # 途经节点（第 2 跳及以后）也生成实例条目，供 AI 引用具体人物
+            on_path, seen = [], set()
+            for p in paths:
+                for nid in p["ids"][1:]:
+                    if nid not in seen:
+                        seen.add(nid)
+                        on_path.append(nid)
+            have = {it["id"] for it in items}
+            for nid in on_path[:12]:
+                node = by_nid.get(nid)
+                if node and nid not in have:
+                    items.append(_instance_item(node, by_nid, edges, gid))
+                    have.add(nid)
+
+    meta["matched"] = [_s(by_nid.get(m["id"], {}).get("name")) or _s(m.get("name")) for m in seeds]
+    meta["expanded"] = len(items) - len(seeds)
     return items, meta
 
 
@@ -755,7 +953,8 @@ def _chains(corpus, hits, limit=6, extra_names=None):
 def _context_block(hits, limit=12):
     lines = []
     for i, h in enumerate(hits[:limit], 1):
-        lines.append("[%d] (%s) %s — %s" % (i, h["typeLabel"], h["title"], h["content"][:400]))
+        cap = 900 if h.get("type") == "instance" else 400
+        lines.append("[%d] (%s) %s — %s" % (i, h["typeLabel"], h["title"], h["content"][:cap]))
         if h.get("subtitle"):
             lines.append("    属性：%s" % h["subtitle"][:200])
     return "\n".join(lines)
@@ -773,11 +972,24 @@ def _fallback_answer(q, hits, chains):
         h = inst[0]
         raw = h.get("raw") or {}
         rels = raw.get("relations") or []
+        paths = raw.get("paths") or []
         head = "「%s」" % h["title"]
         if raw.get("type"):
             head += "（%s）" % raw["type"]
-        parts = [head + ("在实例数据中：%s。" % "；".join(_rel_phrase(r) for r in rels)
-                         if rels else "在实例数据中没有关联关系。")]
+        if paths:
+            # 选与问题词重合最多的路径作代表（如问「女儿的女朋友」优先含这两个词的链）
+            terms_low = [t for t in _terms(q) if t not in [h["title"].lower()]]
+            def _score(line):
+                low = line.lower()
+                return sum(1 for t in terms_low if t in low)
+            best = max(paths, key=lambda p: _score(p)) if paths else ""
+            parts = [head + "沿图谱实例的多跳路径：%s。" % "；".join(paths[:6])]
+            tail = best.split("→")[-1].strip() if "→" in best else ""
+            if tail and best.count("→") >= 2:
+                parts.append("与问题最相关的链路终点为「%s」（%s）。" % (tail, best))
+        else:
+            parts = [head + ("在实例数据中：%s。" % "；".join(_rel_phrase(r) for r in rels)
+                             if rels else "在实例数据中没有关联关系。")]
         props = raw.get("props") or {}
         if props:
             parts.append("属性：%s。" % "、".join("%s %s" % (k, props[k]) for k in list(props)[:4]))
@@ -852,7 +1064,10 @@ async def _llm_answer(q, hits, chains, api_key, model, mode, max_chains=3):
         "你是本体图谱分析专家。只能依据给定的本体要素与图谱实例回答，不得编造。"
         "回答中使用 [1][2] 标注引用的要素编号，先给结论，再列影响链与风险。"
         "命中「图谱实例」时，先用实例关系直接回答具体问题（如某人的儿子是谁、某笔交易走了哪个渠道），"
-        "再补充本体要素层面的说明。语言精炼，面向业务与建模人员。"
+        "再补充本体要素层面的说明。"
+        "问题涉及多跳关系（如「A 的女儿的伴侣是谁」）时，沿实例条目中的「多跳路径」逐段推理："
+        "先写出完整的路径链（A —女儿→ X —女朋友→ Y），再给出最终指向的人物或结论。"
+        "语言精炼，面向业务与建模人员。"
     )
     if mode == "ai_analyze":
         system += "本次为深度分析：请梳理「对象→属性→关联关系→约束底线→触发规则」完整推理链，并指出潜在冲突与建模缺口。"
@@ -860,8 +1075,8 @@ async def _llm_answer(q, hits, chains, api_key, model, mode, max_chains=3):
     inst_block = ""
     if inst:
         inst_block = "\n\n图谱实例（关键事实，优先作为结论依据）：\n" + "\n".join(
-            "- %s（%s）：%s" % (h["title"], h.get("subtitle") or "图谱节点", (h.get("content") or "")[:400])
-            for h in inst[:3])
+            "- %s（%s）：%s" % (h["title"], h.get("subtitle") or "图谱节点", (h.get("content") or "")[:900])
+            for h in inst[:8])
     user = "问题：%s%s\n\n命中要素：\n%s\n\n影响链（结构化）：\n%s" % (
         q, inst_block, _context_block(hits),
         json.dumps(chains[:max_chains], ensure_ascii=False)[:3000 if max_chains <= 3 else 6000])
@@ -1003,14 +1218,20 @@ async def search(body, api_key="", llm_model=""):
         # 图谱实例是独立召回通道：默认开启，仅在用户明确勾选了要素类型且不含「图谱实例」时跳过
         if q and (not types or "instance" in types):
             try:
-                inst_hits, inst_meta = instance_items(body.oid, int(getattr(body, "ds", 0) or 0), q)
+                inst_hits, inst_meta = instance_items(
+                    body.oid, int(getattr(body, "ds", 0) or 0), q, hops)
             except Exception as e:  # 图谱不可读时不影响本体要素检索
                 notes.append("图谱实例召回不可用：%s" % str(e)[:120])
     file_items = parse_files(files, types) if (source_mode == "file" or files) else []
     corpus = inst_hits + online + file_items
     if inst_meta.get("matched"):
-        notes.append("实例召回：%s 命中 %s（数据源 %s）" % (
-            q, "、".join(inst_meta["matched"]), inst_meta.get("name") or "内置示例"))
+        notes.append("实例召回：%s 命中 %s（数据源 %s%s）" % (
+            q, "、".join(inst_meta["matched"]), inst_meta.get("name") or "内置示例",
+            "，按属性值匹配" if inst_meta.get("matchedBy") == "props" else ""))
+    if inst_meta.get("paths"):
+        notes.append("实例多跳路径 %d 条（≤%d 跳），已写入 AI 上下文%s" % (
+            len(inst_meta["paths"]), hops,
+            ("，展开 %d 个途经节点" % inst_meta["expanded"]) if inst_meta.get("expanded") else ""))
     if not corpus:
         notes.append("没有可检索的要素：请确认本体已装载要素或上传文件内容")
     stage("load", "done", (time.perf_counter() - t0) * 1000,
